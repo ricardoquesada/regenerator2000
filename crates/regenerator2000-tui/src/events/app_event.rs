@@ -2,8 +2,8 @@
 
 use crossterm::event::Event;
 use regenerator2000_core::mcp::types::McpRequest;
-use regenerator2000_core::unpacker::{UnpackError, UnpackResult};
 use regenerator2000_core::vice::{ViceConnectionId, ViceEvent};
+use regenerator2000_unpacker::{UnpackError, UnpackResult};
 
 /// Events dispatched through the main application channel to [`super::run_app`].
 pub enum AppEvent {

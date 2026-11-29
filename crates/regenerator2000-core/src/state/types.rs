@@ -1,6 +1,7 @@
 //! Core domain types for 6502 addresses, target systems, block types, labels, symbolic offsets,
 //! and typed cross-references.
 
+pub use regenerator2000_unpacker::{IrqVector, TargetMachine};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Borrow;
@@ -105,142 +106,79 @@ impl TargetSystem {
     /// Returns `true` if this system is a Commodore 64.
     #[must_use]
     pub fn is_c64(&self) -> bool {
-        matches!(self, TargetSystem::C64)
+        TargetMachine::from(self).is_c64()
     }
 
     /// Returns the default user RAM start address for this system.
     #[must_use]
     pub fn ram_start(&self) -> u16 {
-        match self {
-            TargetSystem::C1541 | TargetSystem::C1571 | TargetSystem::C1581 => 0x0000,
-            TargetSystem::C128 => 0x1C00,
-            TargetSystem::Vic20 | TargetSystem::Plus4 | TargetSystem::C16 => 0x1000,
-            TargetSystem::Pet20 | TargetSystem::Pet40 => 0x0400,
-            _ => 0x0800,
-        }
+        TargetMachine::from(self).ram_start()
     }
 
     /// Returns the default BASIC program start address for this system.
     #[must_use]
     pub fn default_basic_start(&self) -> u16 {
-        match self {
-            TargetSystem::C1541 | TargetSystem::C1571 | TargetSystem::C1581 => 0x0000,
-            TargetSystem::C128 => 0x1C01,
-            TargetSystem::Vic20 | TargetSystem::Plus4 | TargetSystem::C16 => 0x1001,
-            TargetSystem::Pet20 | TargetSystem::Pet40 => 0x0401,
-            _ => 0x0801,
-        }
+        TargetMachine::from(self).default_basic_start()
     }
 
     /// Returns the default screen RAM address range if this system defines one.
     #[must_use]
     pub fn screen_ram(&self) -> Option<RangeInclusive<u16>> {
-        match self {
-            TargetSystem::C64 | TargetSystem::C128 => Some(0x0400..=0x07E7),
-            TargetSystem::Vic20 => Some(0x1E00..=0x1FFF),
-            TargetSystem::Plus4 | TargetSystem::C16 => Some(0x0C00..=0x0FE7),
-            TargetSystem::Pet20 | TargetSystem::Pet40 => Some(0x8000..=0x87CF),
-            _ => None,
-        }
+        TargetMachine::from(self).screen_ram()
     }
 
     /// Returns the default hardware [`IrqVector`] for this target system, if defined.
     #[must_use]
     pub fn default_irq(&self) -> Option<IrqVector> {
-        match self {
-            TargetSystem::C64 => Some(IrqVector {
-                vector_addr: 0x0314,
-                handler_addr: 0xEA31,
-            }),
-            _ => None,
-        }
+        TargetMachine::from(self).default_irq()
     }
 
     /// Returns the upper scan boundary addresses for output range detection on this system.
     #[must_use]
     pub fn memory_boundaries(&self) -> &'static [usize] {
-        match self {
-            TargetSystem::C128 => &[0x3FFF, 0xBFFF, 0xFFEF],
-            TargetSystem::Vic20 => &[0x1FFF, 0x7FFF, 0xFFEF],
-            _ => &[0x9FFF, 0xCFFF, 0xFFEF],
-        }
+        TargetMachine::from(self).memory_boundaries()
     }
 
     /// Returns the hardware I/O address range if this system defines one.
     #[must_use]
     pub fn io_range(&self) -> Option<RangeInclusive<u16>> {
-        match self {
-            TargetSystem::C64 | TargetSystem::C128 => Some(0xD000..=0xDFFF),
-            TargetSystem::Vic20 => Some(0x9000..=0x97FF),
-            TargetSystem::Plus4 | TargetSystem::C16 => Some(0xFF00..=0xFF3F),
-            TargetSystem::Pet20 | TargetSystem::Pet40 => Some(0xE800..=0xE8FF),
-            _ => None,
-        }
+        TargetMachine::from(self).io_range()
     }
 
     /// Returns `true` if `addr` is in the hardware I/O address range for this system.
     #[must_use]
     pub fn is_in_io(&self, addr: u16) -> bool {
-        self.io_range().is_some_and(|r| r.contains(&addr))
+        TargetMachine::from(self).is_in_io(addr)
     }
 
     /// Returns `true` if `addr` is in the BASIC ROM address range for this system.
     #[must_use]
     pub fn is_in_basic_rom(&self, addr: u16) -> bool {
-        match self {
-            TargetSystem::C64 => (0xA000..=0xBFFF).contains(&addr),
-            TargetSystem::C128 => (0x4000..=0x7FFF).contains(&addr),
-            TargetSystem::Vic20 => (0xC000..=0xDFFF).contains(&addr),
-            TargetSystem::Plus4 | TargetSystem::C16 => (0x8000..=0xBFFF).contains(&addr),
-            TargetSystem::Pet20 | TargetSystem::Pet40 => (0xC000..=0xDFFF).contains(&addr),
-            TargetSystem::C1541 | TargetSystem::C1571 | TargetSystem::C1581 => false,
-            _ => false,
-        }
+        TargetMachine::from(self).is_in_basic_rom(addr)
     }
 
     /// Returns `true` if `addr` is in the Kernal ROM address range for this system.
     #[must_use]
     pub fn is_in_kernal_rom(&self, addr: u16) -> bool {
-        match self {
-            TargetSystem::C64 | TargetSystem::Vic20 | TargetSystem::Plus4 | TargetSystem::C16 => {
-                addr >= 0xE000
-            }
-            TargetSystem::C128
-            | TargetSystem::C1541
-            | TargetSystem::C1571
-            | TargetSystem::C1581 => addr >= 0xC000,
-            _ => addr >= 0xE000,
-        }
+        TargetMachine::from(self).is_in_kernal_rom(addr)
     }
 
     /// Returns `true` if `addr` is the main BASIC interpreter entry point for this system.
     #[must_use]
     pub fn is_basic_exec_entry(&self, addr: u16) -> bool {
-        match self {
-            TargetSystem::C64 => addr == 0xA7AE,
-            _ => false,
-        }
+        TargetMachine::from(self).is_basic_exec_entry(addr)
     }
 
     /// Returns `true` if this system uses tokenized Commodore BASIC lines.
     #[must_use]
     pub fn is_commodore_basic(&self) -> bool {
-        matches!(
-            self,
-            TargetSystem::C64
-                | TargetSystem::C128
-                | TargetSystem::Vic20
-                | TargetSystem::Pet20
-                | TargetSystem::Pet40
-                | TargetSystem::Plus4
-                | TargetSystem::C16
-        )
+        TargetMachine::from(self).is_commodore_basic()
     }
 
     /// Returns the upper RAM limit (`$FFEF`) below the hardware vectors (`$FFF8..=$FFFF`).
     #[must_use]
     pub fn ram_ceiling(&self) -> u16 {
-        0xFFEF
+        TargetMachine::from(self).ram_ceiling()
     }
 
     /// Parses a string slice into a standard [`TargetSystem`] variant without heap allocation.
@@ -527,6 +465,32 @@ impl From<String> for TargetSystem {
 impl From<&String> for TargetSystem {
     fn from(s: &String) -> Self {
         TargetSystem::new(s)
+    }
+}
+
+impl From<&TargetSystem> for TargetMachine {
+    fn from(system: &TargetSystem) -> Self {
+        match system {
+            TargetSystem::C64 => Self::C64,
+            TargetSystem::C128 => Self::C128,
+            TargetSystem::Vic20 => Self::Vic20,
+            TargetSystem::Pet20 => Self::Pet20,
+            TargetSystem::Pet40 => Self::Pet40,
+            TargetSystem::Plus4 => Self::Plus4,
+            TargetSystem::C16 => Self::C16,
+            TargetSystem::C1541 => Self::C1541,
+            TargetSystem::C1571 => Self::C1571,
+            TargetSystem::C1581 => Self::C1581,
+            // Intentionally map every `Custom(_)` (even `"Commodore 64"`) to
+            // `TargetMachine::Custom` so `is_c64() == false` semantics hold in the unpacker.
+            TargetSystem::Custom(_) => Self::Custom,
+        }
+    }
+}
+
+impl From<TargetSystem> for TargetMachine {
+    fn from(system: TargetSystem) -> Self {
+        Self::from(&system)
     }
 }
 
@@ -1621,15 +1585,6 @@ impl OffsetAddressing {
     }
 }
 
-/// Default hardware IRQ vector location and handler entry point for a [`TargetSystem`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IrqVector {
-    /// 16-bit RAM address holding the IRQ handler pointer.
-    pub vector_addr: u16,
-    /// Default ROM/RAM interrupt service routine address.
-    pub handler_addr: u16,
-}
-
 /// Inclusive 16-bit 6502 address range (`start..=end`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddrSpan {
@@ -1830,6 +1785,137 @@ mod tests {
         // BASIC exec entry
         assert!(TargetSystem::C64.is_basic_exec_entry(0xA7AE));
         assert!(!TargetSystem::C128.is_basic_exec_entry(0xA7AE));
+    }
+
+    #[test]
+    fn test_target_system_to_target_machine_conversion() {
+        let cases = [
+            (TargetSystem::C64, TargetMachine::C64),
+            (TargetSystem::C128, TargetMachine::C128),
+            (TargetSystem::Vic20, TargetMachine::Vic20),
+            (TargetSystem::Pet20, TargetMachine::Pet20),
+            (TargetSystem::Pet40, TargetMachine::Pet40),
+            (TargetSystem::Plus4, TargetMachine::Plus4),
+            (TargetSystem::C16, TargetMachine::C16),
+            (TargetSystem::C1541, TargetMachine::C1541),
+            (TargetSystem::C1571, TargetMachine::C1571),
+            (TargetSystem::C1581, TargetMachine::C1581),
+            (
+                TargetSystem::Custom("Homebrew".into()),
+                TargetMachine::Custom,
+            ),
+            (
+                TargetSystem::Custom("Commodore 64".into()),
+                TargetMachine::Custom,
+            ),
+        ];
+
+        for (sys, expected_machine) in cases {
+            assert_eq!(
+                TargetMachine::from(&sys),
+                expected_machine,
+                "From<&TargetSystem> mismatch for {sys:?}"
+            );
+            assert_eq!(
+                TargetMachine::from(sys.clone()),
+                expected_machine,
+                "From<TargetSystem> mismatch for {sys:?}"
+            );
+        }
+
+        let custom_c64 = TargetSystem::Custom("Commodore 64".into());
+        assert!(!custom_c64.is_c64());
+        assert_ne!(TargetMachine::from(&custom_c64), TargetMachine::C64);
+    }
+
+    #[test]
+    fn test_target_system_delegates_all_hardware_methods_to_target_machine() {
+        let systems = [
+            TargetSystem::C64,
+            TargetSystem::C128,
+            TargetSystem::Vic20,
+            TargetSystem::Pet20,
+            TargetSystem::Pet40,
+            TargetSystem::Plus4,
+            TargetSystem::C16,
+            TargetSystem::C1541,
+            TargetSystem::C1571,
+            TargetSystem::C1581,
+            TargetSystem::Custom("Homebrew".into()),
+            TargetSystem::Custom("Commodore 64".into()),
+        ];
+
+        let probe_addrs = [
+            0x0400, 0x4000, 0x8000, 0x9000, 0xA000, 0xA7AE, 0xC000, 0xD000, 0xDFFF, 0xE000, 0xE800,
+            0xFF00,
+        ];
+
+        for sys in &systems {
+            let machine = TargetMachine::from(sys);
+            assert_eq!(sys.is_c64(), machine.is_c64(), "is_c64 mismatch for {sys}");
+            assert_eq!(
+                sys.ram_start(),
+                machine.ram_start(),
+                "ram_start mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.default_basic_start(),
+                machine.default_basic_start(),
+                "default_basic_start mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.screen_ram(),
+                machine.screen_ram(),
+                "screen_ram mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.default_irq(),
+                machine.default_irq(),
+                "default_irq mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.memory_boundaries(),
+                machine.memory_boundaries(),
+                "memory_boundaries mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.io_range(),
+                machine.io_range(),
+                "io_range mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.is_commodore_basic(),
+                machine.is_commodore_basic(),
+                "is_commodore_basic mismatch for {sys}"
+            );
+            assert_eq!(
+                sys.ram_ceiling(),
+                machine.ram_ceiling(),
+                "ram_ceiling mismatch for {sys}"
+            );
+            for addr in probe_addrs {
+                assert_eq!(
+                    sys.is_in_io(addr),
+                    machine.is_in_io(addr),
+                    "is_in_io({addr:#06X}) mismatch for {sys}"
+                );
+                assert_eq!(
+                    sys.is_in_basic_rom(addr),
+                    machine.is_in_basic_rom(addr),
+                    "is_in_basic_rom({addr:#06X}) mismatch for {sys}"
+                );
+                assert_eq!(
+                    sys.is_in_kernal_rom(addr),
+                    machine.is_in_kernal_rom(addr),
+                    "is_in_kernal_rom({addr:#06X}) mismatch for {sys}"
+                );
+                assert_eq!(
+                    sys.is_basic_exec_entry(addr),
+                    machine.is_basic_exec_entry(addr),
+                    "is_basic_exec_entry({addr:#06X}) mismatch for {sys}"
+                );
+            }
+        }
     }
 
     #[test]

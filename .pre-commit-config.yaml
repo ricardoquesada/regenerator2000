@@ -39,6 +39,6 @@ repos:
         description: Run workspace tests.
         entry: cargo test
         language: system
-        args: ["--workspace"]
+        args: ["--workspace", "--all-features"]
         types_or: [rust, toml]
         pass_filenames: false

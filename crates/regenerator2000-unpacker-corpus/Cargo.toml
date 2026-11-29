@@ -1,0 +1,18 @@
+[package]
+name = "regenerator2000-unpacker-corpus"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Internal differential corpus harness and unp64 comparison tool for regenerator2000-unpacker."
+
+[[bin]]
+name = "unpacker_compare_all"
+path = "src/bin/unpacker_compare_all/main.rs"
+
+[dependencies]
+regenerator2000-unpacker = { path = "../regenerator2000-unpacker" }
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.1"
+
+[lints]
+workspace = true

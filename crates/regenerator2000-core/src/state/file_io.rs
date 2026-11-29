@@ -16,8 +16,8 @@ use crate::commands::{Command, UndoStack};
 use crate::error::{CoreError, IoResultExt, ProjectError};
 use crate::parser::vice_lbl::{self, ViceLabel};
 use crate::parser::{crt, dis65, prg, t64, vice_vsf};
-use crate::unpacker::{ExitReason, UnpackResult};
 use crate::utils;
+use regenerator2000_unpacker::{ExitReason, UnpackResult};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
@@ -67,7 +67,7 @@ pub struct UnpackOutcome {
 }
 
 impl UnpackOutcome {
-    /// Builds an [`UnpackOutcome`] from a completed [`crate::unpacker::UnpackResult`].
+    /// Builds an [`UnpackOutcome`] from a completed [`UnpackResult`].
     #[must_use]
     pub fn from_result(result: &UnpackResult) -> Self {
         let packer = result.packer_name.as_deref().unwrap_or("Generic");
@@ -381,18 +381,18 @@ impl AppState {
         })
     }
 
-    /// Applies an [`crate::unpacker::UnpackResult`] to the application state with
+    /// Applies an [`UnpackResult`] to the application state with
     /// [`EntryAnalysisMode::AnalyzeAndLabel`].
     ///
-    /// This method loads the unpacked binary at [`crate::unpacker::UnpackResult::start_addr`],
-    /// runs flow analysis from [`crate::unpacker::UnpackResult::entry_point`] to mark
+    /// This method loads the unpacked binary at [`UnpackResult::start_addr`],
+    /// runs flow analysis from [`UnpackResult::entry_point`] to mark
     /// reachable ranges as [`BlockType::Code`], adds a `"start"` user label at the entry point,
     /// and runs one analysis or disassembly pass.
     pub fn apply_unpack_result(&mut self, result: &UnpackResult) -> UnpackOutcome {
         self.apply_unpack_result_with_mode(result, EntryAnalysisMode::AnalyzeAndLabel)
     }
 
-    /// Applies an [`crate::unpacker::UnpackResult`] to the application state using `mode`.
+    /// Applies an [`UnpackResult`] to the application state using `mode`.
     ///
     /// Undo commands for entry-point labeling and analysis are only pushed onto the undo
     /// stack when `mode` is [`EntryAnalysisMode::AnalyzeAndLabel`].
@@ -1596,7 +1596,7 @@ mod apply_unpack_result_tests {
     use super::{EntryAnalysisMode, UnpackEntryMode};
     use crate::analyzer;
     use crate::commands::Command;
-    use crate::unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
+    use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
 
     fn synthetic_unpack_result() -> UnpackResult {
         // $080D: LDA #$01 ($A9 $01); $080F: RTS ($60); $0810: .byte $EA (unreachable)

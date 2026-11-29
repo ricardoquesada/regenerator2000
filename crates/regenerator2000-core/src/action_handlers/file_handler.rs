@@ -6,7 +6,7 @@ use crate::exporter;
 use crate::navigation;
 use crate::state::GlobalConfigUpdate;
 use crate::state::actions::AppAction;
-use crate::unpacker::UnpackConfig;
+use regenerator2000_unpacker::UnpackConfig;
 
 /// Handler for file management actions (`Save`, `Open`, `Export`, `Unpack`, and `FileInfo`).
 #[derive(Debug, Default)]

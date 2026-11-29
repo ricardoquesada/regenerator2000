@@ -802,4 +802,56 @@ mod tests {
         assert_eq!(load_addr, 0x2000);
         assert_eq!(extracted, vec![0xFF]);
     }
+
+    /// Verifies unpacking PRG entries extracted from a `.d64` disk image. The
+    /// fixture is resolved from `CARGO_MANIFEST_DIR` so the test does not depend
+    /// on the working directory, and a missing fixture fails the test instead of
+    /// skipping it.
+    #[test]
+    fn test_unpack_moving_tubes_d64() {
+        use regenerator2000_unpacker::{UnpackConfig, unpack};
+        use std::fs;
+        use std::path::Path;
+
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/6502/c64_moving_tubes_lxt.d64");
+        let data = fs::read(&path)
+            .unwrap_or_else(|e| panic!("missing D64 fixture {}: {e}", path.display()));
+        let entries = parse_d64_directory(&data).expect("Should parse D64");
+        let prg_entries: Vec<_> = entries
+            .into_iter()
+            .filter(|e| e.file_type == FileType::PRG)
+            .collect();
+        assert!(!prg_entries.is_empty(), "D64 should contain PRG files");
+
+        let mut unpacked_count = 0;
+        for entry in &prg_entries {
+            if let Ok(prg_bytes) = extract_file(&data, entry)
+                && prg_bytes.len() > 2
+            {
+                let load_addr = u16::from_le_bytes([prg_bytes[0], prg_bytes[1]]);
+                let config = UnpackConfig::default();
+                if let Ok(res) = unpack(&prg_bytes[2..], load_addr, &config, None) {
+                    assert!(
+                        res.start_addr <= res.entry_point && res.entry_point <= res.end_addr,
+                        "{}: entry_point ${:04X} outside ${:04X}-${:04X}",
+                        entry.filename,
+                        res.entry_point,
+                        res.start_addr,
+                        res.end_addr
+                    );
+                    assert!(
+                        !res.data.is_empty(),
+                        "{}: unpacked data should not be empty",
+                        entry.filename
+                    );
+                    unpacked_count += 1;
+                }
+            }
+        }
+        assert!(
+            unpacked_count > 0,
+            "At least one PRG in D64 should be unpacked"
+        );
+    }
 }

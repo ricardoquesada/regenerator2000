@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use regenerator2000_core::Core;
 use regenerator2000_core::mcp::tools::session_tools;
-use regenerator2000_core::packers::registry::REGISTRY;
 use regenerator2000_core::state::AppState;
-use regenerator2000_core::unpacker::{UnpackConfig, unpack};
 use regenerator2000_core::view_state::CoreViewState;
 use regenerator2000_tui::events::handle_unpack_complete;
 use regenerator2000_tui::theme::Theme;
 use regenerator2000_tui::ui::widget::WidgetResult;
 use regenerator2000_tui::ui_state::UIState;
+use regenerator2000_unpacker::packers::registry::REGISTRY;
+use regenerator2000_unpacker::{UnpackConfig, unpack};
 use serde_json::json;
 
 fn fixture_path(rel: &str) -> PathBuf {

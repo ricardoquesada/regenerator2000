@@ -11,7 +11,7 @@ use super::types::{
     Addr, AddrSpan, AssetReload, BlockType, CachedArrow, CommentKind, EffectiveTarget,
     EnumDefinition, ImmediateFormat, LabelKind, LabelLocality, LabelType, OffsetAddressing,
     OffsetParentheses, OffsetRadix, OperandTargetSite, Reanalysis, SymbolicOffset,
-    SymbolicOffsetSuggestion, XRef,
+    SymbolicOffsetSuggestion, TargetMachine, XRef,
 };
 use crate::analyzer;
 use crate::assets;
@@ -21,10 +21,10 @@ use crate::cpu::AddressingMode;
 use crate::disassembler::formatter::Formatter;
 use crate::disassembler::symbols;
 use crate::disassembler::{self, Disassembler, DisassemblyLine};
-use crate::packers::{LoadedImage, PackerInfo, registry};
-use crate::unpacker;
 use crate::utils;
 use crate::vice::{ViceClient, ViceConnectionId, ViceState};
+use regenerator2000_unpacker::basic;
+use regenerator2000_unpacker::packers::{LoadedImage, PackerInfo, registry};
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -651,7 +651,7 @@ impl AppState {
             &mem,
             start_addr.0,
             load_end_inclusive,
-            &self.settings.system,
+            TargetMachine::from(&self.settings.system),
         );
         let sig_match = registry::detect(&image);
 
@@ -663,9 +663,9 @@ impl AppState {
                 info.entry_point.map(Addr).or(self.entry_point),
             )
         } else {
-            let sys_ep = self
-                .entry_point
-                .or_else(|| unpacker::find_sys_address(&mem, start_addr.0).map(Addr));
+            let sys_ep = self.entry_point.or_else(|| {
+                basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
+            });
             (false, None, sys_ep)
         };
 
@@ -2732,7 +2732,7 @@ mod tests {
         // 1. Direct `registry::detect` across all 21 specs on an unpacked 64 KB image performs
         // zero heap allocations.
         let mem = vec![0xEAu8; 0x10000];
-        let image = LoadedImage::new(&mem, 0x0801, 0x2000, &System::C64);
+        let image = LoadedImage::new(&mem, 0x0801, 0x2000, TargetMachine::C64);
         let (matched, detect_allocs) = count_allocations(|| registry::detect(&image));
         assert!(matched.is_none());
         assert_eq!(

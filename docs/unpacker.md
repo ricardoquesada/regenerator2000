@@ -62,7 +62,8 @@ flowchart LR
 - **Phase 1 — Locate Depacker:** Executes from the BASIC `SYS` target (or **Entry Point**) until control enters the depacker stub.
 - **Phase 2 — Decompress:** Steps the stub, tracks every RAM write, and stops once execution jumps into the newly written code.
 - **Hardware & ROM Traps:** Emulates C64 `$00`/`$01` PLA bank switching (exposing RAM under `$A000`, `$D000`, and `$E000`) and traps KERNAL calls so key-wait loops never hang.
-- **System-Aware Memory Map:** Defaults RAM/BASIC start per platform (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, and `$0400`/`$0401` PET).
+- **System-Aware Memory Map:** Defaults RAM/BASIC start per platform via `TargetMachine` (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, and `$0400`/`$0401` PET).
+- **Standalone Crate (`regenerator2000-unpacker`):** Lives in `crates/regenerator2000-unpacker/` with `TargetMachine`-parameterized emulation and the default `embedded-roms` feature (zero-copy `Cow<'static, [u8]>` C64 ROM fallback). The internal `unpacker_compare_all` differential benchmark CLI lives in `crates/regenerator2000-unpacker-corpus/`.
 
 ---
 

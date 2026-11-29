@@ -1,9 +1,13 @@
 //! Embedded and disk asset manager for system ROMs, predefined labels, comments, and enums.
 
-use crate::state::{EnumDefinition, Label, LabelKind, LabelType, RawEnumDefinition, System};
+use crate::state::{
+    EnumDefinition, Label, LabelKind, LabelType, RawEnumDefinition, System, TargetMachine,
+};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use include_dir::{Dir, include_dir};
+use regenerator2000_unpacker::roms;
+pub use regenerator2000_unpacker::roms::{C64_BASIC_ROM, C64_CHAR_ROM, C64_KERNAL_ROM};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -12,29 +16,31 @@ use std::path::{Path, PathBuf};
 static SYSTEMS_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/systems");
 static ENUMS_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets/enums");
 
-/// Default 8 KB Commodore 64 BASIC V2 ROM image (`$A000`–`$BFFF`).
-pub static C64_BASIC_ROM: &[u8] = include_bytes!("../assets/roms/c64/basic-901226-01.bin");
-/// Default 8 KB Commodore 64 KERNAL ROM image (`$E000`–`$FFFF`).
-pub static C64_KERNAL_ROM: &[u8] = include_bytes!("../assets/roms/c64/kernal-901227-03.bin");
-/// Default 4 KB Commodore 64 Character Generator ROM image (`$D000`–`$DFFF`).
-pub static C64_CHAR_ROM: &[u8] = include_bytes!("../assets/roms/c64/characters-901225-01.bin");
-
 /// Returns the default BASIC ROM image for `system`, if available.
+///
+/// Delegates to [`regenerator2000_unpacker::roms::default_basic_rom`] via
+/// [`TargetMachine::from`], returning a zero-copy `&'static [u8]` slice for [`System::C64`].
 #[must_use]
-pub fn default_basic_rom(system: &System) -> Option<Vec<u8>> {
-    system.is_c64().then(|| C64_BASIC_ROM.to_vec())
+pub fn default_basic_rom(system: &System) -> Option<&'static [u8]> {
+    roms::default_basic_rom(TargetMachine::from(system))
 }
 
 /// Returns the default KERNAL ROM image for `system`, if available.
+///
+/// Delegates to [`regenerator2000_unpacker::roms::default_kernal_rom`] via
+/// [`TargetMachine::from`], returning a zero-copy `&'static [u8]` slice for [`System::C64`].
 #[must_use]
-pub fn default_kernal_rom(system: &System) -> Option<Vec<u8>> {
-    system.is_c64().then(|| C64_KERNAL_ROM.to_vec())
+pub fn default_kernal_rom(system: &System) -> Option<&'static [u8]> {
+    roms::default_kernal_rom(TargetMachine::from(system))
 }
 
 /// Returns the default Character Generator ROM image for `system`, if available.
+///
+/// Delegates to [`regenerator2000_unpacker::roms::default_char_rom`] via
+/// [`TargetMachine::from`], returning a zero-copy `&'static [u8]` slice for [`System::C64`].
 #[must_use]
-pub fn default_char_rom(system: &System) -> Option<Vec<u8>> {
-    system.is_c64().then(|| C64_CHAR_ROM.to_vec())
+pub fn default_char_rom(system: &System) -> Option<&'static [u8]> {
+    roms::default_char_rom(TargetMachine::from(system))
 }
 
 /// Describes a toggleable predefined label category for a target system.
@@ -525,6 +531,7 @@ pub fn delete_global_enum(name: &str, state_def: Option<&EnumDefinition>) -> Res
 mod tests {
     use super::*;
     use std::env;
+    use std::ptr;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -670,5 +677,36 @@ mod tests {
         assert_eq!(enum_filename("CIA 1 Modes"), "enum-cia_1_modes.toml");
         assert_eq!(enum_filename("../bad/path"), "enum-bad_path.toml");
         assert_eq!(enum_filename("---"), "enum-unnamed.toml");
+    }
+
+    #[test]
+    fn test_c64_rom_reexports_and_default_roms() {
+        assert_eq!(C64_BASIC_ROM.len(), 8192);
+        assert_eq!(C64_KERNAL_ROM.len(), 8192);
+        assert_eq!(C64_CHAR_ROM.len(), 4096);
+
+        let basic = default_basic_rom(&System::C64).expect("C64 BASIC ROM must exist");
+        let kernal = default_kernal_rom(&System::C64).expect("C64 KERNAL ROM must exist");
+        let char_rom = default_char_rom(&System::C64).expect("C64 CHAR ROM must exist");
+
+        assert!(ptr::eq(basic, C64_BASIC_ROM));
+        assert!(ptr::eq(kernal, C64_KERNAL_ROM));
+        assert!(ptr::eq(char_rom, C64_CHAR_ROM));
+
+        let custom_c64 = System::Custom("Commodore 64".into());
+        for sys in [&System::C128, &custom_c64] {
+            assert!(
+                default_basic_rom(sys).is_none(),
+                "default_basic_rom should be None for {sys}"
+            );
+            assert!(
+                default_kernal_rom(sys).is_none(),
+                "default_kernal_rom should be None for {sys}"
+            );
+            assert!(
+                default_char_rom(sys).is_none(),
+                "default_char_rom should be None for {sys}"
+            );
+        }
     }
 }

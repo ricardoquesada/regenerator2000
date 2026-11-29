@@ -510,7 +510,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use regenerator2000_core::commands::Command;
     use regenerator2000_core::state::{BlockType, LabelKind};
-    use regenerator2000_core::unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
+    use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
 
     #[test]
     fn test_import_context_dialog_new_packed_default_focus() {

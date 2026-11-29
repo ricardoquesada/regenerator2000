@@ -11,7 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use regenerator2000_core::state::FileInfo;
-use regenerator2000_core::unpacker::UnpackConfig;
+use regenerator2000_unpacker::UnpackConfig;
 use std::sync::OnceLock;
 
 /// Modal dialog allowing the user to override entry, return, depacker, and step limit settings

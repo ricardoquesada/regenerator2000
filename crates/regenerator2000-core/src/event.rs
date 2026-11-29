@@ -4,7 +4,7 @@ use crate::state::Addr;
 use crate::state::SearchFilters;
 use crate::state::actions::AppAction;
 pub use crate::state::types::{CommentKind, OperandJumpTarget};
-use crate::unpacker::UnpackConfig;
+use regenerator2000_unpacker::UnpackConfig;
 
 /// Events emitted by [`Core::apply_action`](crate::Core::apply_action) for the active frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]

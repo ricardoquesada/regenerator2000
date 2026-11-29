@@ -2512,6 +2512,7 @@ dependencies = [
  "ratatui",
  "regenerator2000-core",
  "regenerator2000-tui",
+ "regenerator2000-unpacker",
  "reqwest",
  "serde_json",
  "simplelog",
@@ -2531,7 +2532,7 @@ dependencies = [
  "flate2",
  "include_dir",
  "log",
- "mos6502",
+ "regenerator2000-unpacker",
  "regex",
  "rmcp",
  "serde",
@@ -2556,8 +2557,27 @@ dependencies = [
  "ratatui-image",
  "ratatui-textarea",
  "regenerator2000-core",
+ "regenerator2000-unpacker",
  "serde",
  "tokio",
+ "toml",
+]
+
+[[package]]
+name = "regenerator2000-unpacker"
+version = "1.0.0-beta0"
+dependencies = [
+ "log",
+ "mos6502",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "regenerator2000-unpacker-corpus"
+version = "0.0.0"
+dependencies = [
+ "regenerator2000-unpacker",
+ "serde",
  "toml",
 ]
 

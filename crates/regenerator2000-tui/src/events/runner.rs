@@ -30,7 +30,7 @@ use regenerator2000_core::navigation::{
     self, AlignedGridRange, sync_grid_pane_from_disassembly, sync_hex_pane_from_disassembly,
 };
 use regenerator2000_core::state::{AppState, BlockItemTarget, EntryAnalysisMode};
-use regenerator2000_core::unpacker::{UnpackError, UnpackResult};
+use regenerator2000_unpacker::{UnpackError, UnpackResult};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
@@ -710,10 +710,10 @@ mod tests {
     use ratatui::backend::TestBackend;
     use regenerator2000_core::state::types::OperandJumpTarget;
     use regenerator2000_core::state::{Addr, Assembler, BlockType, Label, LabelKind, LabelType};
-    use regenerator2000_core::unpacker::{
+    use regenerator2000_core::vice::{ViceConnectionId, ViceEvent};
+    use regenerator2000_unpacker::{
         BoundSource, ExitReason, UnpackError, UnpackReport, UnpackResult,
     };
-    use regenerator2000_core::vice::{ViceConnectionId, ViceEvent};
     use std::net::TcpListener;
     use std::time::Duration;
 

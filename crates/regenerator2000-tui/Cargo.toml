@@ -9,6 +9,7 @@ description = "Terminal User Interface (TUI) for Regenerator 2000 using ratatui.
 
 [dependencies]
 regenerator2000-core = { version = "1.0.0-beta0", path = "../regenerator2000-core", features = ["mcp"] }
+regenerator2000-unpacker = { version = "1.0.0-beta0", path = "../regenerator2000-unpacker" }
 ratatui = "0.30.2"
 crossterm = "0.29"
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }

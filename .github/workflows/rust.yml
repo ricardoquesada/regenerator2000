@@ -31,16 +31,24 @@ jobs:
 
       - name: Check Formatting
         if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Clippy (unpacker --no-default-features)
+        run: cargo clippy -p regenerator2000-unpacker --no-default-features --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --verbose
+        run: cargo build --workspace --all-features --verbose
 
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --workspace --all-features --verbose
+
+      - name: Run tests (unpacker --no-default-features)
+        run: |
+          cargo test -p regenerator2000-unpacker --no-default-features --lib --test unpacker_fuzz_test --verbose
+          cargo test --doc -p regenerator2000-unpacker --no-default-features --verbose
 
       - name: Verify Project Roundtrips (Linux)
         if: matrix.os == 'ubuntu-latest'

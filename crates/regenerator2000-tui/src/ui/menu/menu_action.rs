@@ -32,7 +32,6 @@ use regenerator2000_core::Core;
 use regenerator2000_core::event::{CommentKind as DialogCommentKind, CoreEvent, DialogType};
 use regenerator2000_core::state::actions::AppAction;
 use regenerator2000_core::state::{AddrSpan, LabelLocality};
-use regenerator2000_core::unpacker;
 use std::cell::Cell;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -316,8 +315,12 @@ pub fn handle_menu_action(
                             let _ = progress_tx.send(AppEvent::UnpackProgress(count));
                         }
                     };
-                    let result =
-                        unpacker::unpack(&raw_data, load_addr, &config, Some(&progress_cb));
+                    let result = regenerator2000_unpacker::unpack(
+                        &raw_data,
+                        load_addr,
+                        &config,
+                        Some(&progress_cb),
+                    );
                     let _ = tx.send(AppEvent::UnpackComplete(result));
                 });
             }

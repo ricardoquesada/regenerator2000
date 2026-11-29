@@ -17,18 +17,22 @@ clarification first.
 
 ## 2. Update Cargo.toml and Cargo.lock
 
-Update the `version` field in all three workspace manifests:
+Update the `version` field in all four workspace manifests:
 
 - Root `Cargo.toml`:
   - Update `[package].version`.
   - Update `regenerator2000-core` and `regenerator2000-tui` in `[dependencies]`.
+  - Update `regenerator2000-unpacker` in `[dev-dependencies]`.
+- `crates/regenerator2000-unpacker/Cargo.toml`:
+  - Update `[package].version`.
 - `crates/regenerator2000-core/Cargo.toml`:
   - Update `[package].version`.
+  - Update `regenerator2000-unpacker` in `[dependencies]`.
 - `crates/regenerator2000-tui/Cargo.toml`:
   - Update `[package].version`.
-  - Update `regenerator2000-core` in `[dependencies]`.
+  - Update `regenerator2000-core` and `regenerator2000-unpacker` in `[dependencies]`.
 
-Run `cargo check --workspace` so `Cargo.lock` updates to the new version.
+Run `cargo check --workspace --all-features` so `Cargo.lock` updates to the new version.
 
 ## 3. Review Recent Changes
 

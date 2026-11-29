@@ -24,20 +24,25 @@ Regenerator 2000 is an interactive 6502 disassembler written in Rust for 8-bit C
 
 ## Workspace Crates
 
-The Cargo workspace enforces strict one-way dependencies across three crates:
+The Cargo workspace enforces strict one-way dependencies across four crates (with `mos6502` isolated beneath the unpacker):
 
 ```mermaid
 flowchart LR
     Bin["regenerator2000 (CLI)"] --> Tui["regenerator2000-tui (Terminal UI)"]
     Bin --> Core["regenerator2000-core (Headless Engine)"]
     Tui --> Core
+    Tui --> Unp["regenerator2000-unpacker (6502 Sandbox)"]
+    Core --> Unp
+    Unp --> Mos["mos6502 (6502 CPU)"]
 ```
 
 | Crate | Location | Responsibility |
 | :--- | :--- | :--- |
 | `regenerator2000` | `src/` | Parses CLI flags and launches the TUI or headless/MCP runners. |
-| `regenerator2000-core` | `crates/regenerator2000-core/` | Owns state, analysis, disassembly, parsers, exporters, unpacker, MCP, and VICE. |
 | `regenerator2000-tui` | `crates/regenerator2000-tui/` | Renders the terminal UI and translates keyboard/mouse events into actions. |
+| `regenerator2000-core` | `crates/regenerator2000-core/` | Owns state, analysis, disassembly, parsers, exporters, MCP, and VICE. |
+| `regenerator2000-unpacker` | `crates/regenerator2000-unpacker/` | Runs the 2-phase 6502 emulation unpacker and 26-family packer detector. |
+| `regenerator2000-unpacker-corpus` | `crates/regenerator2000-unpacker-corpus/` | Runs internal differential corpus checks and the `unpacker_compare_all` CLI (`publish = false`). |
 
 ---
 
@@ -80,7 +85,7 @@ MCP tools invoke the exact same `AppState` methods to push `Command` entries ont
 | **Disassembler** | `disassembler/` | Resolves symbols and formats lines for [target assemblers](assemblers.md). |
 | **Parsers** | `parser/` | Loads Commodore binaries and containers, SourceGen `.dis65` projects, and VICE `.lbl` files. |
 | **Exporter** | `exporter/` | Lowers disassembly to neutral IR, renders `.asm` or `.html`, and verifies roundtrip builds. |
-| **Binary Unpacker** | `unpacker/`, `packers/` | Runs packed binaries inside a 2-phase 6502 sandbox using declarative packer rules (see [Binary Unpacker](unpacker.md)). |
+| **Binary Unpacker** | `regenerator2000-unpacker` (`engine.rs`, `packers/`) | Runs packed binaries inside a 2-phase 6502 sandbox using declarative packer rules (see [Binary Unpacker](unpacker.md)). |
 | **External Bridges** | `mcp/`, `vice/` | Exposes AI agent tools over [MCP](mcp.md) and connects to the live [VICE binary monitor](debugger.md). |
 | **Assets & Config** | `assets.rs`, `config.rs` | Loads built-in system labels, comments, themes, enums, and global user settings. |
 
@@ -113,11 +118,11 @@ Symbol resolution evaluates five priority levels from highest to lowest:
 
 A shared `Formatter` trait emits native directives for **64tass**, **ACME**, **ca65**, and **KickAssembler**. The exporter builds a syntax-neutral `ExportDocument` IR before writing `.asm` or `.html`, and roundtrip verification (`--verify`) reassembles `.asm` output to check byte-for-byte parity with `raw_data`.
 
-### System-Agnostic Unpacker
+### System-Agnostic Unpacker (`regenerator2000-unpacker`)
 
-The unpacker detects packer signatures and executes decompression in two phases: Phase 1 steps the 6502 CPU until reaching the depacker stub, and Phase 2 tracks RAM writes until execution jumps into unpacked code.
+The standalone `regenerator2000-unpacker` crate detects packer signatures and executes decompression in two phases: Phase 1 steps the 6502 CPU until reaching the depacker stub, and Phase 2 tracks RAM writes until execution jumps into unpacked code.
 
-Unpacker logic never hardcodes C64 constants—`TargetSystem` supplies RAM bounds, BASIC start addresses, and ROM trap vectors across all supported Commodore 8-bit machines.
+Unpacker logic never hardcodes C64 constants—`TargetMachine` (mapped from `core`'s `TargetSystem`) supplies RAM bounds, BASIC start addresses, and ROM trap vectors across all supported Commodore 8-bit machines. Default C64 ROM images are gated behind the default `embedded-roms` feature and passed as zero-copy `Cow<'static, [u8]>` slices, while the `unpacker_compare_all` differential benchmark CLI lives in the internal `regenerator2000-unpacker-corpus` crate.
 
 ### Terminal UI (`regenerator2000-tui`)
 
@@ -164,5 +169,5 @@ Project files serialize cleanly as deterministic JSON using four storage rules:
 | **State Command** | Add a variant to `Command` in `commands.rs`, implement `apply`/`undo`, and expose a helper on `AppState`. |
 | **Block Type** | Add the variant to `BlockType` in `state/types.rs`, then update `analyzer.rs`, `disassembler/`, and key bindings in `regenerator2000-tui`. |
 | **Target Assembler** | Add the variant to `Assembler` in `state/types.rs`, implement `Formatter` in `disassembler/`, and wire roundtrip checks in `exporter/`. |
-| **Binary Packer** | Add a declarative `PackerSpec` module under `packers/` using system-relative anchors, register it in `packers/registry.rs`, and add a corpus test. |
+| **Binary Packer** | Add a declarative `PackerSpec` module under `crates/regenerator2000-unpacker/src/packers/` using `TargetMachine`-relative anchors, register it in `packers/registry.rs`, and add a corpus test. |
 | **MCP Tool** | Delegate to a shared `AppState` method in `mcp/tools/`, register in `mcp/handler.rs`, and run `update-mcp-docs` to sync [MCP Integration](mcp.md). |

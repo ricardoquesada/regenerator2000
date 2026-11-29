@@ -1,5 +1,5 @@
 # Unpacker corpus manifest. `[case.unp64]` tables are written by
-# `cargo run -p regenerator2000-core --bin unpacker_compare_all -- --update`.
+# `cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --update`.
 # Comments are not preserved: put human notes in `note` and sign reviewed
 # exceptions with `reviewed_by`.
 

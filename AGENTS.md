@@ -4,31 +4,39 @@ Regenerator 2000 is an interactive 6502 disassembler TUI written in Rust, target
 
 ## Architecture & Crate Structure
 
-The project is split into two main crates to separate logic from presentation:
+The project is split into four workspace crates forming a one-way dependency DAG (`regenerator2000` -> `regenerator2000-tui` -> `regenerator2000-core` -> `regenerator2000-unpacker` -> `mos6502`, with `regenerator2000-tui` also depending directly on `regenerator2000-unpacker` and `regenerator2000` depending on both `regenerator2000-core` and `regenerator2000-tui`):
 
-- **`regenerator2000-core`**: Contains all UI-agnostic logic.
+- **`regenerator2000-unpacker`** (`crates/regenerator2000-unpacker/`): Standalone 6502 emulation binary unpacker and 26-family packer detector (`mos6502`, `thiserror`, `log`).
+  - `system.rs`: Closed `#[non_exhaustive]` `TargetMachine` hardware profile enum (`Copy`), `IrqVector`, `default_machine()`, and platform memory-map helpers (`ram_start`, `default_basic_start`, `screen_ram`, `default_irq`, `is_c64`, etc.).
+  - `roms.rs`: Optional embedded C64 ROM blobs (`C64_BASIC_ROM`, `C64_KERNAL_ROM`, `C64_CHAR_ROM`, gated behind the default `embedded-roms` feature) and zero-copy `default_*_rom(TargetMachine) -> Option<&'static [u8]>` helpers.
+  - `basic.rs`: Commodore BASIC `SYS` token parser (`find_sys_address`).
+  - `error.rs`: `UnpackError` enum.
+  - `bus.rs`, `cia.rs`, `machine.rs`, `engine.rs`, `detector.rs`, `runner.rs`: 2-phase 6502 emulation unpacker sandbox (`UnpackConfig` with `target_machine` and `Option<Cow<'static, [u8]>>` ROM overrides, `UnpackResult`, `unpack`, `UnpackReport`, and `BoundSource`).
+  - `packers/`: Declarative 6502 binary packer specifications (`PackerSpec`, `Signature`, `Hints`, `MemoryPatch`, `PackerHooks` in `spec.rs`, `PackerInfo` in `info.rs`, and the ordered `REGISTRY` in `registry.rs`).
+
+- **`regenerator2000-unpacker-corpus`** (`crates/regenerator2000-unpacker-corpus/`, `publish = false`): Internal differential corpus test harness (`tests/unpack_corpus.rs`) and `unpacker_compare_all` benchmark CLI against `unp64` (`src/bin/unpacker_compare_all/{corpus/constants.rs,unp64/runner.rs}`).
+
+- **`regenerator2000-core`** (`crates/regenerator2000-core/`): Contains all UI-agnostic reverse-engineering and state logic (no direct `mos6502` dependency).
   - `action_handlers/`: Modular domain action handlers (`context.rs` [`ActionContext`, `DisassemblyViewAnchor`, `DomainActionHandler`], `file_handler.rs`, `disassembly_handler.rs`, `debug_handler.rs`, `navigation_handler.rs`).
   - `analyzer.rs`: Auto-analysis (walking code, generating labels, building typed cross-references).
-  - `assets.rs`: System asset loading (labels, comments, exclude lists).
+  - `assets.rs`: System asset loading (labels, comments, exclude lists) and C64 ROM re-exports/delegation to `regenerator2000-unpacker`.
   - `commands.rs`: The `Command` enum and `UndoStack`. Every undoable action is a command.
   - `config.rs`: System-wide configuration management.
   - `core.rs`: Central orchestration logic (`Core` combining `AppState` and `CoreViewState`, and `apply_action` dispatch).
   - `cpu.rs`: 6502 opcode table, addressing mode logic, and `Opcode::xref_kind()`.
   - `disassembler/`: 6502 decoding, shared `DisassemblyLine` geometry/lowering (`line.rs`, `context.rs`), `Disassembler` engine (`engine.rs`, `pipeline.rs`, `symbols.rs`, `data_blocks.rs`, `handlers.rs`), and assembler formatters (`formatter_*.rs`: 64tass, ACME, KickAssembler, ca65).
-  - `error.rs`: Typed `thiserror` error hierarchy (`CoreError`).
+  - `error.rs`: Typed `thiserror` error hierarchy (`CoreError`, wrapping re-exported `UnpackError`).
   - `event.rs`: Application event types (`CoreEvent`, `DialogType`).
   - `exporter/`: 3-stage Exporter IR pipeline (`ir.rs`), pure ASM/HTML backends (`asm.rs`, `html.rs`), and roundtrip verification (`verify.rs`).
   - `mcp/`: MCP server implementation (stdio and HTTP transports). Contains `handler.rs` dispatcher and `tools/` submodules (`analysis_tools`, `navigation_tools`, `modification_tools`, `session_tools`, `common`).
   - `navigation.rs`: Address navigation logic.
-  - `packers/`: Declarative 6502 binary packer specifications (`PackerSpec`, `Signature`, `Hints`, `MemoryPatch`, `PackerHooks` in `spec.rs`, `PackerInfo` in `info.rs`, and the ordered `REGISTRY` in `registry.rs`).
-  - `parser/`: File format parsers (.prg, .d64/.d71/.d81, .t64, .crt, .vsf snapshots, .dis65, VICE labels).
-  - `state/`: Persistent application state (`AppState`), sparse `AnnotationManager`, domain types, and project serialization.
-  - `unpacker/`: 2-phase 6502 emulation unpacker sandbox (`bus.rs`, `cia.rs`, `machine.rs`, `engine.rs`, `detector.rs`, `runner.rs` with `UnpackConfig`, `UnpackResult`, `unpack`, and `find_sys_address`, plus `UnpackReport` and `BoundSource`).
+  - `parser/`: File format parsers (.prg, .d64/.d71/.d81, .t64, .crt, .vsf snapshots, .dis65, VICE labels; `basic.rs` delegates `find_sys_address` to `regenerator2000-unpacker`).
+  - `state/`: Persistent application state (`AppState`), sparse `AnnotationManager`, domain types (`TargetSystem` delegating hardware queries to `TargetMachine`), and project serialization.
   - `utils.rs`: Shared utility functions.
   - `vice/`: VICE binary monitor protocol client for live debugging.
   - `view_state.rs`: View state management (`CoreViewState`).
 
-- **`regenerator2000-tui`**: Contains all terminal UI-related code.
+- **`regenerator2000-tui`** (`crates/regenerator2000-tui/`): Contains all terminal UI-related code.
   - `ui/`: Top-level frame composition (`render.rs`, re-exported via thin `mod.rs`), TUI widgets (`widget.rs`, `navigable.rs`, `minimap_bar.rs`, `statusbar.rs`, `scoped_input.rs`), top menu (`menu/`: `menu_model.rs`, `menu_render.rs`, `menu_action.rs`, `menu_widget.rs`, thin `mod.rs`), views (`view_disassembly/` submodule breakdown [`layout.rs`, `navigation.rs`, `mouse.rs`, `render.rs`, `view.rs`, `mod.rs`], HexDump, Sprites, Charset, Bitmap, Blocks, Debugger), and modal dialogs (`dialog_*.rs`, including unified `FileBrowserDialog`, `PromptDialog`, `ContainerPickerDialog`, and table-driven `DocumentSettingsDialog`).
   - `ui_state.rs`: Transient UI state (cursor, scroll, active dialog, wrapping `CoreViewState` via `Deref`).
   - `events/`: Event loop (`runner.rs`), event enum (`app_event.rs`), global input mapping (`input.rs`), background MCP coordination (`mcp.rs`), and VICE monitor integration (`vice.rs`), re-exported via thin `mod.rs`.
@@ -73,10 +81,10 @@ When adding or modifying a feature, ask: *"Would this logic need to be duplicate
 
 ### System-Agnostic Design & Unpacker Rules
 
-The core disassembler and binary unpacker (`crates/regenerator2000-core/src/unpacker/` directory) target Commodore 8-bit machines (C64, C128, VIC-20, PET, Plus/4).
+The core disassembler and binary unpacker (`crates/regenerator2000-unpacker/src/` directory) target Commodore 8-bit machines (C64, C128, VIC-20, PET, Plus/4).
 
-- **Never hardcode platform constants**: Do not hardcode machine-specific memory addresses (such as `$0800` RAM start, `$0801` BASIC start, `$0400` screen RAM, or `$0314` IRQ vector) directly in `src/unpacker/` or documentation. Always query system properties via `System` platform methods (`system.ram_start()`, `system.default_basic_start()`, `system.screen_ram()`, `system.default_irq()`, `system.is_c64()`).
-- **Guard platform-specific features**: System-specific behavior (such as C64 PLA processor port `$01` banking or zero-page template copying) must be explicitly guarded (e.g. `if system.is_c64()`).
+- **Never hardcode platform constants**: Do not hardcode machine-specific memory addresses (such as `$0800` RAM start, `$0801` BASIC start, `$0400` screen RAM, or `$0314` IRQ vector) directly in `crates/regenerator2000-unpacker/src/` or documentation. Always query machine properties via `TargetMachine` methods (`machine.ram_start()`, `machine.default_basic_start()`, `machine.screen_ram()`, `machine.default_irq()`, `machine.is_c64()`).
+- **Guard platform-specific features**: System-specific behavior (such as C64 PLA processor port `$01` banking or zero-page template copying) must be explicitly guarded (e.g. `if machine.is_c64()`).
 - **Keep Documentation System-Agnostic**: When updating `docs/unpacker.md` or adding unpacker documentation, describe memory boundaries and zero-page setups in a system-agnostic way (referencing system RAM start `$0800` on C64, `$1C00` on C128, `$1000` on VIC-20, `$0400` on PET) rather than assuming C64 defaults globally.
 
 ## AI Agent Skills & Subagents (`.agent/`)
@@ -107,7 +115,7 @@ All AI-generated code MUST follow the rules below. The workspace enforces baseli
 
 ### Module Layout and Imports
 
-- **Thin `mod.rs` files**: Keep non-leaf `mod.rs` files limited to module declarations, module doc comments (`//!`), and `pub use` re-exports. Place structs, traits, implementations, and unit tests in named leaf submodules (e.g., `action_handlers/context.rs`, `disassembler/engine.rs`, `disassembler/line.rs`, `packers/info.rs`, `unpacker/runner.rs`, `bin/unpacker_compare_all/{corpus/constants.rs,unp64/runner.rs}`, `events/runner.rs`, `ui/render.rs`, `ui/menu/menu_widget.rs`, and `ui/view_disassembly/view.rs`).
+- **Thin `mod.rs` files**: Keep non-leaf `mod.rs` files limited to module declarations, module doc comments (`//!`), and `pub use` re-exports. Place structs, traits, implementations, and unit tests in named leaf submodules (e.g., `action_handlers/context.rs`, `disassembler/engine.rs`, `disassembler/line.rs`, `packers/info.rs`, `crates/regenerator2000-unpacker/src/runner.rs`, `bin/unpacker_compare_all/{corpus/constants.rs,unp64/runner.rs}`, `events/runner.rs`, `ui/render.rs`, `ui/menu/menu_widget.rs`, and `ui/view_disassembly/view.rs`).
 - **Flat `use` statements**: Import items from one module per `use` statement — avoid nested `use` trees (write separate `use std::collections::BTreeMap;` and `use std::fs;` imports rather than `use std::{collections::BTreeMap, fs};`). Grouping sibling items from the same module in `{...}` is fine (e.g., `use crate::state::{Addr, AppState};`).
 - **Import types; avoid inline multi-segment paths**: Import types, traits, and enums at module scope (or inside `#[cfg(test)] mod tests`) and refer to them unqualified (`Range<usize>`, `HashSet<Addr>`, `Path`). Qualify free functions with their parent module when it improves clarity or avoids name collisions (`fs::read`, `analyzer::analyze`, `navigation::resolve_jump_content_line_index`, `basic::find_sys_address`). Exceptions: disambiguating shadowed prelude names (`std::result::Result` where `crate::Result` is in scope) and `$crate::...` paths inside `macro_rules!`.
 - **No glob imports in production code**: Avoid `use foo::*;`. Glob imports are permitted only for facade re-exports (`pub use error::*;` in `lib.rs`, `pub use ...::*;` in `state/mod.rs`) and `use super::*;` inside `#[cfg(test)] mod tests`.
@@ -122,7 +130,7 @@ Production code must never panic silently.
 - **Return `Result` or `Option`** and propagate errors with `?`.
 - Use `anyhow::Result` for application-level errors where context strings suffice, and typed `thiserror` enums for library-facing error surfaces.
 - `unreachable!()` inside exhaustive `match` arms (e.g., an enum variant that logically cannot appear) is acceptable. All other panic macros require a comment explaining why the invariant holds.
-- Both `lib.rs` files gate these lints via:
+- All three library `lib.rs` files gate these lints via:
   ```rust
   #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
   #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -148,12 +156,12 @@ Production code must never panic silently.
 
 ### Documentation
 
-- All `pub` items in `regenerator2000-core` and `regenerator2000-tui` — including modules (`//!`), structs, struct fields, enums, enum variants, functions, and constants — must have doc comments (`///`).
+- All `pub` items in `regenerator2000-unpacker`, `regenerator2000-core`, and `regenerator2000-tui` — including modules (`//!`), structs, struct fields, enums, enum variants, functions, and constants — must have doc comments (`///`).
 - Functions returning `Result` must include a `# Errors` section explaining when they fail.
 - Functions that can panic (outside tests) must include a `# Panics` section.
 - Wrap code identifiers, CamelCase names (e.g., `` `AppState` ``, `` `KickAssembler` ``), hex addresses (`$0801`), flags, and file paths in backticks (`clippy::doc_markdown`).
 - Use shorthand intra-doc links (`` [`TypeName`] ``) to cross-reference types rather than redundant explicit targets such as `` [`EnumDefinition`](EnumDefinition) `` (`rustdoc::redundant_explicit_links`).
-- Run `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features` and `cargo clippy -p regenerator2000-core -p regenerator2000-tui --all-targets --all-features -- -D warnings -D missing_docs -D clippy::doc_markdown` to verify doc links, doc-tests, and coverage.
+- Run `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features` and `cargo clippy -p regenerator2000-unpacker -p regenerator2000-core -p regenerator2000-tui --all-targets --all-features -- -D warnings -D missing_docs -D clippy::doc_markdown` to verify doc links, doc-tests, and coverage.
 
 ### Type Design
 
@@ -209,10 +217,10 @@ Currently enforced (error in CI via `-D warnings`):
 | `missing_errors_doc` | Documentation |
 | `missing_panics_doc` | Documentation |
 
-Aspirational / Readability Checks (apply to new code, enforced via `-D` on `regenerator2000-core` and `regenerator2000-tui` readability passes):
+Aspirational / Readability Checks (apply to new code, enforced via `-D` on `regenerator2000-unpacker`, `regenerator2000-core`, and `regenerator2000-tui` readability passes):
 | Lint | Category / Apply when |
 |---|---|
-| `missing_docs` | Public API docs in `regenerator2000-core` and `regenerator2000-tui` |
+| `missing_docs` | Public API docs in `regenerator2000-unpacker`, `regenerator2000-core`, and `regenerator2000-tui` |
 | `clippy::doc_markdown` | Backtick code/identifiers in doc comments |
 | `clippy::redundant_clone` | Unnecessary `.clone()` calls |
 | `clippy::assigning_clones` | Reassigning via `.clone()` instead of `clone_from` / slice copy |
@@ -236,7 +244,7 @@ cargo test --workspace --all-features                                    # Run a
 cargo fmt --all -- --check                                               # Check formatting
 cargo clippy --workspace --all-targets --all-features -- -D warnings     # Workspace lints (warnings are errors)
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features # Verify rustdoc builds and intra-doc links
-cargo clippy -p regenerator2000-core -p regenerator2000-tui --all-targets --all-features -- \
+cargo clippy -p regenerator2000-unpacker -p regenerator2000-core -p regenerator2000-tui --all-targets --all-features -- \
   -D warnings -D missing_docs -D clippy::doc_markdown \
   -D clippy::redundant_clone -D clippy::assigning_clones \
   -D clippy::needless_pass_by_value -D clippy::manual_is_variant_and \
@@ -248,7 +256,7 @@ cargo clippy -p regenerator2000-core -p regenerator2000-tui --all-targets --all-
 - **New Block Type**: Add to `BlockType` enum in `types.rs`, update `analyzer.rs`, and add a shortcut in `input.rs`.
 - **New Assembler**: Add to `Assembler` enum, implement `Formatter` trait in `disassembler/formatter_*.rs`.
 - **New Command**: Add variant to `Command` in `commands.rs`, implement `apply` and `undo`.
-- **New Packer**: Create a new module file in `crates/regenerator2000-core/src/packers/<name>.rs` defining `pub static SPEC: PackerSpec` with declarative `Signature` patterns (`Anchor`, `sig!`), `Hints` (`AddrSource`), optional `patches` (`MemoryPatch`), optional `resolve` escape hatch (`fn(&LoadedImage<'_>, &SignatureMatch) -> Option<ResolvedSpec>`), optional `hooks` factory (`PackerHooks` with `StepContext` and `RefineContext`), and a synthetic `fixture` (`fixture_load_addr`). Export `pub mod <name>;` in `src/packers/mod.rs`, register `&<name>::SPEC` in ascending `priority` order in `REGISTRY` in `src/packers/registry.rs`, add a unit test, and (when a real packed `.prg` fixture is available) add a `[[case]]` entry to `tests/6502/unpack_corpus.toml`, record its `unp64` reference with `cargo run -p regenerator2000-core --bin unpacker_compare_all -- --update`, and update `tests/6502/unpack_baseline.toml` (`UPDATE_UNPACK_BASELINE=1`).
+- **New Packer**: Create a new module file in `crates/regenerator2000-unpacker/src/packers/<name>.rs` defining `pub static SPEC: PackerSpec` with declarative `Signature` patterns (`Anchor`, `sig!`), `Hints` (`AddrSource`), optional `patches` (`MemoryPatch`), optional `resolve` escape hatch (`fn(&LoadedImage<'_>, &SignatureMatch) -> Option<ResolvedSpec>`), optional `hooks` factory (`PackerHooks` with `StepContext` and `RefineContext`), and a synthetic `fixture` (`fixture_load_addr`). Export `pub mod <name>;` in `src/packers/mod.rs`, register `&<name>::SPEC` in ascending `priority` order in `REGISTRY` in `src/packers/registry.rs`, add a unit test, and (when a real packed `.prg` fixture is available) add a `[[case]]` entry to `tests/6502/unpack_corpus.toml`, record its `unp64` reference with `cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --update`, and update `tests/6502/unpack_baseline.toml` (`UPDATE_UNPACK_BASELINE=1 cargo test -p regenerator2000-unpacker-corpus --test unpack_corpus`).
 
 ### Git Commit Style
 
@@ -261,5 +269,5 @@ Use present tense, imperative mood (e.g., `Add support for D71 disk images`). Li
 ### Testing
 
 - **Unit Tests**: Located in `src` files (e.g., `cpu.rs`).
-- **Integration Tests**: Located in `tests/` directory. Use these for testing disassembler output, project serialization, and MCP functionality.
+- **Integration Tests**: Located in `tests/` (workspace root), `crates/regenerator2000-unpacker/tests/` (`unpacker_fuzz_test.rs`), and `crates/regenerator2000-unpacker-corpus/tests/` (`unpack_corpus.rs`). Use these for testing disassembler output, project serialization, MCP functionality, and unpacker corpus/fuzz behavior.
 - **Verification**: Always run `cargo test --workspace --all-features`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features` before finalizing changes.

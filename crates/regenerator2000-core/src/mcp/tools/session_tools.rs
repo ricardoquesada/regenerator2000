@@ -11,8 +11,8 @@ use crate::state::Addr;
 #[cfg(test)]
 use crate::state::LabelLocality;
 use crate::state::{AppState, GlobalConfigUpdate};
-use crate::unpacker::{self, UnpackConfig};
 use crate::view_state::CoreViewState;
+use regenerator2000_unpacker::UnpackConfig;
 use serde_json::{Value, json};
 use std::mem;
 #[cfg(test)]
@@ -93,8 +93,9 @@ fn unpack_binary_impl(
         config.max_instructions = max_inst;
     }
 
-    let result = unpacker::unpack(&app_state.raw_data, app_state.origin.0, &config, None)
-        .map_err(|e| make_mcp_error(-32603, format!("Unpack failed: {e}")))?;
+    let result =
+        regenerator2000_unpacker::unpack(&app_state.raw_data, app_state.origin.0, &config, None)
+            .map_err(|e| make_mcp_error(-32603, format!("Unpack failed: {e}")))?;
 
     let outcome = app_state.apply_unpack_result(&result);
     navigation::perform_jump_to_address_no_history(app_state, view_state, outcome.entry_point);

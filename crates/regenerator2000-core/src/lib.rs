@@ -44,11 +44,9 @@ pub use disassembler::{
 pub mod event;
 pub mod exporter;
 pub mod navigation;
-pub mod packers;
 pub mod parser;
 pub mod state;
 pub use state::{XRef, XRefKind};
-pub mod unpacker;
 pub mod utils;
 pub mod vice;
 pub mod view_state;

@@ -2,8 +2,8 @@
 //! destructive-check, and modal dialog-closure contracts.
 
 use super::types::{Addr, CommentKind, EnumDefinition};
-use crate::unpacker::UnpackConfig;
 use crate::vice::state::BreakpointKind;
+use regenerator2000_unpacker::UnpackConfig;
 
 /// Semantic application action produced by the UI or programmatic clients.
 #[derive(Debug, Clone, PartialEq, Eq)]

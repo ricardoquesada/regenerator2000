@@ -20,13 +20,13 @@ recorded results still match the installed unp64.
 * **Frozen R2000 outputs:**
   [`tests/6502/unpack_baseline.toml`](file:///Users/ricardoq/progs/regenerator2000/tests/6502/unpack_baseline.toml),
   regenerated with
-  `UPDATE_UNPACK_BASELINE=1 cargo test -p regenerator2000-core --test unpack_corpus`.
+  `UPDATE_UNPACK_BASELINE=1 cargo test -p regenerator2000-unpacker-corpus --test unpack_corpus`.
 * **Tool:**
-  [`crates/regenerator2000-core/src/bin/unpacker_compare_all/`](file:///Users/ricardoq/progs/regenerator2000/crates/regenerator2000-core/src/bin/unpacker_compare_all/main.rs).
+  [`crates/regenerator2000-unpacker-corpus/src/bin/unpacker_compare_all/`](file:///Users/ricardoq/progs/regenerator2000/crates/regenerator2000-unpacker-corpus/src/bin/unpacker_compare_all/main.rs).
   The shared corpus library lives in its `corpus/` module.
 * **CI check:**
-  [`crates/regenerator2000-core/tests/unpack_corpus.rs`](file:///Users/ricardoq/progs/regenerator2000/crates/regenerator2000-core/tests/unpack_corpus.rs)
-  reads the recorded results, so CI never needs unp64.
+  [`crates/regenerator2000-unpacker-corpus/tests/unpack_corpus.rs`](file:///Users/ricardoq/progs/regenerator2000/crates/regenerator2000-unpacker-corpus/tests/unpack_corpus.rs)
+  reads the recorded results, so CI does not need unp64.
 
 Do not hardcode the number of cases in reports or documentation. Count the
 `[[case]]` entries in the manifest.
@@ -37,13 +37,13 @@ Do not hardcode the number of cases in reports or documentation. Count the
 
 ```bash
 # Comparison report only (Markdown on stdout)
-cargo run -p regenerator2000-core --bin unpacker_compare_all -- --markdown
+cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --markdown
 
 # Re-run unp64 and exit 1 if a recorded result no longer matches the binary
-cargo run -p regenerator2000-core --bin unpacker_compare_all -- --check --markdown
+cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --check --markdown
 
 # Record unp64's results into the manifest and propose exceptions
-cargo run -p regenerator2000-core --bin unpacker_compare_all -- --update
+cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --update
 ```
 
 | Exit code | Meaning |
@@ -109,7 +109,7 @@ pass: remove expected_fail".
    `reviewed_by = "<your name>"`. For `payload_mismatch` / `entry_mismatch`,
    investigate. Never accept them blindly.
 4. **Verify:** run
-   `cargo test -p regenerator2000-core --test unpack_corpus` (use
+   `cargo test -p regenerator2000-unpacker-corpus --test unpack_corpus` (use
    `CORPUS_FILTER=<text>` for a subset). If R2000's outputs changed on
    purpose, regenerate the baseline, then review `git diff tests/6502/unpack_baseline.toml`.
 5. **Check fixtures:** `git status --short tests/6502` must show no modified
@@ -137,6 +137,6 @@ any `payload_mismatch` or `entry_mismatch` cases.
 
 ## Verification
 
-* `cargo test -p regenerator2000-core --test unpack_corpus` passes.
-* `cargo run -p regenerator2000-core --bin unpacker_compare_all -- --check` exits 0.
+* `cargo test -p regenerator2000-unpacker-corpus --test unpack_corpus` passes.
+* `cargo run -p regenerator2000-unpacker-corpus --bin unpacker_compare_all -- --check` exits 0.
 * `git status --short tests/6502` shows no modified fixture.

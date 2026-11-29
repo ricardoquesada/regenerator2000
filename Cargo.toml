@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/regenerator2000-core", "crates/regenerator2000-tui"]
+members = [".", "crates/regenerator2000-unpacker", "crates/regenerator2000-unpacker-corpus", "crates/regenerator2000-core", "crates/regenerator2000-tui"]
 resolver = "3"
 
 [workspace.lints.clippy]
@@ -59,12 +59,13 @@ anyhow = "1.0"
 vergen-gitcl = "9.1"
 
 [dev-dependencies]
+regenerator2000-unpacker = { version = "1.0.0-beta0", path = "crates/regenerator2000-unpacker" }
 toml = "1.1"
 
 [lints]
 workspace = true
 
-[profile.dev.package.regenerator2000-core]
+[profile.dev.package.regenerator2000-unpacker]
 opt-level = 3
 
 [profile.dev.package.mos6502]
