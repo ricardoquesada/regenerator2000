@@ -6,6 +6,7 @@ authors = ["Ricardo Quesada <ricardoquesada@gmail.com>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ricardoquesada/regenerator2000"
 documentation = "https://retro.moe/regenerator2000/"
+readme = "README.md"
 description = "6502 emulation binary unpacker and 26-family packer detector for Commodore 8-bit binaries."
 exclude = ["tests/**/*"]
 

@@ -95,6 +95,39 @@ Regenerator 2000 includes signature detectors and hooks for **26 built-in packer
 
 ---
 
+## Using as a Standalone Rust Crate
+
+The unpacker is published separately as `regenerator2000-unpacker` so external Rust tools can reuse the 6502 sandbox and packer detectors without depending on `regenerator2000-core`.
+
+```toml title="Cargo.toml"
+[dependencies]
+regenerator2000-unpacker = "1.0.0-beta0"
+
+# Or disable the default `embedded-roms` feature and pass your own ROM slices via UnpackConfig:
+# regenerator2000-unpacker = { version = "1.0.0-beta0", default-features = false }
+```
+
+```rust
+use regenerator2000_unpacker::{TargetMachine, UnpackConfig, unpack};
+
+// Minimal BASIC header (`10 SYS 2061`) followed by `LDA #$60; STA $0900; JMP $FFD5`.
+let prg = [
+    0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00,
+    0xA9, 0x60,       // LDA #$60 (RTS)
+    0x8D, 0x00, 0x09, // STA $0900
+    0x4C, 0xD5, 0xFF, // JMP $FFD5 (KERNAL LOAD exit trap)
+];
+let config = UnpackConfig {
+    target_machine: Some(TargetMachine::C64),
+    ..Default::default()
+};
+let result = unpack(&prg, 0x0801, &config, None).expect("unpack succeeds");
+assert_eq!(result.start_addr, 0x0801);
+assert_eq!(result.end_addr, 0x0900);
+```
+
+---
+
 ## Troubleshooting
 
 - **Timeout after 50M instructions:** Raise **Max Instructions** (e.g. `100000000`) for huge binaries or slow depackers.

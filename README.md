@@ -175,7 +175,7 @@ Submit a Pull Request to contribute changes.
 ## Acknowledgements
 
 - [Regenerator][regenerator]: The original 6502 disassembler for Windows.
-- [unp64][unp64]: The C64 binary unpacker by iAN CooG that forms the basis of the unpacker module.
+- [unp64][unp64]: The C64 binary unpacker by iAN CooG that forms the basis of the `regenerator2000-unpacker` crate.
 - [64tass][64tass], [ACME][ACME], [Kick Assembler][Kick Assembler], [ca65][ca65]: Supported assemblers.
 
 [unp64]: https://csdb.dk/release/?id=260619
