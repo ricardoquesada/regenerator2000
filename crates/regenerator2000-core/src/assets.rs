@@ -87,10 +87,13 @@ fn parse_system_data(content: &str) -> Option<SystemData> {
         .or_else(|| serde_json::from_str::<SystemData>(content).ok())
 }
 
+/// Feature identifier for KERNAL ROM system labels and comments.
+pub(crate) const KERNAL_FEATURE_ID: &str = "KERNAL";
+
 /// Returns `true` when `feature_id` is enabled by default for a system.
 #[must_use]
 fn is_default_feature(feature_id: &str) -> bool {
-    matches!(feature_id, "KERNAL" | "SYSTEM")
+    matches!(feature_id, KERNAL_FEATURE_ID | "SYSTEM")
 }
 
 /// Returns the user configuration directory where custom `system-*.toml` files reside.

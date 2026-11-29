@@ -30,21 +30,20 @@ fn pseudo_random_bytes(seed: u32, len: usize) -> Vec<u8> {
 
 #[test]
 fn test_crt_empty() {
-    assert!(crt::parse_crt(&[]).is_err());
     assert!(crt::parse_crt_chips(&[]).is_err());
 }
 
 #[test]
 fn test_crt_too_short() {
     let data = vec![0u8; 0x3F]; // 1 byte short of minimum header
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
 fn test_crt_bad_signature() {
     let mut data = vec![0u8; 0x50];
     data[0..16].copy_from_slice(b"NOT A CARTRIDGE ");
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
@@ -54,7 +53,7 @@ fn test_crt_header_len_zero() {
     // header_len = 0 → chips start at 0, which is the signature itself
     data[0x10..0x14].copy_from_slice(&0u32.to_be_bytes());
     // There won't be a valid "CHIP" at offset 0 so it should return an error (no CHIP packets)
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
@@ -63,7 +62,7 @@ fn test_crt_header_len_huge() {
     data[0..16].copy_from_slice(b"C64 CARTRIDGE   ");
     // header_len > file size → no CHIP packets found
     data[0x10..0x14].copy_from_slice(&0xFFFFFFFFu32.to_be_bytes());
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
@@ -75,7 +74,7 @@ fn test_crt_chip_packet_len_too_small() {
     data[0x40..0x44].copy_from_slice(b"CHIP");
     // packet_len = 0x04 (< 0x10 minimum) → invalid
     data[0x44..0x48].copy_from_slice(&0x04u32.to_be_bytes());
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
@@ -88,7 +87,7 @@ fn test_crt_chip_rom_truncated() {
     data[0x44..0x48].copy_from_slice(&0x20u32.to_be_bytes()); // packet_len = 0x20
     data[0x4C..0x4E].copy_from_slice(&0x8000u16.to_be_bytes()); // load_address
     data[0x4E..0x50].copy_from_slice(&0xFF00u16.to_be_bytes()); // rom_size = way bigger than remaining data
-    assert!(crt::parse_crt(&data).is_err());
+    assert!(crt::parse_crt_chips(&data).is_err());
 }
 
 #[test]
@@ -97,8 +96,9 @@ fn test_crt_random_data() {
         for size in [0, 1, 15, 16, 63, 64, 65, 128, 256, 1024] {
             let data = pseudo_random_bytes(seed, size);
             // Must not panic — error is fine
-            let _ = crt::parse_crt(&data);
-            let _ = crt::parse_crt_chips(&data);
+            if let Ok(header) = crt::parse_crt_chips(&data) {
+                let _ = crt::build_cartridge_views(&header);
+            }
         }
     }
 }

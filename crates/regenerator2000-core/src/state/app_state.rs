@@ -14,13 +14,14 @@ use super::types::{
     SymbolicOffsetSuggestion, TargetMachine, XRef,
 };
 use crate::analyzer;
-use crate::assets;
+use crate::assets::{self, KERNAL_FEATURE_ID};
 use crate::commands::{Command, UndoStack};
 use crate::config::SystemConfig;
 use crate::cpu::AddressingMode;
 use crate::disassembler::formatter::Formatter;
 use crate::disassembler::symbols;
 use crate::disassembler::{self, Disassembler, DisassemblyLine};
+use crate::parser::cartridge::{self, HARDWARE_NMI_ADDR, ImportProfile};
 use crate::utils;
 use crate::vice::{ViceClient, ViceConnectionId, ViceState};
 use regenerator2000_unpacker::basic;
@@ -110,6 +111,8 @@ pub struct AppState {
     pub origin: Addr,
     /// Detected or user-configured entry point [`Addr`], if any.
     pub entry_point: Option<Addr>,
+    /// Active cartridge or binary import layout profile (persisted in `.regen2000proj`).
+    pub import_profile: ImportProfile,
     /// Cached Shannon entropy (`0.0..=8.0`) of [`AppState::raw_data`].
     pub entropy: Option<f32>,
 
@@ -204,6 +207,7 @@ impl AppState {
             disassembler: Disassembler::new(),
             origin: Addr::ZERO,
             entry_point: None,
+            import_profile: ImportProfile::Standard,
             entropy: None,
             block_types: Vec::new(),
             labels: BTreeMap::new(),
@@ -293,22 +297,34 @@ impl AppState {
         self.excluded_addresses
             .extend(self.user_excluded_addresses.iter().copied());
 
-        // Load comments (conditionally)
+        // Always clear prior system comments so disabling a feature or switching systems
+        // never leaves stale ROM comments behind.
+        let prev_comment_addrs: Vec<Addr> = self
+            .annotations
+            .iter()
+            .filter(|(_, e)| e.system_comment.is_some())
+            .map(|(a, _)| a)
+            .collect();
+        for a in prev_comment_addrs {
+            self.annotations.update(a, |e| e.system_comment = None);
+        }
+
         if self.settings.show_system_comments {
+            // Suppress C64 KERNAL ROM comments ($E000..$FFFA) when `KERNAL` is disabled
+            // (for example, Ultimax cartridges), while preserving `$FFFA-$FFFF` hardware
+            // vectors, C64 I/O/ZP notes, and non-C64 machines whose I/O registers sit in `$C000-$FFF9`.
+            let skip_kernal_comments = self.settings.system.is_c64()
+                && self.settings.enabled_features.get(KERNAL_FEATURE_ID) == Some(&false);
             let comments = assets::load_comments(self.settings.system.as_str());
             for (k, v) in comments {
+                if skip_kernal_comments
+                    && self.settings.system.is_in_kernal_rom(k)
+                    && k < HARDWARE_NMI_ADDR
+                {
+                    continue;
+                }
                 self.annotations
                     .update(Addr(k), |e| e.system_comment = Some(v));
-            }
-        } else {
-            let addrs: Vec<Addr> = self
-                .annotations
-                .iter()
-                .filter(|(_, e)| e.system_comment.is_some())
-                .map(|(a, _)| a)
-                .collect();
-            for a in addrs {
-                self.annotations.update(a, |e| e.system_comment = None);
             }
         }
 
@@ -663,9 +679,20 @@ impl AppState {
                 info.entry_point.map(Addr).or(self.entry_point),
             )
         } else {
-            let sys_ep = self.entry_point.or_else(|| {
-                basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
-            });
+            let sys_ep = self
+                .entry_point
+                .or_else(|| {
+                    basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
+                })
+                .or_else(|| {
+                    // Only run C64 cartridge heuristics on C64 projects so VIC-20/C128/Plus/4
+                    // ROMs mapped at `$8000` or `$E000` do not trigger false entry-point guesses.
+                    if self.settings.system.is_c64() {
+                        cartridge::detect_at_origin(&self.raw_data, self.origin).entry_point
+                    } else {
+                        None
+                    }
+                });
             (false, None, sys_ep)
         };
 
@@ -2752,6 +2779,136 @@ mod tests {
         assert!(
             file_info_allocs <= 1,
             "file_info() allocated {file_info_allocs} times (expected <= 1 across {spec_count} specs)"
+        );
+    }
+
+    #[test]
+    fn file_info_cartridge_detection_c64_guard_and_zero_alloc() {
+        // 1. CBM80 buffer at $8000 with entry_point == None.
+        let mut cbm80_buf = vec![0xEA; 64];
+        cbm80_buf[0] = 0x20;
+        cbm80_buf[1] = 0x80; // cold = $8020
+        cbm80_buf[2] = 0x30;
+        cbm80_buf[3] = 0x80; // warm = $8030
+        cbm80_buf[4..9].copy_from_slice(b"\xC3\xC2\xCD\x38\x30");
+
+        let mut c64_cbm80 = AppState::new();
+        c64_cbm80.settings.system = System::C64;
+        c64_cbm80.origin = Addr(0x8000);
+        c64_cbm80.raw_data = cbm80_buf.clone();
+        assert_eq!(
+            c64_cbm80.file_info().entry_point,
+            Some(Addr(0x8020)),
+            "C64 system should surface CBM80 cold-start entry point when entry_point is None"
+        );
+
+        // 2. Ultimax 8 KiB buffer at $E000 with entry_point == None.
+        let mut ultimax_buf = vec![0xEA; 0x2000];
+        let vec_start = ultimax_buf.len() - 6;
+        ultimax_buf[vec_start..].copy_from_slice(&[0x00, 0xE2, 0x00, 0xE1, 0x00, 0xE3]);
+
+        let mut c64_ultimax = AppState::new();
+        c64_ultimax.settings.system = System::C64;
+        c64_ultimax.origin = Addr(0xE000);
+        c64_ultimax.raw_data = ultimax_buf.clone();
+        assert_eq!(
+            c64_ultimax.file_info().entry_point,
+            Some(Addr(0xE100)),
+            "C64 system should surface Ultimax RESET vector when entry_point is None"
+        );
+
+        // 3. Non-C64 systems must NOT trigger C64 cartridge fallback.
+        for non_c64 in [System::Vic20, System::C128, System::Plus4] {
+            let mut state_cbm80 = AppState::new();
+            state_cbm80.settings.system = non_c64.clone();
+            state_cbm80.origin = Addr(0x8000);
+            state_cbm80.raw_data = cbm80_buf.clone();
+            assert_eq!(
+                state_cbm80.file_info().entry_point,
+                None,
+                "non-C64 system {non_c64:?} must not trigger CBM80 fallback"
+            );
+
+            let mut state_ultimax = AppState::new();
+            state_ultimax.settings.system = non_c64.clone();
+            state_ultimax.origin = Addr(0xE000);
+            state_ultimax.raw_data = ultimax_buf.clone();
+            assert_eq!(
+                state_ultimax.file_info().entry_point,
+                None,
+                "non-C64 system {non_c64:?} must not trigger Ultimax fallback"
+            );
+        }
+    }
+
+    #[test]
+    fn load_system_assets_clears_and_skips_kernal_comments_when_kernal_disabled() {
+        let mut state = AppState::new();
+        state.settings.system = System::C64;
+        state.load_system_assets();
+
+        assert!(
+            state
+                .annotations
+                .get(Addr(0xFFD2))
+                .and_then(|e| e.system_comment.as_deref())
+                .is_some(),
+            "C64 KERNAL comment at $FFD2 must load by default"
+        );
+        assert!(
+            state
+                .system_labels
+                .values()
+                .flatten()
+                .any(|l| l.name.starts_with("KERNAL_")),
+            "KERNAL system labels must load by default"
+        );
+
+        state
+            .settings
+            .enabled_features
+            .insert("KERNAL".to_string(), false);
+        state.load_system_assets();
+
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xFFD2))
+                .and_then(|e| e.system_comment.as_deref()),
+            None,
+            "disabling KERNAL must clear prior $FFD2 system comment"
+        );
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xFFFC))
+                .and_then(|e| e.system_comment.as_deref()),
+            Some("Hardware Reset"),
+            "disabling KERNAL must preserve $FFFC hardware vector comment"
+        );
+        assert!(
+            !state
+                .system_labels
+                .values()
+                .flatten()
+                .any(|l| l.name.starts_with("KERNAL_")),
+            "disabling KERNAL must suppress KERNAL system labels"
+        );
+
+        // Non-C64 machines with I/O registers in `$C000-$FFF9` (such as C128 VIC-IIe `$D000`)
+        // must keep hardware register comments when `KERNAL` is disabled.
+        let mut c128 = AppState::new();
+        c128.settings.system = System::C128;
+        c128.settings
+            .enabled_features
+            .insert("KERNAL".to_string(), false);
+        c128.load_system_assets();
+        assert_eq!(
+            c128.annotations
+                .get(Addr(0xD000))
+                .and_then(|e| e.system_comment.as_deref()),
+            Some("Sprite 0 X Pos"),
+            "disabling KERNAL on C128 must preserve $D000 I/O register comments"
         );
     }
 

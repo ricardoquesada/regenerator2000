@@ -3,6 +3,7 @@
 use crate::assets;
 use crate::state::actions::AppAction;
 use crate::state::{Addr, AppState, EntryAnalysisMode, System};
+use crate::theme::Theme;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
@@ -13,79 +14,289 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use regenerator2000_core::navigation;
+use regenerator2000_core::parser::cartridge::{self, ImportProfile};
 
-/// Modal dialog for setting target platform, load origin, entry point, and analysis mode
-/// when importing or resetting a binary context.
+/// Ordered fields when the `< Unpack >` button is visible.
+const FIELDS_WITH_UNPACK: [ImportDialogField; 8] = [
+    ImportDialogField::System,
+    ImportDialogField::Format,
+    ImportDialogField::Origin,
+    ImportDialogField::EntryPoint,
+    ImportDialogField::DisassembleCheckbox,
+    ImportDialogField::Confirm,
+    ImportDialogField::Unpack,
+    ImportDialogField::Cancel,
+];
+
+/// Ordered fields when the `< Unpack >` button is hidden.
+const FIELDS_WITHOUT_UNPACK: [ImportDialogField; 7] = [
+    ImportDialogField::System,
+    ImportDialogField::Format,
+    ImportDialogField::Origin,
+    ImportDialogField::EntryPoint,
+    ImportDialogField::DisassembleCheckbox,
+    ImportDialogField::Confirm,
+    ImportDialogField::Cancel,
+];
+
+/// Controls whether the `< Unpack >` action button is displayed in [`ImportContextDialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpackButtonVisibility {
+    /// Show the `< Unpack >` button alongside `< Disassemble >` and `< Cancel >`.
+    Shown,
+    /// Hide the `< Unpack >` button, showing only `< Confirm >` and `< Cancel >`.
+    Hidden,
+}
+
+/// Direction to step when cycling focus fields or profile selectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepDirection {
+    Forward,
+    Backward,
+}
+
+/// Focusable form fields in [`ImportContextDialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportDialogField {
+    /// Target Commodore 8-bit system selector (`System: < ... >`).
+    System,
+    /// Cartridge or binary import profile selector (`Format: < ... >`).
+    Format,
+    /// Hexadecimal load origin address input (`Origin Address: $...`).
+    Origin,
+    /// Hexadecimal entry point address input (`Entry Point Address: $...`).
+    EntryPoint,
+    /// Entry-point auto-disassembly checkbox (`[X] Disassemble from Entry Point Address`).
+    DisassembleCheckbox,
+    /// Primary confirmation button (`< Confirm >` or `< Disassemble >`).
+    Confirm,
+    /// Unpack button (`< Unpack >`), shown only when packing or high entropy is detected.
+    Unpack,
+    /// Cancel button (`< Cancel >`).
+    Cancel,
+}
+
+impl ImportDialogField {
+    /// Returns the ordered focusable fields for the given unpack button visibility.
+    #[must_use]
+    pub const fn visible_fields(visibility: UnpackButtonVisibility) -> &'static [Self] {
+        match visibility {
+            UnpackButtonVisibility::Shown => &FIELDS_WITH_UNPACK,
+            UnpackButtonVisibility::Hidden => &FIELDS_WITHOUT_UNPACK,
+        }
+    }
+}
+
+/// Parameters for constructing an [`ImportContextDialog`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportContextDialogParams<'ctx> {
+    /// Active target system name (e.g., `"Commodore 64"`).
+    pub current_system: &'ctx str,
+    /// Current binary load origin address.
+    pub current_origin: Addr,
+    /// Optional suggested execution entry point address.
+    pub suggested_entry: Option<Addr>,
+    /// Optional suggested target system inferred by the loader.
+    pub suggested_system: Option<&'ctx System>,
+    /// Measured Shannon entropy warning, if computed.
+    pub entropy: Option<f32>,
+    /// Detected packer name when a packer signature matches.
+    pub packer_name: Option<&'ctx str>,
+    /// Suggested or currently active cartridge import profile.
+    pub suggested_import_profile: ImportProfile,
+    /// Optional cartridge hardware or vector diagnostic hint.
+    pub cartridge_hint: Option<&'ctx str>,
+}
+
+/// Modal dialog for setting target platform, import format, load origin, entry point,
+/// and analysis mode when importing or resetting a binary context.
 pub struct ImportContextDialog {
     /// Available Commodore 8-bit system names shown in the selector list.
     pub systems: Vec<String>,
     /// Index of the selected system in [`Self::systems`].
     pub selected_system_idx: usize,
+    /// Selected cartridge or binary import layout profile.
+    pub import_profile: ImportProfile,
     /// Hex load origin address input string.
     pub origin_input: String,
     /// Hex entry point address input string.
     pub start_input: String,
     /// Initial analysis mode for the imported binary.
     pub entry_mode: EntryAnalysisMode,
-    /// Active form field index (system, origin, start, mode, unpack/confirm, cancel).
-    pub active_field: usize,
+    /// Currently focused form field.
+    pub active_field: ImportDialogField,
     /// Measured Shannon entropy of the loaded binary, if computed.
     pub entropy: Option<f32>,
     /// Detected packer name when a packer signature matches.
     pub packer_name: Option<String>,
+    /// Optional cartridge vector summary or warning hint shown in the footer.
+    pub cartridge_hint: Option<String>,
+    /// Baseline system captured before switching to a cartridge [`ImportProfile`].
+    pub baseline_system: System,
+    /// Baseline load origin captured before switching to a cartridge [`ImportProfile`].
+    pub baseline_origin: Addr,
+    /// Baseline entry point captured before switching to a cartridge [`ImportProfile`].
+    pub baseline_entry: Addr,
     /// Whether the system selector dropdown popup is currently open.
     pub is_selecting_system: bool,
 }
 
 impl ImportContextDialog {
-    /// Creates an [`ImportContextDialog`] pre-populated with system, address, and packer hints.
+    /// Creates an [`ImportContextDialog`] pre-populated with system, format, address, and packer hints.
     #[must_use]
-    pub fn new(
-        current_system: &str,
-        current_origin: Addr,
-        suggested_entry: Option<Addr>,
-        suggested_system: Option<&System>,
-        entropy: Option<f32>,
-        packer_name: Option<impl Into<String>>,
-    ) -> Self {
+    pub fn new(params: ImportContextDialogParams<'_>) -> Self {
         let systems = assets::available_systems();
-        let target_system = suggested_system.map_or(current_system, System::as_str);
+        let target_system = params
+            .suggested_system
+            .map_or(params.current_system, System::as_str);
         let selected_system_idx = systems.iter().position(|p| p == target_system).unwrap_or(0);
 
-        let packer_str: Option<String> = packer_name.map(Into::into);
-        let show_unpack = entropy.is_some() || packer_str.is_some();
-        let active_field = if show_unpack { 5 } else { 4 };
+        let baseline_system = params
+            .suggested_system
+            .cloned()
+            .or_else(|| {
+                systems
+                    .get(selected_system_idx)
+                    .map(|name| System::from(name.as_str()))
+            })
+            .unwrap_or_else(|| System::from(params.current_system));
+        let baseline_origin = params.current_origin;
+        let baseline_entry = params.suggested_entry.unwrap_or(params.current_origin);
+
+        let packer_str: Option<String> = params.packer_name.map(str::to_string);
+        let show_unpack = params.entropy.is_some() || packer_str.is_some();
+        let active_field = if show_unpack {
+            ImportDialogField::Unpack
+        } else {
+            ImportDialogField::Confirm
+        };
 
         Self {
             systems,
             selected_system_idx,
-            origin_input: format!("{:04X}", current_origin.0),
-            start_input: format!("{:04X}", suggested_entry.unwrap_or(current_origin).0),
+            import_profile: params.suggested_import_profile,
+            origin_input: format!("{:04X}", baseline_origin.0),
+            start_input: format!("{:04X}", baseline_entry.0),
             entry_mode: EntryAnalysisMode::AnalyzeAndLabel,
             active_field,
-            entropy,
+            entropy: params.entropy,
             packer_name: packer_str,
+            cartridge_hint: params.cartridge_hint.map(str::to_string),
+            baseline_system,
+            baseline_origin,
+            baseline_entry,
             is_selecting_system: false,
         }
     }
 
+    /// Returns `true` when high entropy or a known packer warrants displaying `< Unpack >`.
+    #[must_use]
     fn show_unpack(&self, app_state: &AppState) -> bool {
         self.entropy.is_some() || self.packer_name.is_some() || app_state.file_info().is_packed
     }
 
-    fn cancel_field_index(&self, app_state: &AppState) -> usize {
-        if self.show_unpack(app_state) { 6 } else { 5 }
+    /// Returns whether the `< Unpack >` button is currently visible.
+    #[must_use]
+    fn unpack_visibility(&self, app_state: &AppState) -> UnpackButtonVisibility {
+        if self.show_unpack(app_state) {
+            UnpackButtonVisibility::Shown
+        } else {
+            UnpackButtonVisibility::Hidden
+        }
     }
 
-    fn max_fields(&self, app_state: &AppState) -> usize {
-        if self.show_unpack(app_state) { 7 } else { 6 }
-    }
-
+    /// Returns the currently highlighted target [`System`].
+    #[must_use]
     fn selected_system(&self) -> Option<System> {
         self.systems
             .get(self.selected_system_idx)
-            .cloned()
-            .map(System::from)
+            .map(|name| System::from(name.as_str()))
+    }
+
+    /// Resets `import_profile` to [`ImportProfile::Standard`] when switching to a non-C64 target
+    /// because C64 `CBM80` and `Ultimax` cartridge profiles do not apply to other machines.
+    fn sync_profile_with_selected_system(&mut self) {
+        if let Some(sys) = self.selected_system()
+            && !sys.is_c64()
+            && self.import_profile != ImportProfile::Standard
+        {
+            self.import_profile = ImportProfile::Standard;
+            self.cartridge_hint = None;
+        }
+    }
+
+    /// Cycles [`Self::import_profile`] across [`ImportProfile::ALL`] and resolves matching defaults.
+    fn cycle_import_profile(&mut self, data: &[u8], direction: StepDirection) {
+        let profiles = ImportProfile::ALL;
+        let current_idx = profiles
+            .iter()
+            .position(|&p| p == self.import_profile)
+            .unwrap_or(0);
+        let next_idx = match direction {
+            StepDirection::Forward => (current_idx + 1) % profiles.len(),
+            StepDirection::Backward if current_idx == 0 => profiles.len() - 1,
+            StepDirection::Backward => current_idx - 1,
+        };
+        let next_profile = profiles[next_idx];
+
+        // Snapshot user-edited/baseline values before leaving `Standard` so cycling back restores them.
+        if self.import_profile == ImportProfile::Standard && next_profile != ImportProfile::Standard
+        {
+            if let Some(sys) = self.selected_system() {
+                self.baseline_system = sys;
+            }
+            if let Ok(origin) = u16::from_str_radix(&self.origin_input, 16) {
+                self.baseline_origin = Addr(origin);
+            }
+            if let Ok(entry) = u16::from_str_radix(&self.start_input, 16) {
+                self.baseline_entry = Addr(entry);
+            }
+        }
+
+        self.import_profile = next_profile;
+        let resolution = cartridge::resolve_for_profile(
+            data,
+            &self.baseline_system,
+            self.baseline_origin,
+            self.baseline_entry,
+            next_profile,
+        );
+
+        if let Some(sys) = resolution.suggested_system
+            && let Some(idx) = self.systems.iter().position(|s| s == sys.as_str())
+        {
+            self.selected_system_idx = idx;
+        }
+        self.origin_input = format!("{:04X}", resolution.origin.0);
+        self.start_input = format!("{:04X}", resolution.entry_point.0);
+        self.cartridge_hint = resolution.hint;
+    }
+
+    /// Moves focus to the next or previous visible form field, wrapping at list bounds.
+    fn step_field(&mut self, visibility: UnpackButtonVisibility, direction: StepDirection) {
+        let fields = ImportDialogField::visible_fields(visibility);
+        let current_idx = fields
+            .iter()
+            .position(|&f| f == self.active_field)
+            .unwrap_or(0);
+        let next_idx = match direction {
+            StepDirection::Forward => (current_idx + 1) % fields.len(),
+            StepDirection::Backward if current_idx == 0 => fields.len() - 1,
+            StepDirection::Backward => current_idx - 1,
+        };
+        self.active_field = fields[next_idx];
+    }
+}
+
+/// Returns the text [`Style`] for a dialog field depending on focus state.
+#[must_use]
+fn field_style(selected: bool, theme: &Theme) -> Style {
+    if selected {
+        Style::default()
+            .fg(theme.highlight_fg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.dialog_fg)
     }
 }
 
@@ -110,10 +321,11 @@ impl Widget for ImportContextDialog {
             (None, None) => None,
         };
 
-        let show_unpack = warn_msg.is_some() || self.show_unpack(app_state);
+        let show_unpack = self.show_unpack(app_state);
+        let has_footer = warn_msg.is_some() || self.cartridge_hint.is_some();
 
-        // Dialog fits content: 10 lines + 2 borders (+1 for entropy/packer warning)
-        let min_height = if show_unpack { 13 } else { 12 };
+        // Dialog fits content: 11 inner rows + 2 borders (+1 when footer warning/hint is shown).
+        let min_height = if has_footer { 14 } else { 13 };
         let area = utils::centered_rect_adaptive(60, 56, 0, min_height, area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
@@ -124,77 +336,70 @@ impl Widget for ImportContextDialog {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1), // Spacer
-                Constraint::Length(1), // System
-                Constraint::Length(1), // Spacer
-                Constraint::Length(1), // Origin
-                Constraint::Length(1), // Start
-                Constraint::Length(1), // Spacer
-                Constraint::Length(1), // Checkbox
-                Constraint::Length(1), // Spacer
-                Constraint::Length(1), // Buttons
-                Constraint::Min(1), // Warning (1-line when entropy is high or packer is detected)
+                Constraint::Length(1), // 0: Spacer
+                Constraint::Length(1), // 1: System
+                Constraint::Length(1), // 2: Format
+                Constraint::Length(1), // 3: Spacer
+                Constraint::Length(1), // 4: Origin
+                Constraint::Length(1), // 5: Entry Point
+                Constraint::Length(1), // 6: Spacer
+                Constraint::Length(1), // 7: Checkbox
+                Constraint::Length(1), // 8: Spacer
+                Constraint::Length(1), // 9: Buttons
+                Constraint::Min(1),    // 10: Footer (packer warning or cartridge hint)
             ])
             .split(inner);
 
         // --- 1. System ---
-        let system_selected = self.active_field == 0;
+        let system_selected = self.active_field == ImportDialogField::System;
         let system_name = self
             .systems
             .get(self.selected_system_idx)
-            .cloned()
-            .unwrap_or_default();
+            .map_or("", String::as_str);
         let system_text = Line::from(vec![
             Span::raw("System: "),
             Span::styled(
                 format!("< {system_name} >"),
-                if system_selected {
-                    Style::default()
-                        .fg(theme.highlight_fg)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.dialog_fg)
-                },
+                field_style(system_selected, theme),
             ),
         ]);
         f.render_widget(Paragraph::new(system_text), layout[1]);
 
-        // --- 2. Origin ---
-        let origin_selected = self.active_field == 1;
+        // --- 2. Format ---
+        let format_selected = self.active_field == ImportDialogField::Format;
+        let format_text = Line::from(vec![
+            Span::raw("Format: "),
+            Span::styled(
+                format!("< {} >", self.import_profile.label()),
+                field_style(format_selected, theme),
+            ),
+        ]);
+        f.render_widget(Paragraph::new(format_text), layout[2]);
+
+        // --- 3. Origin ---
+        let origin_selected = self.active_field == ImportDialogField::Origin;
         let origin_text = Line::from(vec![
             Span::raw("Origin Address: "),
             Span::styled(
                 format!("${}", self.origin_input),
-                if origin_selected {
-                    Style::default()
-                        .fg(theme.highlight_fg)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.dialog_fg)
-                },
+                field_style(origin_selected, theme),
             ),
         ]);
-        f.render_widget(Paragraph::new(origin_text), layout[3]);
+        f.render_widget(Paragraph::new(origin_text), layout[4]);
 
-        // --- 3. Start Address ---
-        let start_selected = self.active_field == 2;
+        // --- 4. Entry Point Address ---
+        let start_selected = self.active_field == ImportDialogField::EntryPoint;
         let start_text = Line::from(vec![
             Span::raw("Entry Point Address: "),
             Span::styled(
                 format!("${}", self.start_input),
-                if start_selected {
-                    Style::default()
-                        .fg(theme.highlight_fg)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.dialog_fg)
-                },
+                field_style(start_selected, theme),
             ),
         ]);
-        f.render_widget(Paragraph::new(start_text), layout[4]);
+        f.render_widget(Paragraph::new(start_text), layout[5]);
 
-        // --- 4. Checkbox ---
-        let checkbox_selected = self.active_field == 3;
+        // --- 5. Checkbox ---
+        let checkbox_selected = self.active_field == ImportDialogField::DisassembleCheckbox;
         let checkbox_text = Line::from(vec![
             Span::styled(
                 if self.entry_mode == EntryAnalysisMode::AnalyzeAndLabel {
@@ -202,48 +407,20 @@ impl Widget for ImportContextDialog {
                 } else {
                     "[ ]"
                 },
-                if checkbox_selected {
-                    Style::default()
-                        .fg(theme.highlight_fg)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.dialog_fg)
-                },
+                field_style(checkbox_selected, theme),
             ),
             Span::raw(" Disassemble from Entry Point Address"),
         ]);
-        f.render_widget(Paragraph::new(checkbox_text), layout[6]);
+        f.render_widget(Paragraph::new(checkbox_text), layout[7]);
 
         // --- Buttons ---
-        let confirm_selected = self.active_field == 4;
-        let unpack_selected = show_unpack && self.active_field == 5;
-        let cancel_selected = if show_unpack {
-            self.active_field == 6
-        } else {
-            self.active_field == 5
-        };
+        let confirm_selected = self.active_field == ImportDialogField::Confirm;
+        let unpack_selected = show_unpack && self.active_field == ImportDialogField::Unpack;
+        let cancel_selected = self.active_field == ImportDialogField::Cancel;
 
-        let confirm_style = if confirm_selected {
-            Style::default()
-                .fg(theme.highlight_fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.dialog_fg)
-        };
-        let unpack_style = if unpack_selected {
-            Style::default()
-                .fg(theme.highlight_fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.dialog_fg)
-        };
-        let cancel_style = if cancel_selected {
-            Style::default()
-                .fg(theme.highlight_fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.dialog_fg)
-        };
+        let confirm_style = field_style(confirm_selected, theme);
+        let unpack_style = field_style(unpack_selected, theme);
+        let cancel_style = field_style(cancel_selected, theme);
 
         let confirm_label = if show_unpack {
             " < Disassemble > "
@@ -261,22 +438,40 @@ impl Widget for ImportContextDialog {
             ])
         } else {
             Line::from(vec![
-                Span::styled("  < Confirm >  ", confirm_style),
+                Span::styled(confirm_label, confirm_style),
                 Span::raw("    "),
                 Span::styled("  < Cancel >  ", cancel_style),
             ])
         };
-        f.render_widget(Paragraph::new(buttons_text), layout[8]);
+        f.render_widget(Paragraph::new(buttons_text), layout[9]);
 
-        // --- High Entropy / Packer Warning ---
-        if let Some(msg) = warn_msg {
-            let warn_style = Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD);
-            let warn_text = Text::from(vec![Line::from(Span::styled(msg, warn_style))]);
+        // --- Footer: High Entropy / Packer Warning (takes precedence) or Cartridge Hint ---
+        let footer = if let Some(msg) = warn_msg {
+            Some((
+                msg,
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            self.cartridge_hint.as_ref().map(|hint| {
+                if hint.starts_with("[!]") {
+                    (
+                        hint.clone(),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    (format!("[i] {hint}"), Style::default().fg(theme.dialog_fg))
+                }
+            })
+        };
+        if let Some((msg, style)) = footer {
+            let footer_text = Text::from(vec![Line::from(Span::styled(msg, style))]);
             f.render_widget(
-                Paragraph::new(warn_text).alignment(Alignment::Center),
-                layout[9],
+                Paragraph::new(footer_text).alignment(Alignment::Center),
+                layout[10],
             );
         }
 
@@ -312,14 +507,15 @@ impl Widget for ImportContextDialog {
             f.render_stateful_widget(list, popup_area, &mut list_state);
         }
 
-        if origin_selected && layout[3].width > 17 && layout[3].height > 0 {
-            let cursor_x = (layout[3].x + 17 + self.origin_input.chars().count() as u16)
-                .min(layout[3].right().saturating_sub(1));
-            f.set_cursor_position((cursor_x, layout[3].y));
-        } else if start_selected && layout[4].width > 22 && layout[4].height > 0 {
-            let cursor_x = (layout[4].x + 22 + self.start_input.chars().count() as u16)
+        // Offset by label + '$' prefix widths (`"Origin Address: $"` = 17, `"Entry Point Address: $"` = 22).
+        if origin_selected && layout[4].width > 17 && layout[4].height > 0 {
+            let cursor_x = (layout[4].x + 17 + self.origin_input.chars().count() as u16)
                 .min(layout[4].right().saturating_sub(1));
             f.set_cursor_position((cursor_x, layout[4].y));
+        } else if start_selected && layout[5].width > 22 && layout[5].height > 0 {
+            let cursor_x = (layout[5].x + 22 + self.start_input.chars().count() as u16)
+                .min(layout[5].right().saturating_sub(1));
+            f.set_cursor_position((cursor_x, layout[5].y));
         }
     }
 
@@ -333,6 +529,7 @@ impl Widget for ImportContextDialog {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => {
                     self.is_selecting_system = false;
+                    self.sync_profile_with_selected_system();
                     return WidgetResult::Handled;
                 }
                 KeyCode::Up => {
@@ -356,9 +553,8 @@ impl Widget for ImportContextDialog {
             }
         }
 
-        let show_unpack = self.show_unpack(app_state);
-        let max_fields = self.max_fields(app_state);
-        let cancel_field = self.cancel_field_index(app_state);
+        let unpack_visibility = self.unpack_visibility(app_state);
+        let show_unpack = unpack_visibility == UnpackButtonVisibility::Shown;
 
         match key.code {
             KeyCode::Esc => {
@@ -366,130 +562,170 @@ impl Widget for ImportContextDialog {
                 WidgetResult::Close
             }
             KeyCode::Tab | KeyCode::Down => {
-                self.active_field = (self.active_field + 1) % max_fields;
+                self.step_field(unpack_visibility, StepDirection::Forward);
                 WidgetResult::Handled
             }
             KeyCode::BackTab | KeyCode::Up => {
-                if self.active_field == 0 {
-                    self.active_field = max_fields - 1;
-                } else {
-                    self.active_field -= 1;
-                }
+                self.step_field(unpack_visibility, StepDirection::Backward);
                 WidgetResult::Handled
             }
             KeyCode::Left => {
-                if self.active_field == 0 && !self.systems.is_empty() {
-                    if self.selected_system_idx == 0 {
-                        self.selected_system_idx = self.systems.len() - 1;
-                    } else {
-                        self.selected_system_idx -= 1;
+                match self.active_field {
+                    ImportDialogField::System if !self.systems.is_empty() => {
+                        if self.selected_system_idx == 0 {
+                            self.selected_system_idx = self.systems.len() - 1;
+                        } else {
+                            self.selected_system_idx -= 1;
+                        }
+                        self.sync_profile_with_selected_system();
                     }
-                } else if show_unpack {
-                    if self.active_field == 6 {
-                        self.active_field = 5;
-                    } else if self.active_field == 5 {
-                        self.active_field = 4;
+                    ImportDialogField::Format => {
+                        self.cycle_import_profile(&app_state.raw_data, StepDirection::Backward);
                     }
-                } else if self.active_field == 5 {
-                    self.active_field = 4;
+                    ImportDialogField::Unpack if show_unpack => {
+                        self.active_field = ImportDialogField::Confirm;
+                    }
+                    ImportDialogField::Cancel => {
+                        self.active_field = if show_unpack {
+                            ImportDialogField::Unpack
+                        } else {
+                            ImportDialogField::Confirm
+                        };
+                    }
+                    _ => {}
                 }
                 WidgetResult::Handled
             }
             KeyCode::Right => {
-                if self.active_field == 0 && !self.systems.is_empty() {
-                    self.selected_system_idx = (self.selected_system_idx + 1) % self.systems.len();
-                } else if show_unpack {
-                    if self.active_field == 4 {
-                        self.active_field = 5;
-                    } else if self.active_field == 5 {
-                        self.active_field = 6;
+                match self.active_field {
+                    ImportDialogField::System if !self.systems.is_empty() => {
+                        self.selected_system_idx =
+                            (self.selected_system_idx + 1) % self.systems.len();
+                        self.sync_profile_with_selected_system();
                     }
-                } else if self.active_field == 4 {
-                    self.active_field = 5;
+                    ImportDialogField::Format => {
+                        self.cycle_import_profile(&app_state.raw_data, StepDirection::Forward);
+                    }
+                    ImportDialogField::Confirm => {
+                        self.active_field = if show_unpack {
+                            ImportDialogField::Unpack
+                        } else {
+                            ImportDialogField::Cancel
+                        };
+                    }
+                    ImportDialogField::Unpack if show_unpack => {
+                        self.active_field = ImportDialogField::Cancel;
+                    }
+                    _ => {}
                 }
                 WidgetResult::Handled
             }
             KeyCode::Backspace => {
-                if self.active_field == 1 {
-                    self.origin_input.pop();
-                } else if self.active_field == 2 {
-                    self.start_input.pop();
+                match self.active_field {
+                    ImportDialogField::Origin => {
+                        self.origin_input.pop();
+                    }
+                    ImportDialogField::EntryPoint => {
+                        self.start_input.pop();
+                    }
+                    _ => {}
                 }
                 WidgetResult::Handled
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
                 if key.code == KeyCode::Char(' ')
-                    && (self.active_field == 1 || self.active_field == 2)
+                    && matches!(
+                        self.active_field,
+                        ImportDialogField::Origin | ImportDialogField::EntryPoint
+                    )
                 {
                     return WidgetResult::Handled;
                 }
 
-                if self.active_field == 3 {
-                    self.entry_mode = match self.entry_mode {
-                        EntryAnalysisMode::AnalyzeAndLabel => EntryAnalysisMode::SkipEntryAnalysis,
-                        EntryAnalysisMode::SkipEntryAnalysis => EntryAnalysisMode::AnalyzeAndLabel,
-                    };
-                    WidgetResult::Handled
-                } else if self.active_field == 0 {
-                    self.is_selecting_system = true;
-                    WidgetResult::Handled
-                } else if show_unpack && self.active_field == 5 {
-                    if let Some(sys) = self.selected_system() {
-                        app_state.settings.system = sys;
+                match self.active_field {
+                    ImportDialogField::DisassembleCheckbox => {
+                        self.entry_mode = match self.entry_mode {
+                            EntryAnalysisMode::AnalyzeAndLabel => {
+                                EntryAnalysisMode::SkipEntryAnalysis
+                            }
+                            EntryAnalysisMode::SkipEntryAnalysis => {
+                                EntryAnalysisMode::AnalyzeAndLabel
+                            }
+                        };
+                        WidgetResult::Handled
                     }
-                    if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
-                        app_state.origin = Addr(new_origin);
+                    ImportDialogField::System => {
+                        self.is_selecting_system = true;
+                        WidgetResult::Handled
                     }
-                    if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
-                        app_state.entry_point = Some(Addr(new_start));
+                    ImportDialogField::Format => {
+                        self.cycle_import_profile(&app_state.raw_data, StepDirection::Forward);
+                        WidgetResult::Handled
                     }
-                    ui_state.pending_unpack_entry_mode = Some(self.entry_mode);
-                    ui_state.set_status_message("Unpacking...");
-                    WidgetResult::Action(AppAction::UnpackBinary)
-                } else if self.active_field == cancel_field {
-                    WidgetResult::Close
-                } else {
-                    if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
+                    ImportDialogField::Unpack if show_unpack => {
+                        if let Some(sys) = self.selected_system() {
+                            app_state.settings.system = sys;
+                        }
+                        if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
+                            app_state.origin = Addr(new_origin);
+                        }
+                        if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
+                            app_state.entry_point = Some(Addr(new_start));
+                        }
+                        ui_state.pending_unpack_entry_mode = Some(self.entry_mode);
+                        ui_state.set_status_message("Unpacking...");
+                        WidgetResult::Action(AppAction::UnpackBinary)
+                    }
+                    ImportDialogField::Cancel => WidgetResult::Close,
+                    ImportDialogField::Origin
+                    | ImportDialogField::EntryPoint
+                    | ImportDialogField::Confirm
+                    | ImportDialogField::Unpack => {
+                        let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) else {
+                            ui_state.set_status_message("Invalid Origin Address");
+                            return WidgetResult::Handled;
+                        };
                         if (new_origin as usize) + app_state.raw_data.len() > 0x10000 {
                             ui_state
                                 .set_status_message("Origin out of range: binary exceeds $FFFF");
                             return WidgetResult::Handled;
                         }
-                        if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
-                            let system = self.selected_system().unwrap_or_default();
-                            let origin = Addr(new_origin);
-                            let entry_addr = Addr(new_start);
-
-                            app_state.apply_import_context(
-                                system,
-                                origin,
-                                entry_addr,
-                                self.entry_mode,
-                            );
-                            navigation::perform_jump_to_address_no_history(
-                                app_state,
-                                &mut ui_state.core,
-                                entry_addr,
-                            );
-                            ui_state.sync_core_to_tui();
-                            ui_state.set_status_message("Context applied");
-
-                            WidgetResult::Close
-                        } else {
+                        let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) else {
                             ui_state.set_status_message("Invalid Start Address");
-                            WidgetResult::Handled
-                        }
-                    } else {
-                        ui_state.set_status_message("Invalid Origin Address");
-                        WidgetResult::Handled
+                            return WidgetResult::Handled;
+                        };
+
+                        let system = self.selected_system().unwrap_or_default();
+                        let origin = Addr(new_origin);
+                        let entry_addr = Addr(new_start);
+
+                        app_state.apply_import_context_with_profile(
+                            system,
+                            origin,
+                            entry_addr,
+                            self.entry_mode,
+                            self.import_profile,
+                        );
+                        navigation::perform_jump_to_address_no_history(
+                            app_state,
+                            &mut ui_state.core,
+                            entry_addr,
+                        );
+                        ui_state.sync_core_to_tui();
+                        ui_state.set_status_message("Context applied");
+
+                        WidgetResult::Close
                     }
                 }
             }
             KeyCode::Char(c) => {
                 if c.is_ascii_hexdigit() {
-                    if self.active_field == 1 && self.origin_input.len() < 4 {
+                    if self.active_field == ImportDialogField::Origin && self.origin_input.len() < 4
+                    {
                         self.origin_input.push(c.to_ascii_uppercase());
-                    } else if self.active_field == 2 && self.start_input.len() < 4 {
+                    } else if self.active_field == ImportDialogField::EntryPoint
+                        && self.start_input.len() < 4
+                    {
                         self.start_input.push(c.to_ascii_uppercase());
                     }
                 }
@@ -507,57 +743,94 @@ mod tests {
     use crate::theme::Theme;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
+    use ratatui::backend::{Backend, TestBackend};
+    use ratatui::buffer::Cell;
+    use ratatui::layout::Position;
     use regenerator2000_core::commands::Command;
     use regenerator2000_core::state::{BlockType, LabelKind};
     use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
 
+    fn render_buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect()
+    }
+
+    fn make_ultimax_8k_rom(nmi: u16, reset: u16, irq: u16) -> Vec<u8> {
+        let mut rom = vec![0x00; 0x2000];
+        let r_off = usize::from(reset.wrapping_sub(0xE000));
+        if r_off + 2 < 0x1FFA {
+            rom[r_off] = 0x78; // SEI
+            rom[r_off + 1] = 0x60; // RTS
+        }
+        let n_off = usize::from(nmi.wrapping_sub(0xE000));
+        if n_off < 0x1FFA {
+            rom[n_off] = 0x40; // RTI
+        }
+        let i_off = usize::from(irq.wrapping_sub(0xE000));
+        if i_off < 0x1FFA {
+            rom[i_off] = 0x40; // RTI
+        }
+        rom[0x1FFA..0x1FFC].copy_from_slice(&nmi.to_le_bytes());
+        rom[0x1FFC..0x1FFE].copy_from_slice(&reset.to_le_bytes());
+        rom[0x1FFE..0x2000].copy_from_slice(&irq.to_le_bytes());
+        rom
+    }
+
     #[test]
     fn test_import_context_dialog_new_packed_default_focus() {
-        let dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x080d)),
-            None,
-            Some(7.55),
-            Some("Exomizer 3.x"),
-        );
+        let dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x080D)),
+            suggested_system: None,
+            entropy: Some(7.55),
+            packer_name: Some("Exomizer 3.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         assert_eq!(dialog.entropy, Some(7.55));
         assert_eq!(dialog.packer_name.as_deref(), Some("Exomizer 3.x"));
-        // Primary button should focus < Unpack > (index 5)
-        assert_eq!(dialog.active_field, 5);
+        assert_eq!(dialog.active_field, ImportDialogField::Unpack);
     }
 
     #[test]
     fn test_import_context_dialog_new_unpacked_default_focus() {
-        let dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x080d)),
-            None,
-            None,
-            Option::<String>::None,
-        );
+        let dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x080D)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         assert_eq!(dialog.entropy, None);
         assert_eq!(dialog.packer_name, None);
-        // Primary button should focus < Confirm > (index 4)
-        assert_eq!(dialog.active_field, 4);
+        assert_eq!(dialog.active_field, ImportDialogField::Confirm);
     }
 
     #[test]
     fn test_import_context_dialog_unpack_action() {
-        let mut dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x080d)),
-            None,
-            Some(7.55),
-            Some("Exomizer 3.x"),
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x080D)),
+            suggested_system: None,
+            entropy: Some(7.55),
+            packer_name: Some("Exomizer 3.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 
-        // Focused on Unpack (index 5). Pressing Enter should record AnalyzeAndLabel and trigger UnpackBinary.
+        // Focused on Unpack. Pressing Enter should record AnalyzeAndLabel and trigger UnpackBinary.
         let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         let result = dialog.handle_input(key, &mut app_state, &mut ui_state);
 
@@ -567,8 +840,8 @@ mod tests {
             Some(EntryAnalysisMode::AnalyzeAndLabel)
         );
 
-        // Toggle checkbox (field 3) off with Space, then press Enter on Unpack (field 5).
-        dialog.active_field = 3;
+        // Toggle checkbox off with Space, then press Enter on Unpack.
+        dialog.active_field = ImportDialogField::DisassembleCheckbox;
         dialog.handle_input(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut app_state,
@@ -576,7 +849,7 @@ mod tests {
         );
         assert_eq!(dialog.entry_mode, EntryAnalysisMode::SkipEntryAnalysis);
 
-        dialog.active_field = 5;
+        dialog.active_field = ImportDialogField::Unpack;
         let result = dialog.handle_input(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &mut app_state,
@@ -591,42 +864,44 @@ mod tests {
 
     #[test]
     fn test_import_context_dialog_button_navigation() {
-        let mut dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x080d)),
-            None,
-            Some(7.55),
-            Some("Exomizer 3.x"),
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x080D)),
+            suggested_system: None,
+            entropy: Some(7.55),
+            packer_name: Some("Exomizer 3.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 
-        assert_eq!(dialog.active_field, 5); // Unpack
+        assert_eq!(dialog.active_field, ImportDialogField::Unpack);
 
-        // Left -> Disassemble (4)
+        // Left -> Confirm (< Disassemble >)
         dialog.handle_input(
             KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
             &mut app_state,
             &mut ui_state,
         );
-        assert_eq!(dialog.active_field, 4);
+        assert_eq!(dialog.active_field, ImportDialogField::Confirm);
 
-        // Right -> Unpack (5)
+        // Right -> Unpack
         dialog.handle_input(
             KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
             &mut app_state,
             &mut ui_state,
         );
-        assert_eq!(dialog.active_field, 5);
+        assert_eq!(dialog.active_field, ImportDialogField::Unpack);
 
-        // Right -> Cancel (6)
+        // Right -> Cancel
         dialog.handle_input(
             KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
             &mut app_state,
             &mut ui_state,
         );
-        assert_eq!(dialog.active_field, 6);
+        assert_eq!(dialog.active_field, ImportDialogField::Cancel);
     }
 
     #[test]
@@ -634,14 +909,16 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
 
-        let dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x080d)),
-            None,
-            Some(7.92),
-            Some("Exomizer 2.x"),
-        );
+        let dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x080D)),
+            suggested_system: None,
+            entropy: Some(7.92),
+            packer_name: Some("Exomizer 2.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         let app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 
@@ -697,14 +974,16 @@ mod tests {
 
         app_state.apply_unpack_result(&res);
 
-        let mut dialog = ImportContextDialog::new(
-            app_state.settings.system.as_str(),
-            Addr(res.start_addr),
-            Some(Addr(res.entry_point)),
-            None,
-            None,
-            Option::<String>::None,
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: app_state.settings.system.as_str(),
+            current_origin: Addr(res.start_addr),
+            suggested_entry: Some(Addr(res.entry_point)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         let outcome = dialog.handle_input(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &mut app_state,
@@ -776,14 +1055,16 @@ mod tests {
         app_state.apply_unpack_result(&res);
         assert_eq!(app_state.block_types[0x10], BlockType::Code);
 
-        let mut dialog = ImportContextDialog::new(
-            app_state.settings.system.as_str(),
-            Addr(0x0800),
-            Some(Addr(0x0810)),
-            None,
-            None,
-            Option::<String>::None,
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: app_state.settings.system.as_str(),
+            current_origin: Addr(0x0800),
+            suggested_entry: Some(Addr(0x0810)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         dialog.start_input = "0820".to_string();
         let outcome = dialog.handle_input(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -823,14 +1104,16 @@ mod tests {
         app_state.disassembly.clear();
 
         let mut ui_state = UIState::new(Theme::default());
-        let mut dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x0801)),
-            None,
-            None,
-            Option::<String>::None,
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
 
         let res = dialog.handle_input(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -846,15 +1129,17 @@ mod tests {
     fn test_import_context_space_in_hex_fields_does_not_submit() {
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
-        let mut dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x0801)),
-            None,
-            None,
-            Option::<String>::None,
-        );
-        dialog.active_field = 1;
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        dialog.active_field = ImportDialogField::Origin;
         let res = dialog.handle_input(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut app_state,
@@ -868,14 +1153,16 @@ mod tests {
         let mut app_state = AppState::new();
         let _ = app_state.load_binary(Addr(0x0801), vec![0xEA; 16]);
         let mut ui_state = UIState::new(Theme::default());
-        let mut dialog = ImportContextDialog::new(
-            "C64",
-            Addr(0x0801),
-            Some(Addr(0x0801)),
-            None,
-            None,
-            Option::<String>::None,
-        );
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
         dialog.origin_input = "FFF8".to_string();
         let res = dialog.handle_input(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -886,6 +1173,393 @@ mod tests {
         assert_eq!(
             ui_state.status_message.as_deref(),
             Some("Origin out of range: binary exceeds $FFFF")
+        );
+    }
+
+    #[test]
+    fn import_dialog_field_navigation_order_and_wrap() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        // 1. show_unpack = false
+        let mut unpacked_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        unpacked_dialog.active_field = ImportDialogField::System;
+        let expected_no_unpack = [
+            ImportDialogField::Format,
+            ImportDialogField::Origin,
+            ImportDialogField::EntryPoint,
+            ImportDialogField::DisassembleCheckbox,
+            ImportDialogField::Confirm,
+            ImportDialogField::Cancel,
+            ImportDialogField::System,
+        ];
+        for (step, expected) in expected_no_unpack.iter().enumerate() {
+            unpacked_dialog.handle_input(
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+            assert_eq!(
+                unpacked_dialog.active_field, *expected,
+                "Tab step {step} without Unpack must match expected field"
+            );
+        }
+        for (step, expected) in [
+            ImportDialogField::Cancel,
+            ImportDialogField::Confirm,
+            ImportDialogField::DisassembleCheckbox,
+            ImportDialogField::EntryPoint,
+            ImportDialogField::Origin,
+            ImportDialogField::Format,
+            ImportDialogField::System,
+        ]
+        .iter()
+        .enumerate()
+        {
+            unpacked_dialog.handle_input(
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                &mut app_state,
+                &mut ui_state,
+            );
+            assert_eq!(
+                unpacked_dialog.active_field, *expected,
+                "BackTab step {step} without Unpack must match expected field"
+            );
+        }
+
+        // 2. show_unpack = true
+        let mut packed_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: Some(7.80),
+            packer_name: Some("Exomizer 3.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        assert_eq!(packed_dialog.active_field, ImportDialogField::Unpack);
+
+        // BackTab x2 from Unpack lands on DisassembleCheckbox (parity with unpack_apply_parity_test.rs).
+        for _ in 0..2 {
+            packed_dialog.handle_input(
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(
+            packed_dialog.active_field,
+            ImportDialogField::DisassembleCheckbox,
+            "BackTab x2 from Unpack must land on DisassembleCheckbox"
+        );
+        for _ in 0..2 {
+            packed_dialog.handle_input(
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(
+            packed_dialog.active_field,
+            ImportDialogField::Unpack,
+            "Tab x2 from DisassembleCheckbox must return to Unpack"
+        );
+
+        packed_dialog.active_field = ImportDialogField::System;
+        let expected_with_unpack = [
+            ImportDialogField::Format,
+            ImportDialogField::Origin,
+            ImportDialogField::EntryPoint,
+            ImportDialogField::DisassembleCheckbox,
+            ImportDialogField::Confirm,
+            ImportDialogField::Unpack,
+            ImportDialogField::Cancel,
+            ImportDialogField::System,
+        ];
+        for (step, expected) in expected_with_unpack.iter().enumerate() {
+            packed_dialog.handle_input(
+                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+            assert_eq!(
+                packed_dialog.active_field, *expected,
+                "Down step {step} with Unpack must match expected field"
+            );
+        }
+    }
+
+    #[test]
+    fn import_dialog_format_cycling_updates_fields_and_restores_baseline() {
+        let mut app_state = AppState::new();
+        let rom = make_ultimax_8k_rom(0xE200, 0xE100, 0xE300);
+        app_state
+            .load_binary(Addr(0x0000), rom)
+            .expect("loading synthetic 8K Ultimax ROM at $0000 should succeed");
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::Vic20.as_str(),
+            current_origin: Addr(0x0000),
+            suggested_entry: Some(Addr(0x0000)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        dialog.active_field = ImportDialogField::Format;
+
+        // Standard -> C64GenericCbm80
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64GenericCbm80);
+        assert_eq!(dialog.selected_system(), Some(System::C64));
+        assert_eq!(dialog.origin_input, "8000");
+        assert_eq!(dialog.start_input, "8000");
+        assert_eq!(
+            dialog.cartridge_hint.as_deref(),
+            Some("[!] No CBM80 signature at $8004")
+        );
+
+        // C64GenericCbm80 -> C64Ultimax
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64Ultimax);
+        assert_eq!(dialog.selected_system(), Some(System::C64));
+        assert_eq!(dialog.origin_input, "E000");
+        assert_eq!(dialog.start_input, "E100");
+        assert_eq!(
+            dialog.cartridge_hint.as_deref(),
+            Some("Ultimax: RESET=$E100 (NMI=$E200, IRQ=$E300)")
+        );
+
+        // Left twice returns through C64GenericCbm80 to Standard and restores Vic20 baseline.
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64GenericCbm80);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(dialog.selected_system(), Some(System::Vic20));
+        assert_eq!(dialog.origin_input, "0000");
+        assert_eq!(dialog.start_input, "0000");
+        assert_eq!(dialog.cartridge_hint, None);
+
+        // Space and Enter cycle forward cleanly across all three profiles.
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64GenericCbm80);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64Ultimax);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(dialog.selected_system(), Some(System::Vic20));
+    }
+
+    #[test]
+    fn import_dialog_cartridge_hint_does_not_reveal_unpack_button() {
+        let dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x8000),
+            suggested_entry: Some(Addr(0x8906)),
+            suggested_system: Some(&System::C64),
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::C64GenericCbm80,
+            cartridge_hint: Some("CBM80: Cold=$8906, Warm=$8906"),
+        });
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        assert!(!dialog.show_unpack(&app_state));
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("rendering ImportContextDialog with cartridge hint should succeed");
+
+        let text = render_buffer_text(&terminal);
+        assert!(text.contains("Format: < C64 Generic (CBM80) >"));
+        assert!(text.contains("< Confirm >"));
+        assert!(text.contains("< Cancel >"));
+        assert!(text.contains("[i] CBM80: Cold=$8906, Warm=$8906"));
+        assert!(!text.contains("< Unpack >"));
+        assert!(!text.contains("< Disassemble >"));
+    }
+
+    #[test]
+    fn import_dialog_warn_msg_takes_precedence_over_cartridge_hint() {
+        let dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x8000),
+            suggested_entry: Some(Addr(0x8906)),
+            suggested_system: Some(&System::C64),
+            entropy: Some(7.92),
+            packer_name: Some("Exomizer 2.x"),
+            suggested_import_profile: ImportProfile::C64GenericCbm80,
+            cartridge_hint: Some("CBM80: Cold=$8906, Warm=$8906"),
+        });
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        assert!(dialog.show_unpack(&app_state));
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("rendering ImportContextDialog with warning and hint should succeed");
+
+        let text = render_buffer_text(&terminal);
+        assert!(text.contains("< Unpack >"));
+        assert!(text.contains("[!] High Entropy (7.92). Packed with Exomizer 2.x."));
+        assert!(!text.contains("[i] CBM80: Cold=$8906, Warm=$8906"));
+    }
+
+    #[test]
+    fn import_dialog_cursor_positions_match_shifted_layout() {
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let outer = Rect::new(0, 0, 80, 24);
+
+        for (has_footer, cartridge_hint, min_height) in [
+            (false, None, 13_u16),
+            (true, Some("CBM80: Cold=$8906, Warm=$8906"), 14_u16),
+        ] {
+            let expected_dialog_area = utils::centered_rect_adaptive(60, 56, 0, min_height, outer);
+            let inner_x = expected_dialog_area.x + 1;
+            let inner_y = expected_dialog_area.y + 1;
+
+            let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+                current_system: System::C64_NAME,
+                current_origin: Addr(0x8000),
+                suggested_entry: Some(Addr(0x8906)),
+                suggested_system: Some(&System::C64),
+                entropy: None,
+                packer_name: None,
+                suggested_import_profile: if has_footer {
+                    ImportProfile::C64GenericCbm80
+                } else {
+                    ImportProfile::Standard
+                },
+                cartridge_hint,
+            });
+
+            dialog.active_field = ImportDialogField::Origin;
+            let mut terminal = Terminal::new(TestBackend::new(80, 24))
+                .expect("creating test terminal should succeed");
+            terminal
+                .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+                .expect("drawing Origin focus must succeed");
+            let origin_pos = terminal
+                .backend_mut()
+                .get_cursor_position()
+                .expect("reading Origin cursor position should succeed");
+            assert_eq!(
+                origin_pos,
+                Position::new(inner_x + 17 + 4, inner_y + 4),
+                "Origin cursor position mismatch (has_footer={has_footer})"
+            );
+
+            dialog.active_field = ImportDialogField::EntryPoint;
+            terminal
+                .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+                .expect("drawing EntryPoint focus must succeed");
+            let entry_pos = terminal
+                .backend_mut()
+                .get_cursor_position()
+                .expect("reading EntryPoint cursor position should succeed");
+            assert_eq!(
+                entry_pos,
+                Position::new(inner_x + 22 + 4, inner_y + 5),
+                "EntryPoint cursor position mismatch (has_footer={has_footer})"
+            );
+        }
+    }
+
+    #[test]
+    fn import_dialog_confirm_applies_selected_cartridge_profile() {
+        let mut app_state = AppState::new();
+        app_state.system_config.default_is_unexplored = true;
+        let rom = make_ultimax_8k_rom(0xE200, 0xE100, 0xE300);
+        app_state
+            .load_binary(Addr(0x0000), rom)
+            .expect("loading synthetic 8K Ultimax ROM should succeed");
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0000),
+            suggested_entry: Some(Addr(0x0000)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+
+        // Switch Format to C64Ultimax via Left once (Standard -> C64Ultimax).
+        dialog.active_field = ImportDialogField::Format;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64Ultimax);
+
+        // Confirm.
+        dialog.active_field = ImportDialogField::Confirm;
+        let outcome = dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(outcome, WidgetResult::Close);
+        assert_eq!(app_state.import_profile, ImportProfile::C64Ultimax);
+        assert_eq!(app_state.origin, Addr(0xE000));
+        assert_eq!(app_state.entry_point, Some(Addr(0xE100)));
+        assert_eq!(
+            app_state.block_types[0x1FFA..0x2000],
+            [BlockType::Address; 6]
+        );
+        assert!(
+            app_state
+                .labels
+                .get(&Addr(0xE100))
+                .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
     }
 }

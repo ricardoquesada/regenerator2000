@@ -1,8 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
+    use regenerator2000_core::parser::cartridge::ImportProfile;
     use regenerator2000_core::state::{
-        AppState, BlockType, Label, LabelKind, LabelType, ProjectSaveContext,
+        Addr, AppState, BlockType, GlobalConfigUpdate, HexdumpViewMode, Label, LabelKind,
+        LabelType, ProjectSaveContext,
     };
     use std::collections::BTreeMap;
 
@@ -141,5 +143,70 @@ mod tests {
 
         // Cleanup
         let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn test_serialization_stability_with_cartridge_profile() {
+        use std::collections::BTreeSet;
+        use std::env;
+        use std::fs;
+        use std::process;
+
+        for profile in [ImportProfile::C64Ultimax, ImportProfile::C64GenericCbm80] {
+            let mut app_state = AppState::new();
+            let mut temp_path = env::temp_dir();
+            temp_path.push(format!(
+                "stability_cartridge_{}_{profile:?}.regen2000proj",
+                process::id()
+            ));
+            app_state.project_path = Some(temp_path.clone());
+            app_state.origin = Addr(0xE000);
+            app_state.raw_data = vec![0xEA; 64];
+            app_state.block_types = vec![BlockType::Code; 64];
+            app_state.import_profile = profile;
+
+            let make_ctx = || ProjectSaveContext {
+                cursor_address: None,
+                hex_dump_cursor_address: None,
+                sprites_cursor_address: None,
+                right_pane_visible: None,
+                charset_cursor_address: None,
+                bitmap_cursor_address: None,
+                sprite_multicolor_mode: false,
+                charset_multicolor_mode: false,
+                bitmap_multicolor_mode: false,
+                hexdump_view_mode: HexdumpViewMode::default(),
+                splitters: BTreeSet::new(),
+                blocks_view_cursor: None,
+            };
+
+            app_state
+                .save_project(make_ctx(), GlobalConfigUpdate::Skip)
+                .expect("First cartridge profile save failed");
+            let first_save_content =
+                fs::read_to_string(&temp_path).expect("Read first cartridge save failed");
+
+            let mut reloaded = AppState::new();
+            reloaded
+                .load_project(&temp_path)
+                .expect("Load cartridge profile project failed");
+            assert_eq!(
+                reloaded.import_profile, profile,
+                "Reloaded import_profile must match {profile:?}"
+            );
+
+            reloaded
+                .save_project(make_ctx(), GlobalConfigUpdate::Skip)
+                .expect("Second cartridge profile save failed");
+            let second_save_content =
+                fs::read_to_string(&temp_path).expect("Read second cartridge save failed");
+
+            assert_eq!(
+                first_save_content, second_save_content,
+                "Project JSON must be byte-identical across save/load/save for {profile:?}"
+            );
+
+            let _ = fs::remove_file(temp_path);
+        }
     }
 }

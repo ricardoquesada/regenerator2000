@@ -122,7 +122,7 @@ mod d64_malformed {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 mod crt_malformed {
-    use regenerator2000_core::parser::crt::{parse_crt, parse_crt_chips};
+    use regenerator2000_core::parser::crt::parse_crt_chips;
 
     #[test]
     fn empty_data() {
@@ -204,8 +204,8 @@ mod crt_malformed {
     }
 
     #[test]
-    fn parse_crt_flat_with_bad_data() {
-        let res = parse_crt(&[0xFF; 64]);
+    fn parse_crt_chips_with_bad_data() {
+        let res = parse_crt_chips(&[0xFF; 64]);
         assert!(res.is_err());
     }
 

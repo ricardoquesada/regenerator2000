@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use regenerator2000_core::parser::cartridge::ImportProfile;
 use regenerator2000_core::state::{Addr, AppState, EnumDefinition, ProjectState};
 use std::collections::BTreeMap;
 
@@ -208,6 +209,7 @@ fn test_enum_project_roundtrip_serialization() {
         blocks_view_cursor: None,
         user_excluded_addresses: std::collections::BTreeSet::new(),
         enums,
+        import_profile: ImportProfile::Standard,
     };
 
     // Serialize

@@ -3,7 +3,7 @@
 use crate::state::{AppState, BlockItem, EntryAnalysisMode, LoadedProjectData};
 use crate::terminal_graphics::{self, TerminalImageProtocol};
 use crate::theme::Theme;
-use crate::ui::dialog_import_context::ImportContextDialog;
+use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
 use crate::ui::navigable::AlignedGridRange;
 use crate::ui::statusbar::StatusBarState;
 use crate::ui::widget::Widget;
@@ -453,12 +453,16 @@ impl UIState {
                 .as_deref()
                 .or_else(|| app_state.file_info().packer_name);
             self.push_dialog(Box::new(ImportContextDialog::new(
-                app_state.settings.system.as_str(),
-                app_state.origin,
-                loaded_data.suggested_entry_point,
-                loaded_data.suggested_system.as_ref(),
-                loaded_data.entropy_warning,
-                detected_packer,
+                ImportContextDialogParams {
+                    current_system: app_state.settings.system.as_str(),
+                    current_origin: app_state.origin,
+                    suggested_entry: loaded_data.suggested_entry_point,
+                    suggested_system: loaded_data.suggested_system.as_ref(),
+                    entropy: loaded_data.entropy_warning,
+                    packer_name: detected_packer,
+                    suggested_import_profile: loaded_data.suggested_import_profile,
+                    cartridge_hint: loaded_data.cartridge_hint.as_deref(),
+                },
             )));
         }
     }
@@ -468,6 +472,7 @@ impl UIState {
 mod tests {
     use super::*;
     use crate::state::{Addr, AppState, BlockType, HexdumpViewMode, LoadedProjectData};
+    use regenerator2000_core::parser::cartridge::ImportProfile;
 
     #[test]
     fn restore_session_resets_stale_selections_active_pane_and_out_of_bounds_cursors() {
@@ -513,6 +518,8 @@ mod tests {
             suggested_entry_point: None,
             suggested_system: None,
             detected_packer: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
         };
 
         ui_state.restore_session(&loaded, &app_state);

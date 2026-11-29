@@ -10,6 +10,7 @@ use super::settings::DocumentSettings;
 use super::types::{
     Addr, BlockType, EnumDefinition, HexdumpViewMode, LabelKind, LabelType, System,
 };
+use crate::parser::cartridge::ImportProfile;
 use base64::Engine as _;
 use base64::engine::general_purpose;
 use flate2::Compression;
@@ -123,6 +124,9 @@ pub struct ProjectState {
     /// Defaults to empty so existing project files load without errors.
     #[serde(default)]
     pub user_excluded_addresses: BTreeSet<Addr>,
+    /// Cartridge or binary import layout profile used when interpreting entry points and vectors.
+    #[serde(default)]
+    pub import_profile: ImportProfile,
 }
 
 /// Transient UI restoration metadata and load-time diagnostics returned when loading a binary or project file.
@@ -158,6 +162,10 @@ pub struct LoadedProjectData {
     pub suggested_system: Option<System>,
     /// Name of the detected binary packer from the packer registry, if any.
     pub detected_packer: Option<String>,
+    /// Suggested cartridge import profile detected from the loaded binary or `.crt` image.
+    pub suggested_import_profile: ImportProfile,
+    /// Human-readable cartridge hardware or vector diagnostic hint for `ImportContextDialog`.
+    pub cartridge_hint: Option<String>,
 }
 
 /// Snapshot of transient UI cursor and view settings captured when saving a `.regen2000proj` file.

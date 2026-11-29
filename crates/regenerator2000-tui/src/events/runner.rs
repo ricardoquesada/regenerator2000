@@ -5,7 +5,7 @@ use super::input::handle_global_input;
 use super::mcp::spawn_mcp_server_thread;
 use super::vice::{connect_vice_client, handle_vice_event};
 use crate::state::actions::AppAction;
-use crate::ui::dialog_import_context::ImportContextDialog;
+use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
 use crate::ui::menu::{Menu, SearchHistory, handle_menu_action};
 use crate::ui::minimap_bar::MinimapBar;
 use crate::ui::ui;
@@ -241,14 +241,16 @@ pub fn handle_unpack_complete(
             ui_state.sync_core_to_tui();
             ui_state.set_status_message(outcome.summary);
             // Show import context dialog for system/origin/entry setup.
-            let mut dialog = ImportContextDialog::new(
-                core.state.settings.system.as_str(),
-                outcome.start_addr,
-                Some(outcome.entry_point),
-                None,
-                None,
-                Option::<String>::None,
-            );
+            let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+                current_system: core.state.settings.system.as_str(),
+                current_origin: outcome.start_addr,
+                suggested_entry: Some(outcome.entry_point),
+                suggested_system: None,
+                entropy: None,
+                packer_name: None,
+                suggested_import_profile: core.state.import_profile,
+                cartridge_hint: None,
+            });
             dialog.entry_mode = entry_mode;
             ui_state.push_dialog(Box::new(dialog));
         }

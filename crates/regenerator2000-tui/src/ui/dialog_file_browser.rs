@@ -561,10 +561,9 @@ impl FileBrowserDialog {
         }
     }
 
-    /// Opens `selected_path` either by pushing [`CrtBankPickerDialog`]
-    /// / [`ContainerPickerDialog`] for
-    /// multi-entry containers (`.crt`, `.t64`, `.d64`, `.d71`, `.d81`) or by loading the file directly
-    /// into [`AppState`].
+    /// Opens `selected_path` either by pushing [`CrtBankPickerDialog`] or [`ContainerPickerDialog`]
+    /// for multi-entry containers (`.crt`, `.t64`, `.d64`, `.d71`, `.d81`), or by loading the
+    /// file directly into [`AppState`].
     pub(crate) fn open_file_or_container(
         selected_path: PathBuf,
         app_state: &mut AppState,
@@ -579,13 +578,31 @@ impl FileBrowserDialog {
                 fs::read(&selected_path).map_err(|e| format!("Error reading file: {e}"))?;
             let crt_header =
                 crt::parse_crt_chips(&crt_data).map_err(|e| format!("Error parsing CRT: {e}"))?;
-            if crt_header.chips.len() > 1 {
+            let views = crt::build_cartridge_views(&crt_header);
+            // Single-view `.crt` images (or merged split 16 KiB carts) bypass the bank picker and
+            // load directly so `restore_session` opens `ImportContextDialog` immediately.
+            if views.len() > 1 {
                 ui_state.push_dialog(Box::new(CrtBankPickerDialog::new(
                     crt_header,
+                    views,
                     selected_path,
                 )));
                 return Ok(());
             }
+
+            let Some(boot_view) = views.into_iter().next() else {
+                return Err("CRT file produced no loadable cartridge views".to_string());
+            };
+            let loaded_data = app_state
+                .load_cartridge_view(&boot_view, Some(selected_path.clone()))
+                .map_err(|e| format!("Error loading CRT: {e}"))?;
+            let filename = selected_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            ui_state.set_status_message(format!("Loaded: {filename}"));
+            ui_state.restore_session(&loaded_data, app_state);
+            return Ok(());
         }
 
         if selected_path
@@ -1010,6 +1027,187 @@ mod tests {
             WidgetResult::Close
         );
         assert!(temp_dir.join("c64_mule.dali.lbl").exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    fn build_synthetic_crt(
+        hardware_type: u16,
+        exrom: u8,
+        game: u8,
+        chips: &[(u16, u16, u16, &[u8])],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"C64 CARTRIDGE   ");
+        out.extend_from_slice(&0x0000_0040_u32.to_be_bytes());
+        out.extend_from_slice(&0x0100_u16.to_be_bytes());
+        out.extend_from_slice(&hardware_type.to_be_bytes());
+        out.push(exrom);
+        out.push(game);
+        out.extend_from_slice(&[0u8; 6]);
+        let mut name = [0u8; 32];
+        name[..4].copy_from_slice(b"TEST");
+        out.extend_from_slice(&name);
+
+        for &(chip_type, bank, load_addr, data) in chips {
+            let packet_len = u32::try_from(16 + data.len()).expect("CHIP packet fits in u32");
+            let data_len = u16::try_from(data.len()).expect("CHIP data fits in u16");
+            out.extend_from_slice(b"CHIP");
+            out.extend_from_slice(&packet_len.to_be_bytes());
+            out.extend_from_slice(&chip_type.to_be_bytes());
+            out.extend_from_slice(&bank.to_be_bytes());
+            out.extend_from_slice(&load_addr.to_be_bytes());
+            out.extend_from_slice(&data_len.to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    #[test]
+    fn file_browser_single_view_crt_skips_picker_and_loads_view() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::Addr;
+
+        // 1. Real fixture: tests/6502/c64_frogger.crt
+        let frogger_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/6502/c64_frogger.crt")
+            .canonicalize()
+            .expect("c64_frogger.crt fixture must exist");
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        FileBrowserDialog::open_file_or_container(frogger_path, &mut app_state, &mut ui_state)
+            .expect("opening c64_frogger.crt should succeed");
+        assert_eq!(app_state.origin, Addr(0x8000));
+        assert_eq!(app_state.raw_data.len(), 0x4000);
+        assert_eq!(app_state.import_profile, ImportProfile::C64GenericCbm80);
+        assert_eq!(app_state.entry_point, Some(Addr(0x8906)));
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be pushed for single-view CRT");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render ImportContextDialog");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Import Context Setup"),
+            "single-view CRT must skip CrtBankPickerDialog and open ImportContextDialog"
+        );
+        assert!(rendered.contains("Entry Point Address: $8906"));
+        assert!(rendered.contains("[i] CBM80: Cold=$8906, Warm=$8906"));
+
+        // 2. Synthetic 2-CHIP split KCS Power (.crt, ID 2) merges into 1 view and skips picker.
+        let temp_dir = env::temp_dir().join(format!("r2000_fb_kcs_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create temp test dir");
+        let kcs_path = temp_dir.join("kcs_split.crt");
+
+        let mut roml = vec![0xEA; 0x2000];
+        roml[0..2].copy_from_slice(&0x8010_u16.to_le_bytes());
+        roml[2..4].copy_from_slice(&0x8010_u16.to_le_bytes());
+        roml[4..9].copy_from_slice(b"\xC3\xC2\xCD\x38\x30");
+        roml[0x10] = 0x60;
+        let romh = vec![0x60; 0x2000];
+        let kcs_bytes =
+            build_synthetic_crt(2, 0, 0, &[(0, 0, 0x8000, &roml), (0, 0, 0xA000, &romh)]);
+        fs::write(&kcs_path, kcs_bytes).expect("write kcs_split.crt");
+
+        let mut app_kcs = AppState::new();
+        let mut ui_kcs = UIState::new(Theme::default());
+        FileBrowserDialog::open_file_or_container(kcs_path, &mut app_kcs, &mut ui_kcs)
+            .expect("opening merged 2-CHIP KCS Power CRT should succeed");
+        assert_eq!(app_kcs.origin, Addr(0x8000));
+        assert_eq!(app_kcs.raw_data.len(), 0x4000);
+        assert_eq!(app_kcs.import_profile, ImportProfile::C64GenericCbm80);
+        assert_eq!(app_kcs.entry_point, Some(Addr(0x8010)));
+
+        let kcs_dialog = ui_kcs
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be pushed for merged KCS Power CRT");
+        terminal
+            .draw(|f| kcs_dialog.render(f, f.area(), &app_kcs, &mut ui_kcs))
+            .expect("render KCS ImportContextDialog");
+        let kcs_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(kcs_rendered.contains("Import Context Setup"));
+        assert!(!kcs_rendered.contains("Select Bank from"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn file_browser_multi_view_crt_pushes_crt_bank_picker() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+
+        let temp_dir = env::temp_dir().join(format!("r2000_fb_ef_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create temp test dir");
+        let ef_path = temp_dir.join("multi_ef.crt");
+
+        let roml = vec![0xEA; 0x2000];
+        let mut romh = vec![0x00; 0x2000];
+        romh[0x0100] = 0x78;
+        romh[0x0101] = 0x60;
+        romh[0x1FFA..0x1FFC].copy_from_slice(&0xE200_u16.to_le_bytes());
+        romh[0x1FFC..0x1FFE].copy_from_slice(&0xE100_u16.to_le_bytes());
+        romh[0x1FFE..0x2000].copy_from_slice(&0xE300_u16.to_le_bytes());
+
+        let ef_bytes = build_synthetic_crt(
+            32,
+            1,
+            0,
+            &[
+                (2, 0, 0x8000, &roml),
+                (2, 0, 0xA000, &romh),
+                (2, 1, 0x8000, &roml),
+                (2, 1, 0xA000, &roml),
+            ],
+        );
+        fs::write(&ef_path, ef_bytes).expect("write multi_ef.crt");
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        FileBrowserDialog::open_file_or_container(ef_path, &mut app_state, &mut ui_state)
+            .expect("opening multi-bank EasyFlash CRT should succeed");
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("CrtBankPickerDialog must be pushed for multi-view CRT");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render CrtBankPickerDialog");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Select Bank from multi_ef.crt [EasyFlash]"));
+        assert!(rendered.contains("ROMH (Ultimax Boot)"));
+        assert!(rendered.contains("[Boot]"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

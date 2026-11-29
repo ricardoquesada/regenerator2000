@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
+    use regenerator2000_core::parser::cartridge::ImportProfile;
     use regenerator2000_core::state::{
         AppState, Block, BlockType, DocumentSettings, LabelKind, ProjectState,
     };
@@ -47,6 +48,7 @@ mod tests {
             blocks_view_cursor: None,
             user_excluded_addresses: std::collections::BTreeSet::new(),
             enums: BTreeMap::new(),
+            import_profile: ImportProfile::Standard,
         };
 
         let json = serde_json::to_string(&project).unwrap();
@@ -119,6 +121,7 @@ mod tests {
             blocks_view_cursor: None,
             user_excluded_addresses: [Addr(0xE500), Addr(0xFFD2)].into_iter().collect(),
             enums: BTreeMap::new(),
+            import_profile: ImportProfile::Standard,
         };
 
         let json = serde_json::to_string(&project).unwrap();
@@ -227,6 +230,11 @@ mod tests {
             .get(Addr(4096))
             .expect("Annotation at Addr(4096) should exist");
         assert_eq!(entry.user_side_comment, Some("Legacy Comment".into()));
+        assert_eq!(
+            app_state.import_profile,
+            ImportProfile::Standard,
+            "Legacy project without import_profile must default to Standard"
+        );
 
         let _ = std::fs::remove_file(path);
     }
@@ -398,5 +406,69 @@ mod tests {
             l.external_label_address == Some(Addr(0x00FC)) || l.mnemonic.contains("zpa_FC")
         });
         assert!(!has_zpa_fc, "Orphan zpa_FC equate must be suppressed");
+    }
+
+    #[test]
+    fn test_import_profile_project_roundtrip() {
+        use regenerator2000_core::state::{
+            Addr, GlobalConfigUpdate, HexdumpViewMode, ProjectSaveContext,
+        };
+        use std::collections::BTreeSet;
+        use std::env;
+        use std::fs;
+        use std::process;
+
+        for profile in [
+            ImportProfile::C64GenericCbm80,
+            ImportProfile::C64Ultimax,
+            ImportProfile::Standard,
+        ] {
+            let mut app_state = AppState::new();
+            app_state.origin = Addr(0x8000);
+            app_state.raw_data = vec![0xEA; 16];
+            app_state.block_types = vec![BlockType::Code; 16];
+            app_state.import_profile = profile;
+
+            let mut path = env::temp_dir();
+            path.push(format!(
+                "test_import_profile_roundtrip_{}_{profile:?}.regen2000proj",
+                process::id()
+            ));
+            app_state.project_path = Some(path.clone());
+
+            let ctx = ProjectSaveContext {
+                cursor_address: None,
+                hex_dump_cursor_address: None,
+                sprites_cursor_address: None,
+                right_pane_visible: None,
+                charset_cursor_address: None,
+                bitmap_cursor_address: None,
+                sprite_multicolor_mode: false,
+                charset_multicolor_mode: false,
+                bitmap_multicolor_mode: false,
+                hexdump_view_mode: HexdumpViewMode::default(),
+                splitters: BTreeSet::new(),
+                blocks_view_cursor: None,
+            };
+            app_state
+                .save_project(ctx, GlobalConfigUpdate::Skip)
+                .expect("save_project should succeed for import_profile roundtrip");
+
+            let mut reloaded = AppState::new();
+            let loaded_data = reloaded
+                .load_project(&path)
+                .expect("load_project should succeed for import_profile roundtrip");
+
+            assert_eq!(
+                reloaded.import_profile, profile,
+                "reloaded AppState.import_profile must preserve {profile:?}"
+            );
+            assert_eq!(
+                loaded_data.suggested_import_profile, profile,
+                "LoadedProjectData.suggested_import_profile must match {profile:?}"
+            );
+
+            let _ = fs::remove_file(path);
+        }
     }
 }

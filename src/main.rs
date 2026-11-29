@@ -1,9 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use regenerator2000_core::Core;
+use regenerator2000_core::parser::crt;
 use regenerator2000_core::state::AppState;
 use regenerator2000_tui::events;
 use regenerator2000_tui::terminal_graphics::Picker;
+use regenerator2000_tui::ui::dialog_crt_picker::CrtBankPickerDialog;
 use regenerator2000_tui::ui_state::UIState;
 
 use anyhow::Result;
@@ -16,12 +19,13 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+use std::env;
+use std::fs::File;
 use std::io;
+use std::panic;
 use std::path::{Path, PathBuf};
 
 use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
-use std::fs::File;
-use std::panic;
 
 use clap::Parser;
 
@@ -521,9 +525,10 @@ fn restore_terminal(terminal: &mut Term) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// If image data was parsed (disk/tape/cart), open the appropriate picker
-/// dialog in the UI state.
+/// dialog in the UI state, or load single-view `.crt` images directly.
 fn open_image_picker_dialog(
     ui_state: &mut UIState,
+    core: &mut Core,
     disk_image_data: Option<DiskImageData>,
     tape_image_data: Option<TapeImageData>,
     cart_image_data: Option<CartImageData>,
@@ -541,9 +546,26 @@ fn open_image_picker_dialog(
             );
         ui_state.active_dialog = Some(Box::new(dialog));
     } else if let Some((crt_header, path)) = cart_image_data {
-        let dialog =
-            regenerator2000_tui::ui::dialog_crt_picker::CrtBankPickerDialog::new(crt_header, path);
-        ui_state.active_dialog = Some(Box::new(dialog));
+        let views = crt::build_cartridge_views(&crt_header);
+        // Multi-view cartridges open the bank picker; single-view cartridges load directly so
+        // `restore_session` opens `ImportContextDialog` immediately.
+        if views.len() > 1 {
+            let dialog = CrtBankPickerDialog::new(crt_header, views, path);
+            ui_state.active_dialog = Some(Box::new(dialog));
+        } else if let Some(boot_view) = views.first() {
+            match core.state.load_cartridge_view(boot_view, Some(path)) {
+                Ok(loaded_data) => {
+                    ui_state.restore_session(&loaded_data, &core.state);
+                    // Sync the restored view state back to Core so it is not overwritten by run_app.
+                    core.view = ui_state.core.clone();
+                }
+                Err(e) => {
+                    ui_state.set_status_message(format!("Error loading CRT: {e}"));
+                }
+            }
+        } else {
+            ui_state.set_status_message("Error loading CRT: no loadable cartridge views");
+        }
     }
 }
 
@@ -857,6 +879,7 @@ fn main() -> Result<()> {
     // Open an image picker dialog if we loaded a container image
     open_image_picker_dialog(
         &mut ui_state,
+        &mut core,
         disk_image_data,
         tape_image_data,
         cart_image_data,
@@ -970,5 +993,143 @@ mod tests {
                 .build(),
         );
         assert!(!sink.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn main_open_image_picker_single_view_crt_syncs_core_view() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::Addr;
+        use regenerator2000_tui::theme::Theme;
+        use std::fs;
+
+        let frogger_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/6502/c64_frogger.crt");
+        let frogger_bytes = fs::read(&frogger_path).expect("read c64_frogger.crt");
+        let frogger_header = crt::parse_crt_chips(&frogger_bytes).expect("parse c64_frogger.crt");
+
+        let mut core = Core::new();
+        core.state.system_config.config_path_override =
+            Some(env::temp_dir().join("r2000_main_single_crt_cfg.toml"));
+        let mut ui_state = UIState::new(Theme::default());
+
+        open_image_picker_dialog(
+            &mut ui_state,
+            &mut core,
+            None,
+            None,
+            Some((frogger_header, frogger_path)),
+        );
+
+        assert_eq!(core.state.origin, Addr(0x8000));
+        assert_eq!(core.state.import_profile, ImportProfile::C64GenericCbm80);
+        assert_eq!(core.state.entry_point, Some(Addr(0x8906)));
+        assert_eq!(
+            core.view, ui_state.core,
+            "core.view must be synced with ui_state.core after single-view CRT load"
+        );
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be active after single-view CRT load");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &core.state, &mut ui_state))
+            .expect("render ImportContextDialog");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Import Context Setup"));
+        assert!(rendered.contains("Entry Point Address: $8906"));
+    }
+
+    #[test]
+    fn main_open_image_picker_multi_view_crt_pushes_picker() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::crt::{CrtChip, CrtHeader, CrtMachine};
+        use regenerator2000_tui::theme::Theme;
+
+        let mut romh = vec![0x00; 0x2000];
+        romh[0x0100] = 0x78;
+        romh[0x0101] = 0x60;
+        romh[0x1FFA..0x1FFC].copy_from_slice(&0xE200_u16.to_le_bytes());
+        romh[0x1FFC..0x1FFE].copy_from_slice(&0xE100_u16.to_le_bytes());
+        romh[0x1FFE..0x2000].copy_from_slice(&0xE300_u16.to_le_bytes());
+
+        let easyflash_header = CrtHeader {
+            machine: CrtMachine::C64,
+            version: 0x0100,
+            hardware_type: 32,
+            exrom: 1,
+            game: 0,
+            subtype: 0,
+            name: "EASYFLASH".to_string(),
+            chips: vec![
+                CrtChip {
+                    chip_type: 2,
+                    bank: 0,
+                    load_address: 0x8000,
+                    data: vec![0xEA; 0x2000],
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 0,
+                    load_address: 0xA000,
+                    data: romh,
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 1,
+                    load_address: 0x8000,
+                    data: vec![0xAA; 0x2000],
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 1,
+                    load_address: 0xA000,
+                    data: vec![0x55; 0x2000],
+                },
+            ],
+        };
+
+        let mut core = Core::new();
+        core.state.system_config.config_path_override =
+            Some(env::temp_dir().join("r2000_main_multi_crt_cfg.toml"));
+        let mut ui_state = UIState::new(Theme::default());
+
+        open_image_picker_dialog(
+            &mut ui_state,
+            &mut core,
+            None,
+            None,
+            Some((easyflash_header, PathBuf::from("easyflash.crt"))),
+        );
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("CrtBankPickerDialog must be active for multi-view CRT");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &core.state, &mut ui_state))
+            .expect("render CrtBankPickerDialog");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Select Bank from easyflash.crt [EasyFlash]"));
+        assert!(rendered.contains("ROMH (Ultimax Boot)"));
+        assert!(rendered.contains("[Boot]"));
     }
 }

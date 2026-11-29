@@ -1,65 +1,68 @@
-//! Modal dialog for selecting a CHIP bank from a `.crt` cartridge image.
+//! Modal dialog for selecting a logical [`CartridgeView`] from a `.crt` cartridge image.
 
-use crate::parser::crt::{CrtChip, CrtHeader};
-use crate::state::{Addr, AppState};
+use crate::parser::crt::{CartridgeView, CrtHeader};
+use crate::state::AppState;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, List, ListItem, ListState};
-use std::fs;
+use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use std::path::PathBuf;
 
-struct CrtPickerEntry {
-    chip: CrtChip,
+/// A selectable [`CartridgeView`] paired with its precomputed Shannon entropy (`0.0..=8.0`).
+struct CrtViewEntry {
+    view: CartridgeView,
     entropy: f32,
 }
 
-/// Dialog for selecting CHIP banks from a CRT cartridge image.
+/// Dialog for selecting a logical [`CartridgeView`] from a `.crt` cartridge image.
 pub struct CrtBankPickerDialog {
-    chips: Vec<CrtPickerEntry>,
+    views: Vec<CrtViewEntry>,
     selected_index: usize,
     file_path: PathBuf,
     crt_header: CrtHeader,
 }
 
 impl CrtBankPickerDialog {
-    /// Creates a new [`CrtBankPickerDialog`].
+    /// Creates a new [`CrtBankPickerDialog`], pre-selecting the hardware boot view when present.
     #[must_use]
-    pub fn new(crt_header: CrtHeader, file_path: PathBuf) -> Self {
-        let entries = crt_header
-            .chips
-            .iter()
-            .map(|chip| {
-                let entropy = utils::calculate_entropy(&chip.data);
-                CrtPickerEntry {
-                    chip: chip.clone(),
-                    entropy,
-                }
+    pub fn new(crt_header: CrtHeader, views: Vec<CartridgeView>, file_path: PathBuf) -> Self {
+        let selected_index = views.iter().position(|v| v.is_boot_view).unwrap_or(0);
+        let entries = views
+            .into_iter()
+            .map(|view| {
+                let entropy = utils::calculate_entropy(&view.data);
+                CrtViewEntry { view, entropy }
             })
             .collect();
 
         Self {
-            chips: entries,
-            selected_index: 0,
+            views: entries,
+            selected_index,
             file_path,
             crt_header,
         }
     }
 
+    /// Returns the currently highlighted row index.
+    #[must_use]
+    pub fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    /// Moves selection up by 10 entries, clamped to index `0`.
     fn page_up(&mut self) {
-        // Move back by 10 items
         self.selected_index = self.selected_index.saturating_sub(10);
     }
 
+    /// Moves selection down by 10 entries, clamped to the last entry.
     fn page_down(&mut self) {
-        if !self.chips.is_empty() {
-            // Advance by 10 items, but don't go past the last item
-            self.selected_index = (self.selected_index + 10).min(self.chips.len() - 1);
+        if !self.views.is_empty() {
+            self.selected_index = (self.selected_index + 10).min(self.views.len() - 1);
         }
     }
 }
@@ -78,36 +81,75 @@ impl Widget for CrtBankPickerDialog {
             format!(" Select Bank from {file_name} [{hardware_name}] (Enter: Load, Esc: Cancel) ");
         let block = widget::create_dialog_block(&title, theme);
 
-        let area = utils::centered_rect_adaptive(80, 60, 80, 14, area);
+        // Keep Region column compact yet readable across long labels like `"ROML+ROMH (16K, Ultimax vectors)"`.
+        let region_width = self
+            .views
+            .iter()
+            .map(|entry| entry.view.label.chars().count())
+            .max()
+            .unwrap_or(20)
+            .clamp(20, 32);
+
+        let min_width = (region_width + 68).min(100) as u16;
+        let area = utils::centered_rect_adaptive(80, min_width, 60, 14, area);
         ui_state.active_dialog_area = area;
-        f.render_widget(Clear, area); // Clear background
+        f.render_widget(Clear, area);
+        f.render_widget(block.clone(), area);
+
+        let inner = block.inner(area);
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .split(inner);
+
+        let header_line = format!(
+            "   {:<8} {:<region_width$} {:<11}  {:<5}  {:<5}  {}",
+            "Bank", "Region", "Range", "Size", "Entry", "Entropy"
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                header_line,
+                Style::default()
+                    .fg(theme.dialog_fg)
+                    .add_modifier(Modifier::BOLD),
+            ))),
+            layout[0],
+        );
 
         let items: Vec<ListItem> = self
-            .chips
+            .views
             .iter()
-            .map(|picker_entry| {
-                let chip = &picker_entry.chip;
-                let start = chip.load_address;
-                let end = start.wrapping_add(chip.data.len().saturating_sub(1) as u16);
+            .map(|entry| {
+                let view = &entry.view;
+                let start = view.origin;
+                // Compute inclusive end address (`origin + len - 1`) without overflowing at `$FFFF`.
+                let end = if view.data.is_empty() {
+                    start
+                } else {
+                    let span = u16::try_from(view.data.len().saturating_sub(1)).unwrap_or(u16::MAX);
+                    start.wrapping_add(span)
+                };
 
+                let bank_str = format!("Bank {:02}", view.bank);
                 let addr_str = format!("${start:04X}-${end:04X}");
-                let entropy_str = format!("{:>5.2}", picker_entry.entropy);
-                let size_str = format!("${:04X}", chip.data.len());
-                let bank_str = format!("Bank {:02}", chip.bank);
-                let type_str = format!("Type {:02}", chip.chip_type);
+                let size_str = format!("${:04X}", view.data.len());
+                let entry_str = view
+                    .detection
+                    .entry_point
+                    .map_or_else(|| "---".to_string(), |ep| format!("${:04X}", ep.0));
+                let entropy_str = format!("{:>5.2}", entry.entropy);
+                let boot_marker = if view.is_boot_view { "  [Boot]" } else { "" };
 
                 let content = format!(
-                    "{bank_str:<10} {type_str:<10} {addr_str:<11} Size: {size_str:<6} {entropy_str}"
+                    "{bank_str:<8} {region:<region_width$} {addr_str:<11}  {size_str:<5}  {entry_str:<5}  {entropy_str}{boot_marker}",
+                    region = view.label,
                 );
 
-                let style = Style::default();
-
-                ListItem::new(Line::from(Span::styled(content, style)))
+                ListItem::new(Line::from(Span::styled(content, Style::default())))
             })
             .collect();
 
         let list = List::new(items)
-            .block(block)
             .highlight_style(
                 Style::default()
                     .bg(theme.menu_selected_bg)
@@ -119,7 +161,7 @@ impl Widget for CrtBankPickerDialog {
         let mut state = ListState::default();
         state.select(Some(self.selected_index));
 
-        f.render_stateful_widget(list, area, &mut state);
+        f.render_stateful_widget(list, layout[1], &mut state);
     }
 
     fn handle_input(
@@ -129,23 +171,20 @@ impl Widget for CrtBankPickerDialog {
         ui_state: &mut UIState,
     ) -> WidgetResult {
         match key.code {
-            KeyCode::Esc => {
-                // Cancel and return to file browser
-                WidgetResult::Close
-            }
+            KeyCode::Esc => WidgetResult::Close,
             KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
-                if !self.chips.is_empty() {
+                if !self.views.is_empty() {
                     if self.selected_index > 0 {
                         self.selected_index -= 1;
                     } else {
-                        self.selected_index = self.chips.len() - 1;
+                        self.selected_index = self.views.len() - 1;
                     }
                 }
                 WidgetResult::Handled
             }
             KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
-                if !self.chips.is_empty() {
-                    if self.selected_index < self.chips.len() - 1 {
+                if !self.views.is_empty() {
+                    if self.selected_index < self.views.len() - 1 {
                         self.selected_index += 1;
                     } else {
                         self.selected_index = 0;
@@ -170,27 +209,21 @@ impl Widget for CrtBankPickerDialog {
                 WidgetResult::Handled
             }
             KeyCode::Enter => {
-                // Load the selected chip
-                if let Some(selected_entry) = self.chips.get(self.selected_index) {
-                    let chip = &selected_entry.chip;
+                let Some(selected_entry) = self.views.get(self.selected_index) else {
+                    return WidgetResult::Handled;
+                };
 
-                    match app_state.load_binary(Addr(chip.load_address), chip.data.clone()) {
-                        Ok(loaded_data) => {
-                            let abs_path = fs::canonicalize(&self.file_path)
-                                .unwrap_or_else(|_| self.file_path.clone());
-                            app_state.system_config.add_recent_project(abs_path);
-                            let _ = app_state.system_config.save();
-                            app_state.file_path = Some(self.file_path.clone());
-                            ui_state.restore_session(&loaded_data, app_state);
-                            WidgetResult::Close
-                        }
-                        Err(e) => {
-                            ui_state.set_status_message(format!("Error loading bank: {e}"));
-                            WidgetResult::Handled
-                        }
+                match app_state
+                    .load_cartridge_view(&selected_entry.view, Some(self.file_path.clone()))
+                {
+                    Ok(loaded_data) => {
+                        ui_state.restore_session(&loaded_data, app_state);
+                        WidgetResult::Close
                     }
-                } else {
-                    WidgetResult::Handled
+                    Err(e) => {
+                        ui_state.set_status_message(format!("Error loading bank: {e}"));
+                        WidgetResult::Handled
+                    }
                 }
             }
             _ => WidgetResult::Handled,
@@ -201,36 +234,128 @@ impl Widget for CrtBankPickerDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::cartridge::ImportProfile;
+    use crate::parser::crt::{CrtChip, CrtMachine, build_cartridge_views};
+    use crate::state::{Addr, System};
     use crate::theme::Theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Cell;
 
-    #[test]
-    fn test_crt_bank_picker_render_navigation_and_load() {
-        let header = CrtHeader {
+    fn make_ultimax_8k_rom(nmi: u16, reset: u16, irq: u16) -> Vec<u8> {
+        let mut rom = vec![0x00; 0x2000];
+        let reset_off = usize::from(reset.wrapping_sub(0xE000));
+        if reset_off + 2 < 0x1FFA {
+            rom[reset_off] = 0x78; // SEI
+            rom[reset_off + 1] = 0x60; // RTS
+        }
+        rom[0x1FFA..0x1FFC].copy_from_slice(&nmi.to_le_bytes());
+        rom[0x1FFC..0x1FFE].copy_from_slice(&reset.to_le_bytes());
+        rom[0x1FFE..0x2000].copy_from_slice(&irq.to_le_bytes());
+        rom
+    }
+
+    fn make_easyflash_header() -> CrtHeader {
+        let mut bank0_roml = vec![0xEA; 0x2000];
+        bank0_roml[0] = 0x4C;
+        let bank0_romh = make_ultimax_8k_rom(0xE200, 0xE100, 0xE300);
+        let bank1_roml = vec![0xAA; 0x2000];
+        let bank1_romh = vec![0x55; 0x2000];
+
+        CrtHeader {
+            machine: CrtMachine::C64,
             version: 0x0100,
-            hardware_type: 0,
+            hardware_type: 32, // EasyFlash
+            exrom: 1,
+            game: 0,
+            subtype: 0,
+            name: "EASYFLASH TEST".to_string(),
+            chips: vec![
+                CrtChip {
+                    chip_type: 2,
+                    bank: 0,
+                    load_address: 0x8000,
+                    data: bank0_roml,
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 0,
+                    load_address: 0xA000,
+                    data: bank0_romh,
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 1,
+                    load_address: 0x8000,
+                    data: bank1_roml,
+                },
+                CrtChip {
+                    chip_type: 2,
+                    bank: 1,
+                    load_address: 0xA000,
+                    data: bank1_romh,
+                },
+            ],
+        }
+    }
+
+    fn make_ar3_header() -> CrtHeader {
+        let mut bank0 = vec![0x00; 0x2000];
+        bank0[0] = 0xEA;
+        let mut bank1 = vec![0x00; 0x2000];
+        bank1[0..2].copy_from_slice(&0x8009_u16.to_le_bytes());
+        bank1[2..4].copy_from_slice(&0x8009_u16.to_le_bytes());
+        bank1[4..9].copy_from_slice(b"\xC3\xC2\xCD\x38\x30");
+        bank1[9] = 0x60;
+
+        CrtHeader {
+            machine: CrtMachine::C64,
+            version: 0x0100,
+            hardware_type: 35, // Action Replay MK3 (boots on Bank 1)
             exrom: 0,
             game: 1,
-            name: "TEST CRT".to_string(),
+            subtype: 0,
+            name: "AR3 TEST".to_string(),
             chips: vec![
                 CrtChip {
                     chip_type: 0,
                     bank: 0,
                     load_address: 0x8000,
-                    data: vec![0xEA; 4],
+                    data: bank0,
                 },
                 CrtChip {
                     chip_type: 0,
                     bank: 1,
-                    load_address: 0xA000,
-                    data: vec![0x60; 4],
+                    load_address: 0x8000,
+                    data: bank1,
                 },
             ],
-        };
-        let mut dialog = CrtBankPickerDialog::new(header, PathBuf::from("game.crt"));
-        let mut app_state = AppState::new();
+        }
+    }
+
+    #[test]
+    fn crt_bank_picker_preselects_boot_view_for_easyflash_and_ar3() {
+        let ef_header = make_easyflash_header();
+        let ef_views = build_cartridge_views(&ef_header);
+        assert!(ef_views[0].is_boot_view, "EasyFlash view 0 must be boot");
+        let ef_dialog =
+            CrtBankPickerDialog::new(ef_header, ef_views, PathBuf::from("easyflash.crt"));
+        assert_eq!(ef_dialog.selected_index(), 0);
+
+        let ar3_header = make_ar3_header();
+        let ar3_views = build_cartridge_views(&ar3_header);
+        assert!(ar3_views[1].is_boot_view, "AR3 view 1 must be boot");
+        let ar3_dialog = CrtBankPickerDialog::new(ar3_header, ar3_views, PathBuf::from("ar3.crt"));
+        assert_eq!(ar3_dialog.selected_index(), 1);
+    }
+
+    #[test]
+    fn crt_bank_picker_renders_columns_range_boot_marker_and_entry() {
+        let ef_header = make_easyflash_header();
+        let ef_views = build_cartridge_views(&ef_header);
+        let dialog =
+            CrtBankPickerDialog::new(ef_header, ef_views, PathBuf::from("easyflash_game.crt"));
+        let app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 
         let backend = TestBackend::new(100, 20);
@@ -239,7 +364,7 @@ mod tests {
             .draw(|f| {
                 dialog.render(f, f.area(), &app_state, &mut ui_state);
             })
-            .expect("drawing CrtBankPickerDialog should succeed");
+            .expect("drawing EasyFlash CrtBankPickerDialog should succeed");
 
         let rendered: String = terminal
             .backend()
@@ -248,26 +373,80 @@ mod tests {
             .iter()
             .map(Cell::symbol)
             .collect();
-        assert!(rendered.contains("Bank 00"));
-        assert!(rendered.contains("Bank 01"));
+        assert!(rendered.contains("Bank"));
+        assert!(rendered.contains("Region"));
+        assert!(rendered.contains("Range"));
+        assert!(rendered.contains("Size"));
+        assert!(rendered.contains("Entry"));
+        assert!(rendered.contains("Entropy"));
+        assert!(rendered.contains("ROMH (Ultimax Boot)"));
+        assert!(rendered.contains("$E000-$FFFF"));
+        assert!(rendered.contains("$E100"));
+        assert!(rendered.contains("[Boot]"));
+        assert!(rendered.contains("---"));
 
-        // Down selects Bank 01; Enter loads Bank 01 at $A000 and closes dialog.
-        dialog.handle_input(
-            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        let ar3_header = make_ar3_header();
+        let ar3_views = build_cartridge_views(&ar3_header);
+        let ar3_dialog = CrtBankPickerDialog::new(ar3_header, ar3_views, PathBuf::from("ar3.crt"));
+        terminal
+            .draw(|f| {
+                ar3_dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("drawing AR3 CrtBankPickerDialog should succeed");
+
+        let ar3_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(ar3_rendered.contains("Bank 01"));
+        assert!(ar3_rendered.contains("$8009"));
+        assert!(ar3_rendered.contains("[Boot]"));
+    }
+
+    #[test]
+    fn crt_bank_picker_enter_calls_load_cartridge_view_and_opens_import_dialog() {
+        let ef_header = make_easyflash_header();
+        let ef_views = build_cartridge_views(&ef_header);
+        let path = PathBuf::from("easyflash_game.crt");
+        let mut dialog = CrtBankPickerDialog::new(ef_header, ef_views, path.clone());
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        assert_eq!(dialog.selected_index(), 0);
+        let outcome = dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &mut app_state,
             &mut ui_state,
         );
-        assert_eq!(dialog.selected_index, 1);
+        assert_eq!(outcome, WidgetResult::Close);
+        assert_eq!(app_state.origin, Addr(0xE000));
+        assert_eq!(app_state.import_profile, ImportProfile::C64Ultimax);
+        assert_eq!(app_state.settings.system, System::C64);
+        assert_eq!(app_state.file_path.as_ref(), Some(&path));
 
-        assert_eq!(
-            dialog.handle_input(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &mut app_state,
-                &mut ui_state,
-            ),
-            WidgetResult::Close
-        );
-        assert_eq!(app_state.origin, Addr(0xA000));
-        assert_eq!(app_state.raw_data, vec![0x60; 4]);
+        let import_dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("restore_session must push ImportContextDialog after loading CRT view");
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| import_dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("rendering pushed ImportContextDialog should succeed");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Format: < C64 Ultimax >"));
+        assert!(rendered.contains("Origin Address: $E000"));
+        assert!(rendered.contains("Entry Point Address: $E100"));
+        assert!(rendered.contains("[i] Ultimax: RESET=$E100 (NMI=$E200, IRQ=$E300)"));
     }
 }
