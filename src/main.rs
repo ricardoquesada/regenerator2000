@@ -9,7 +9,7 @@ use regenerator2000_tui::terminal_graphics::Picker;
 use regenerator2000_tui::ui::dialog_crt_picker::CrtBankPickerDialog;
 use regenerator2000_tui::ui_state::UIState;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::{
     event::{
         DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
@@ -19,11 +19,15 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+use reqwest::Client;
+use serde_json::Value;
+use std::cmp::Ordering;
 use std::env;
 use std::fs::File;
 use std::io;
 use std::panic;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
 
@@ -664,25 +668,48 @@ fn connect_vice(
 // Version check
 // ---------------------------------------------------------------------------
 
-async fn check_for_new_version() -> Option<String> {
-    const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+async fn fetch_latest_tag() -> Result<String> {
     const API_URL: &str =
         "https://api.github.com/repos/ricardoquesada/regenerator2000/releases/latest";
 
-    let client = reqwest::Client::builder()
+    let client = Client::builder()
         .user_agent(concat!(
             env!("CARGO_PKG_NAME"),
             "/",
             env!("CARGO_PKG_VERSION")
         ))
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(Duration::from_secs(10))
         .build()
-        .ok()?;
+        .context("failed to build HTTP client")?;
 
-    let response = client.get(API_URL).send().await.ok()?;
-    let json: serde_json::Value = response.json::<serde_json::Value>().await.ok()?;
-    let tag_name = json["tag_name"].as_str()?;
-    let remote_version = tag_name.trim_start_matches('v');
+    let json: Value = client
+        .get(API_URL)
+        .send()
+        .await
+        .context("request failed")?
+        .error_for_status()
+        .context("GitHub API returned error status")?
+        .json()
+        .await
+        .context("failed to parse JSON response")?;
+
+    let tag_name = json["tag_name"]
+        .as_str()
+        .context("missing 'tag_name' in GitHub API response")?;
+    Ok(tag_name.to_string())
+}
+
+async fn check_for_new_version() -> Option<String> {
+    const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    let tag_name = match fetch_latest_tag().await {
+        Ok(tag) => tag,
+        Err(e) => {
+            log::warn!("Update check failed: {e:#}");
+            return None;
+        }
+    };
+    let remote_version = tag_name.trim_start_matches(['v', 'V']);
 
     if is_newer_version(CURRENT_VERSION, remote_version) {
         Some(remote_version.to_string())
@@ -691,16 +718,157 @@ async fn check_for_new_version() -> Option<String> {
     }
 }
 
-fn is_newer_version(current: &str, remote: &str) -> bool {
-    let parse = |v: &str| -> (u32, u32, u32) {
-        let mut parts = v.split('.').filter_map(|p| p.parse::<u32>().ok());
-        (
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-        )
+/// Parsed semantic version with optional pre-release suffix.
+#[derive(Debug, Clone, Copy)]
+struct ParsedVersion<'version> {
+    major: u32,
+    minor: u32,
+    patch: u32,
+    pre_release: Option<&'version str>,
+}
+
+impl<'version> ParsedVersion<'version> {
+    /// Parses a SemVer-style version string (with optional leading `v`/`V` and `+build`).
+    #[must_use]
+    fn parse(input: &'version str) -> Option<Self> {
+        let trimmed = input.trim();
+        let no_prefix = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+        let without_build = no_prefix
+            .split_once('+')
+            .map_or(no_prefix, |(before, _)| before);
+
+        let (core, pre_release) = match without_build.split_once('-') {
+            Some((core, pre_release)) => {
+                if pre_release.is_empty() || pre_release.split('.').any(str::is_empty) {
+                    return None;
+                }
+                (core, Some(pre_release))
+            }
+            None => (without_build, None),
+        };
+
+        let mut core_parts = core.split('.');
+        let major: u32 = core_parts.next().and_then(|part| part.parse().ok())?;
+        let minor: u32 = match core_parts.next() {
+            Some(part) => part.parse().ok()?,
+            None => 0,
+        };
+        let patch: u32 = match core_parts.next() {
+            Some(part) => part.parse().ok()?,
+            None => 0,
+        };
+        if core_parts.next().is_some() {
+            return None;
+        }
+
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre_release,
+        })
+    }
+
+    #[must_use]
+    fn is_newer_than(&self, other: &Self) -> bool {
+        let core_ordering =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        if core_ordering != Ordering::Equal {
+            return core_ordering.is_gt();
+        }
+
+        match (self.pre_release, other.pre_release) {
+            // Stable release outranks any pre-release of the same core version.
+            (None, Some(_)) => true,
+            (None, None) | (Some(_), None) => false,
+            (Some(self_pre), Some(other_pre)) => compare_pre_release(self_pre, other_pre).is_gt(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PreReleaseChunk<'version> {
+    Numeric(&'version str),
+    Text(&'version str),
+}
+
+#[must_use]
+fn next_pre_release_chunk(s: &str) -> Option<(PreReleaseChunk<'_>, &str)> {
+    let first = s.as_bytes().first()?;
+    let is_digit = first.is_ascii_digit();
+    let split_index = s
+        .as_bytes()
+        .iter()
+        .position(|b| b.is_ascii_digit() != is_digit)
+        .unwrap_or(s.len());
+    let (head, rest) = s.split_at(split_index);
+    let chunk = if is_digit {
+        PreReleaseChunk::Numeric(head)
+    } else {
+        PreReleaseChunk::Text(head)
     };
-    parse(remote) > parse(current)
+    Some((chunk, rest))
+}
+
+#[must_use]
+fn compare_pre_release_identifier(mut a: &str, mut b: &str) -> Ordering {
+    loop {
+        match (next_pre_release_chunk(a), next_pre_release_chunk(b)) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some((chunk_a, rest_a)), Some((chunk_b, rest_b))) => {
+                let ordering = match (chunk_a, chunk_b) {
+                    // Compare decimal magnitudes without integer overflow.
+                    (PreReleaseChunk::Numeric(digits_a), PreReleaseChunk::Numeric(digits_b)) => {
+                        let trimmed_a = digits_a.trim_start_matches('0');
+                        let trimmed_b = digits_b.trim_start_matches('0');
+                        (trimmed_a.len(), trimmed_a).cmp(&(trimmed_b.len(), trimmed_b))
+                    }
+                    (PreReleaseChunk::Text(text_a), PreReleaseChunk::Text(text_b)) => {
+                        text_a.cmp(text_b)
+                    }
+                    // Numeric identifiers always have lower precedence than non-numeric.
+                    (PreReleaseChunk::Numeric(_), PreReleaseChunk::Text(_)) => Ordering::Less,
+                    (PreReleaseChunk::Text(_), PreReleaseChunk::Numeric(_)) => Ordering::Greater,
+                };
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
+                a = rest_a;
+                b = rest_b;
+            }
+        }
+    }
+}
+
+#[must_use]
+fn compare_pre_release(a: &str, b: &str) -> Ordering {
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(part_a), Some(part_b)) => {
+                let ordering = compare_pre_release_identifier(part_a, part_b);
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
+            }
+        }
+    }
+}
+
+#[must_use]
+fn is_newer_version(current: &str, remote: &str) -> bool {
+    let (Some(current_version), Some(remote_version)) =
+        (ParsedVersion::parse(current), ParsedVersion::parse(remote))
+    else {
+        return false;
+    };
+    remote_version.is_newer_than(&current_version)
 }
 
 // ===========================================================================
@@ -1220,5 +1388,68 @@ mod tests {
             bad_result.is_none(),
             "corrupt magicless .crt must return None from load_cart_image"
         );
+    }
+
+    #[test]
+    fn is_newer_version_handles_prereleases_and_natural_numbers() {
+        // Beta-to-beta progression
+        assert!(is_newer_version("1.0.0-beta0", "1.0.0-beta1"));
+        assert!(!is_newer_version("1.0.0-beta1", "1.0.0-beta0"));
+        assert!(!is_newer_version("1.0.0-beta1", "1.0.0-beta1"));
+
+        // Natural multi-digit pre-release numbering (both concatenated and dot-separated)
+        assert!(is_newer_version("1.0.0-beta2", "1.0.0-beta10"));
+        assert!(!is_newer_version("1.0.0-beta10", "1.0.0-beta2"));
+        assert!(is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
+        assert!(!is_newer_version("1.0.0-beta.10", "1.0.0-beta.2"));
+
+        // Pre-release label ordering and stable graduation
+        assert!(is_newer_version("1.0.0-alpha1", "1.0.0-beta0"));
+        assert!(is_newer_version("1.0.0-beta0", "1.0.0-rc1"));
+        assert!(is_newer_version("1.0.0-beta1", "1.0.0"));
+        assert!(!is_newer_version("1.0.0", "1.0.0-beta1"));
+
+        // Dot-separated length precedence and numeric < non-numeric
+        assert!(is_newer_version("1.0.0-alpha", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-alpha.1", "1.0.0-alpha.beta"));
+        assert!(is_newer_version("1.0.0-1", "1.0.0-alpha"));
+        assert!(!is_newer_version("1.0.0-alpha", "1.0.0-1"));
+
+        // Core version precedence across pre-releases
+        assert!(is_newer_version("0.9.27", "1.0.0-beta0"));
+        assert!(is_newer_version("1.0.0", "1.0.1-beta0"));
+        assert!(is_newer_version("1.0.1-beta0", "1.0.1"));
+        assert!(is_newer_version("1.0.1", "1.1.0-beta0"));
+        assert!(is_newer_version("1.1.0-beta0", "2.0.0"));
+
+        // Leading v/V prefix and ignored +build metadata
+        assert!(is_newer_version("v1.0.0-beta0", "v1.0.0-beta1"));
+        assert!(is_newer_version("V1.0.0-beta0", "1.0.0-beta1"));
+        assert!(!is_newer_version("1.0.0-beta1", "1.0.0-beta1+abc123"));
+        assert!(!is_newer_version("1.0.0", "1.0.0+20261130"));
+
+        // Very large numeric pre-release suffix must not overflow
+        assert!(is_newer_version(
+            "1.0.0-beta2",
+            "1.0.0-beta99999999999999999999999999"
+        ));
+    }
+
+    #[test]
+    fn is_newer_version_rejects_malformed_inputs() {
+        for bad in ["", "not-a-version", "1.0.0-", "1.0.0-beta..1", "1.2.3.4"] {
+            assert!(
+                ParsedVersion::parse(bad).is_none(),
+                "expected parse failure for '{bad}'"
+            );
+            assert!(
+                !is_newer_version("1.0.0-beta0", bad),
+                "malformed remote '{bad}' must not report newer"
+            );
+            assert!(
+                !is_newer_version(bad, "1.0.0"),
+                "malformed current '{bad}' must not report newer"
+            );
+        }
     }
 }
