@@ -139,6 +139,8 @@ pub struct ImportContextDialog {
     pub baseline_entry: Addr,
     /// Whether the system selector dropdown popup is currently open.
     pub is_selecting_system: bool,
+    /// True when opened on `System::C16`, which maps to `"Commodore Plus4"` in the dropdown.
+    preserved_c16: bool,
 }
 
 impl ImportContextDialog {
@@ -149,11 +151,24 @@ impl ImportContextDialog {
         let target_system = params
             .suggested_system
             .map_or(params.current_system, System::as_str);
-        let selected_system_idx = systems.iter().position(|p| p == target_system).unwrap_or(0);
+        let has_native_c16 = systems.iter().any(|p| p == System::C16_NAME);
+        let preserved_c16 = target_system == System::C16_NAME && !has_native_c16;
+        // `System::C16` has no dedicated asset file in `available_systems()`; fall back to
+        // `Commodore Plus4` so reopening a C16 cartridge context does not land on index 0 (`C128`).
+        let selected_system_idx = systems
+            .iter()
+            .position(|p| p == target_system)
+            .or_else(|| {
+                preserved_c16
+                    .then(|| systems.iter().position(|p| p == System::PLUS4_NAME))
+                    .flatten()
+            })
+            .unwrap_or(0);
 
         let baseline_system = params
             .suggested_system
             .cloned()
+            .or_else(|| preserved_c16.then_some(System::C16))
             .or_else(|| {
                 systems
                     .get(selected_system_idx)
@@ -186,6 +201,7 @@ impl ImportContextDialog {
             baseline_origin,
             baseline_entry,
             is_selecting_system: false,
+            preserved_c16,
         }
     }
 
@@ -208,26 +224,46 @@ impl ImportContextDialog {
     /// Returns the currently highlighted target [`System`].
     #[must_use]
     fn selected_system(&self) -> Option<System> {
-        self.systems
-            .get(self.selected_system_idx)
-            .map(|name| System::from(name.as_str()))
+        self.systems.get(self.selected_system_idx).map(|name| {
+            if self.preserved_c16 && name == System::PLUS4_NAME {
+                System::C16
+            } else {
+                System::from(name.as_str())
+            }
+        })
     }
 
-    /// Resets `import_profile` to [`ImportProfile::Standard`] when switching to a non-C64 target
-    /// because C64 `CBM80` and `Ultimax` cartridge profiles do not apply to other machines.
+    /// Resets `import_profile` to [`ImportProfile::Standard`] and restores baseline addresses when
+    /// switching to a target [`System`] that does not support the active cartridge profile.
     fn sync_profile_with_selected_system(&mut self) {
+        if self
+            .systems
+            .get(self.selected_system_idx)
+            .map(String::as_str)
+            != Some(System::PLUS4_NAME)
+        {
+            self.preserved_c16 = false;
+        }
         if let Some(sys) = self.selected_system()
-            && !sys.is_c64()
-            && self.import_profile != ImportProfile::Standard
+            && !self.import_profile.is_compatible_with_system(&sys)
         {
             self.import_profile = ImportProfile::Standard;
             self.cartridge_hint = None;
+            self.origin_input = format!("{:04X}", self.baseline_origin.0);
+            self.start_input = format!("{:04X}", self.baseline_entry.0);
         }
     }
 
-    /// Cycles [`Self::import_profile`] across [`ImportProfile::ALL`] and resolves matching defaults.
+    /// Cycles [`Self::import_profile`] across profiles compatible with the active target [`System`].
     fn cycle_import_profile(&mut self, data: &[u8], direction: StepDirection) {
-        let profiles = ImportProfile::ALL;
+        let active_system = self
+            .selected_system()
+            .unwrap_or_else(|| self.baseline_system.clone());
+        let profiles = ImportProfile::profiles_for_system(&active_system);
+        // Single-profile targets (`PET`, `1541`) have nothing to cycle; return early to preserve user edits.
+        if profiles.len() <= 1 {
+            return;
+        }
         let current_idx = profiles
             .iter()
             .position(|&p| p == self.import_profile)
@@ -1309,7 +1345,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
 
         let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
-            current_system: System::Vic20.as_str(),
+            current_system: System::C64.as_str(),
             current_origin: Addr(0x0000),
             suggested_entry: Some(Addr(0x0000)),
             suggested_system: None,
@@ -1350,7 +1386,7 @@ mod tests {
             Some("Ultimax: RESET=$E100 (NMI=$E200, IRQ=$E300)")
         );
 
-        // Left twice returns through C64GenericCbm80 to Standard and restores Vic20 baseline.
+        // Left twice returns through C64GenericCbm80 to Standard and restores C64 baseline.
         dialog.handle_input(
             KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
             &mut app_state,
@@ -1363,12 +1399,12 @@ mod tests {
             &mut ui_state,
         );
         assert_eq!(dialog.import_profile, ImportProfile::Standard);
-        assert_eq!(dialog.selected_system(), Some(System::Vic20));
+        assert_eq!(dialog.selected_system(), Some(System::C64));
         assert_eq!(dialog.origin_input, "0000");
         assert_eq!(dialog.start_input, "0000");
         assert_eq!(dialog.cartridge_hint, None);
 
-        // Space and Enter cycle forward cleanly across all three profiles.
+        // Space and Enter cycle forward cleanly across all three C64 profiles.
         dialog.handle_input(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut app_state,
@@ -1387,7 +1423,268 @@ mod tests {
             &mut ui_state,
         );
         assert_eq!(dialog.import_profile, ImportProfile::Standard);
-        assert_eq!(dialog.selected_system(), Some(System::Vic20));
+        assert_eq!(dialog.selected_system(), Some(System::C64));
+    }
+
+    #[test]
+    fn import_dialog_format_cycling_non_c64_and_noop_systems() {
+        let mut ui_state = UIState::new(Theme::default());
+
+        // 1. VIC-20: 2-way cycle Standard <-> Vic20A0Cbm, preserving edited baseline on return.
+        let mut vic_rom = vec![0xEA; 0x20];
+        vic_rom[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
+        vic_rom[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
+        vic_rom[4..9].copy_from_slice(b"\x41\x30\xC3\xC2\xCD");
+        let mut vic_app = AppState::new();
+        vic_app
+            .load_binary(Addr(0x1201), vic_rom)
+            .expect("loading VIC-20 test binary should succeed");
+
+        let mut vic_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::Vic20.as_str(),
+            current_origin: Addr(0x1201),
+            suggested_entry: Some(Addr(0x1210)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        vic_dialog.active_field = ImportDialogField::Format;
+        vic_dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut vic_app,
+            &mut ui_state,
+        );
+        assert_eq!(vic_dialog.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(vic_dialog.selected_system(), Some(System::Vic20));
+        assert_eq!(vic_dialog.origin_input, "A000");
+        assert_eq!(vic_dialog.start_input, "A009");
+        assert_eq!(
+            vic_dialog.cartridge_hint.as_deref(),
+            Some("A0CBM: Cold=$A009, Warm=$B48D")
+        );
+
+        vic_dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut vic_app,
+            &mut ui_state,
+        );
+        assert_eq!(vic_dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(vic_dialog.selected_system(), Some(System::Vic20));
+        assert_eq!(vic_dialog.origin_input, "1201");
+        assert_eq!(vic_dialog.start_input, "1210");
+        assert_eq!(vic_dialog.cartridge_hint, None);
+
+        // 2. C128: 2-way cycle Standard <-> C128FunctionRom, preserving $C000 baseline.
+        let mut c128_rom = vec![0xEA; 0x40];
+        c128_rom[0..3].copy_from_slice(&[0x4C, 0x0A, 0xC0]);
+        c128_rom[3..6].copy_from_slice(&[0x60, 0xEA, 0xEA]);
+        c128_rom[6] = 0x01;
+        c128_rom[7..10].copy_from_slice(b"CBM");
+        let mut c128_app = AppState::new();
+        c128_app
+            .load_binary(Addr(0xC000), c128_rom)
+            .expect("loading C128 $C000 test binary should succeed");
+
+        let mut c128_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C128.as_str(),
+            current_origin: Addr(0xC000),
+            suggested_entry: Some(Addr(0xC000)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        c128_dialog.active_field = ImportDialogField::Format;
+        c128_dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut c128_app,
+            &mut ui_state,
+        );
+        assert_eq!(c128_dialog.import_profile, ImportProfile::C128FunctionRom);
+        assert_eq!(c128_dialog.selected_system(), Some(System::C128));
+        assert_eq!(c128_dialog.origin_input, "C000");
+        assert_eq!(c128_dialog.start_input, "C000");
+        assert_eq!(
+            c128_dialog.cartridge_hint.as_deref(),
+            Some("C128 CBM: Entry=$C000 (JMP $C00A)")
+        );
+
+        c128_dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut c128_app,
+            &mut ui_state,
+        );
+        assert_eq!(c128_dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(c128_dialog.origin_input, "C000");
+        assert_eq!(c128_dialog.start_input, "C000");
+        assert_eq!(c128_dialog.cartridge_hint, None);
+
+        // 3. Plus/4: 2-way cycle Standard <-> Plus4Cartridge.
+        let mut plus4_rom = vec![0xEA; 0x40];
+        plus4_rom[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        plus4_rom[3..6].copy_from_slice(&[0x4C, 0x20, 0x80]);
+        plus4_rom[6] = 0x02;
+        plus4_rom[7..10].copy_from_slice(b"CBM");
+        let mut plus4_app = AppState::new();
+        plus4_app
+            .load_binary(Addr(0x1001), plus4_rom)
+            .expect("loading Plus/4 test binary should succeed");
+
+        let mut plus4_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::Plus4.as_str(),
+            current_origin: Addr(0x1001),
+            suggested_entry: Some(Addr(0x1001)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        plus4_dialog.active_field = ImportDialogField::Format;
+        plus4_dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut plus4_app,
+            &mut ui_state,
+        );
+        assert_eq!(plus4_dialog.import_profile, ImportProfile::Plus4Cartridge);
+        assert_eq!(plus4_dialog.selected_system(), Some(System::Plus4));
+        assert_eq!(plus4_dialog.origin_input, "8000");
+        assert_eq!(plus4_dialog.start_input, "8000");
+        assert_eq!(
+            plus4_dialog.cartridge_hint.as_deref(),
+            Some("Plus/4 CBM: Entry=$8000 (JMP $800A)")
+        );
+
+        plus4_dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut plus4_app,
+            &mut ui_state,
+        );
+        assert_eq!(plus4_dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(plus4_dialog.origin_input, "1001");
+        assert_eq!(plus4_dialog.start_input, "1001");
+
+        // 4. Pet40 & C1541: 1-way Standard only, no-op preserving user-edited fields and baselines.
+        for system_name in ["Commodore PET 4.0", System::C1541.as_str()] {
+            let mut app_state = AppState::new();
+            app_state
+                .load_binary(Addr(0x0401), vec![0xEA; 0x20])
+                .expect("loading non-cartridge test binary should succeed");
+            let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+                current_system: system_name,
+                current_origin: Addr(0x0401),
+                suggested_entry: Some(Addr(0x0410)),
+                suggested_system: None,
+                entropy: None,
+                packer_name: None,
+                suggested_import_profile: ImportProfile::Standard,
+                cartridge_hint: None,
+            });
+            dialog.origin_input = "9000".to_string();
+            dialog.start_input = "9004".to_string();
+            dialog.active_field = ImportDialogField::Format;
+
+            for key in [
+                KeyCode::Right,
+                KeyCode::Left,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ] {
+                dialog.handle_input(
+                    KeyEvent::new(key, KeyModifiers::NONE),
+                    &mut app_state,
+                    &mut ui_state,
+                );
+                assert_eq!(
+                    dialog.import_profile,
+                    ImportProfile::Standard,
+                    "{system_name} must remain Standard on {key:?}"
+                );
+                assert_eq!(
+                    dialog.origin_input, "9000",
+                    "{system_name} must preserve edited origin_input on {key:?}"
+                );
+                assert_eq!(
+                    dialog.start_input, "9004",
+                    "{system_name} must preserve edited start_input on {key:?}"
+                );
+                assert_eq!(dialog.baseline_origin, Addr(0x0401));
+                assert_eq!(dialog.baseline_entry, Addr(0x0410));
+            }
+        }
+    }
+
+    #[test]
+    fn import_dialog_sync_profile_with_selected_system_restores_baseline_addresses() {
+        let mut app_state = AppState::new();
+        let rom = make_ultimax_8k_rom(0xE200, 0xE100, 0xE300);
+        app_state
+            .load_binary(Addr(0x0801), rom)
+            .expect("loading test binary at $0801 should succeed");
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64.as_str(),
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0810)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+
+        // Switch Format to C64Ultimax ($E000 / $E100), keeping baseline ($0801 / $0810).
+        dialog.active_field = ImportDialogField::Format;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::C64Ultimax);
+        assert_eq!(dialog.origin_input, "E000");
+        assert_eq!(dialog.start_input, "E100");
+        assert!(dialog.cartridge_hint.is_some());
+
+        // Switching System to an incompatible machine (PET 4.0) via Left/Right must reset
+        // profile to Standard, clear cartridge_hint, AND restore baseline origin/entry.
+        let pet_idx = dialog
+            .systems
+            .iter()
+            .position(|s| s == "Commodore PET 4.0")
+            .expect("Commodore PET 4.0 must be in available systems");
+        let c64_idx = dialog.selected_system_idx;
+        let steps_to_pet = (pet_idx + dialog.systems.len() - c64_idx) % dialog.systems.len();
+        assert!(steps_to_pet > 0);
+        dialog.active_field = ImportDialogField::System;
+        for _ in 0..steps_to_pet {
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+
+        assert_eq!(dialog.selected_system(), Some(System::Pet40));
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(dialog.cartridge_hint, None);
+        assert_eq!(dialog.origin_input, "0801");
+        assert_eq!(dialog.start_input, "0810");
+
+        // User edits while on Standard must NOT be clobbered when switching to another system.
+        dialog.origin_input = "1234".to_string();
+        dialog.start_input = "5678".to_string();
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(dialog.origin_input, "1234");
+        assert_eq!(dialog.start_input, "5678");
     }
 
     #[test]
@@ -1561,5 +1858,92 @@ mod tests {
                 .get(&Addr(0xE100))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
+    }
+
+    #[test]
+    fn import_dialog_preserves_c16_across_confirm_and_clears_when_switching_system() {
+        let mut app_state = AppState::new();
+        app_state.system_config.default_is_unexplored = true;
+        let mut c16_rom = vec![0xEA_u8; 0x40];
+        c16_rom[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        c16_rom[3..6].copy_from_slice(&[0x60, 0xEA, 0xEA]);
+        c16_rom[6] = 0x02;
+        c16_rom[7..10].copy_from_slice(b"CBM");
+        app_state
+            .load_binary(Addr(0x8000), c16_rom)
+            .expect("loading C16 CBM ROM should succeed");
+        app_state.apply_import_context_with_profile(
+            System::C16,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Plus4Cartridge,
+        );
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: app_state.settings.system.as_str(),
+            current_origin: app_state.origin,
+            suggested_entry: app_state.entry_point,
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Plus4Cartridge,
+            cartridge_hint: Some("Plus/4 CBM: Entry=$8000 (JMP $800A)"),
+        });
+        assert_eq!(dialog.selected_system(), Some(System::C16));
+
+        // Cycling Format Standard <-> Plus4Cartridge must keep System::C16 intact.
+        dialog.active_field = ImportDialogField::Format;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+        assert_eq!(dialog.selected_system(), Some(System::C16));
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.import_profile, ImportProfile::Plus4Cartridge);
+        assert_eq!(dialog.selected_system(), Some(System::C16));
+
+        // Confirming preserves System::C16 in AppState.
+        dialog.active_field = ImportDialogField::Confirm;
+        assert_eq!(
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(app_state.settings.system, System::C16);
+
+        // Explicitly switching System away from Plus4 and back switches to System::Plus4.
+        let mut switched_dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C16_NAME,
+            current_origin: Addr(0x8000),
+            suggested_entry: Some(Addr(0x8000)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Plus4Cartridge,
+            cartridge_hint: None,
+        });
+        switched_dialog.active_field = ImportDialogField::System;
+        switched_dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        switched_dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(switched_dialog.selected_system(), Some(System::Plus4));
     }
 }

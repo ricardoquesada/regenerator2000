@@ -3,8 +3,8 @@
 use crate::parser::d64::{self, D64FileEntry, DiskType, FileType};
 use crate::parser::prg;
 use crate::parser::t64::{self, T64Entry};
+use crate::state::AppState;
 use crate::state::types::System;
-use crate::state::{Addr, AppState};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
@@ -246,17 +246,16 @@ impl ContainerPickerDialog {
         match extract_result {
             Ok(prg_bytes) => match prg::parse_prg(&prg_bytes) {
                 Ok(prg_data) => {
-                    match app_state.load_binary(Addr(prg_data.origin), prg_data.raw_data) {
-                        Ok(mut loaded_data) => {
-                            loaded_data.suggested_system =
-                                prg_data.suggested_system.or(Some(default_system));
-                            loaded_data.suggested_entry_point =
-                                prg_data.suggested_entry_point.map(Addr);
+                    match app_state.load_parsed_prg(
+                        prg_data,
+                        Some(default_system),
+                        Some(self.container_path.clone()),
+                    ) {
+                        Ok(loaded_data) => {
                             let abs_path = fs::canonicalize(&self.container_path)
                                 .unwrap_or_else(|_| self.container_path.clone());
                             app_state.system_config.add_recent_project(abs_path);
                             let _ = app_state.system_config.save();
-                            app_state.file_path = Some(self.container_path.clone());
                             ui_state.restore_session(&loaded_data, app_state);
                             WidgetResult::Close
                         }
@@ -557,5 +556,78 @@ mod tests {
             ),
             WidgetResult::Close
         );
+    }
+
+    #[test]
+    fn test_t64_picker_detects_cartridge_prg_entry_profile_and_system() {
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::Addr;
+
+        // Build a valid 1-entry .t64 tape holding a VIC-20 A0CBM cartridge PRG at $A000.
+        let mut tape = Vec::new();
+        tape.extend_from_slice(b"C64 tape image file\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        tape.extend_from_slice(&0x0100_u16.to_le_bytes());
+        tape.extend_from_slice(&1_u16.to_le_bytes());
+        tape.extend_from_slice(&1_u16.to_le_bytes());
+        tape.extend_from_slice(&[0_u8; 2]);
+        tape.extend_from_slice(b"VIC20 CART TAPE         ");
+        tape.resize(64, 0);
+
+        let mut payload = vec![0xEA_u8; 0x20];
+        payload[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
+        payload[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
+        payload[4..9].copy_from_slice(b"\x41\x30\xC3\xC2\xCD");
+
+        let start_addr: u16 = 0xA000;
+        let end_addr = start_addr + payload.len() as u16;
+        let offset: u32 = 96; // 64-byte header + 32-byte entry
+        tape.push(1); // Normal PRG
+        tape.push(0); // 1541 type
+        tape.extend_from_slice(&start_addr.to_le_bytes());
+        tape.extend_from_slice(&end_addr.to_le_bytes());
+        tape.extend_from_slice(&[0_u8; 2]);
+        tape.extend_from_slice(&offset.to_le_bytes());
+        tape.extend_from_slice(&[0_u8; 4]);
+        tape.extend_from_slice(b"OMEGA           ");
+        tape.extend_from_slice(&payload);
+
+        let files = t64::parse_t64_directory(&tape).expect("parse synthetic .t64 directory");
+        let mut dialog =
+            ContainerPickerDialog::new_t64(files, tape, PathBuf::from("omega_vic20.t64"));
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        assert_eq!(
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(app_state.origin, Addr(0xA000));
+        assert_eq!(app_state.entry_point, Some(Addr(0xA009)));
+        assert_eq!(app_state.settings.system, System::Vic20);
+        assert_eq!(app_state.import_profile, ImportProfile::Vic20A0Cbm);
+
+        let import_dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must open after loading .t64 cartridge");
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|f| import_dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render ImportContextDialog for .t64 cartridge");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("System: < Commodore VIC-20 >"));
+        assert!(rendered.contains("Format: < VIC-20 Cartridge (A0CBM) >"));
+        assert!(rendered.contains("[i] A0CBM: Cold=$A009, Warm=$B48D"));
     }
 }

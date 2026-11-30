@@ -449,4 +449,247 @@ mod tests {
         assert!(rendered.contains("Entry Point Address: $E100"));
         assert!(rendered.contains("[i] Ultimax: RESET=$E100 (NMI=$E200, IRQ=$E300)"));
     }
+
+    #[test]
+    fn crt_bank_picker_non_c64_vic20_c128_plus4_views_fit_and_load() {
+        // 1. VIC-20 disjoint ($6000 + $A000 A0CBM)
+        let block3 = vec![0xEA; 0x2000];
+        let mut block5 = vec![0xEA; 0x2000];
+        block5[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
+        block5[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
+        block5[4..9].copy_from_slice(b"\x41\x30\xC3\xC2\xCD");
+        block5[9] = 0x60;
+
+        let vic_header = CrtHeader {
+            machine: CrtMachine::Vic20,
+            version: 0x0200,
+            hardware_type: 0, // Generic Cart
+            exrom: 0,
+            game: 0,
+            subtype: 0,
+            name: "VIC20 DISJOINT".to_string(),
+            chips: vec![
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0x6000,
+                    data: block3,
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0xA000,
+                    data: block5,
+                },
+            ],
+        };
+        let vic_views = build_cartridge_views(&vic_header);
+        assert_eq!(vic_views.len(), 2);
+        assert!(
+            vic_views.iter().all(|v| v.label.chars().count() <= 32),
+            "all VIC-20 labels must fit within 32-char Region column"
+        );
+        let mut vic_dialog =
+            CrtBankPickerDialog::new(vic_header, vic_views, PathBuf::from("vic_16k.crt"));
+        assert_eq!(vic_dialog.selected_index(), 1);
+
+        let mut vic_app = AppState::new();
+        let mut vic_ui = UIState::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("create test terminal");
+        terminal
+            .draw(|f| vic_dialog.render(f, f.area(), &vic_app, &mut vic_ui))
+            .expect("render VIC-20 CrtBankPickerDialog");
+        let vic_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(vic_rendered.contains("Select Bank from vic_16k.crt [Generic Cartridge ROM]"));
+        assert!(vic_rendered.contains("Block 3 ($6000)"));
+        assert!(vic_rendered.contains("Block 5 (A0CBM Boot)"));
+        assert!(vic_rendered.contains("$A000-$BFFF"));
+        assert!(vic_rendered.contains("$A009"));
+        assert!(vic_rendered.contains("[Boot]"));
+
+        assert_eq!(
+            vic_dialog.handle_input(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut vic_app,
+                &mut vic_ui,
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(vic_app.settings.system, System::Vic20);
+        assert_eq!(vic_app.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(vic_app.origin, Addr(0xA000));
+        assert_eq!(vic_app.entry_point, Some(Addr(0xA009)));
+        assert!(vic_ui.active_dialog.is_some());
+
+        // 2. C128 32K multi-bank (Magic Desk 128, ID 4)
+        let mut c128_bank0_lo = vec![0xEA; 0x4000];
+        c128_bank0_lo[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        c128_bank0_lo[3..6].copy_from_slice(&[0x60, 0xEA, 0xEA]);
+        c128_bank0_lo[6] = 0x01;
+        c128_bank0_lo[7..10].copy_from_slice(b"CBM");
+        let c128_hi = vec![0xAA; 0x4000];
+        let c128_bank1_lo = vec![0x55; 0x4000];
+
+        let c128_header = CrtHeader {
+            machine: CrtMachine::C128,
+            version: 0x0200,
+            hardware_type: 4, // Magic Desk 128
+            exrom: 0,
+            game: 0,
+            subtype: 0,
+            name: "C128 32K MULTI".to_string(),
+            chips: vec![
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0x8000,
+                    data: c128_bank0_lo,
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0xC000,
+                    data: c128_hi.clone(),
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 1,
+                    load_address: 0x8000,
+                    data: c128_bank1_lo,
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 1,
+                    load_address: 0xC000,
+                    data: c128_hi,
+                },
+            ],
+        };
+        let c128_views = build_cartridge_views(&c128_header);
+        assert_eq!(c128_views.len(), 2);
+        assert!(
+            c128_views.iter().all(|v| v.label.chars().count() <= 32),
+            "all C128 labels must fit within 32-char Region column"
+        );
+        let mut c128_dialog =
+            CrtBankPickerDialog::new(c128_header, c128_views, PathBuf::from("c128_32k.crt"));
+        assert_eq!(c128_dialog.selected_index(), 0);
+
+        let mut c128_app = AppState::new();
+        let mut c128_ui = UIState::new(Theme::default());
+        terminal
+            .draw(|f| c128_dialog.render(f, f.area(), &c128_app, &mut c128_ui))
+            .expect("render C128 CrtBankPickerDialog");
+        let c128_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(c128_rendered.contains("Select Bank from c128_32k.crt [Magic Desk 128]"));
+        assert!(c128_rendered.contains("ROML+ROMH (32K Function ROM)"));
+        assert!(c128_rendered.contains("$8000-$FFFF"));
+        assert!(c128_rendered.contains("[Boot]"));
+
+        assert_eq!(
+            c128_dialog.handle_input(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut c128_app,
+                &mut c128_ui,
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(c128_app.settings.system, System::C128);
+        assert_eq!(c128_app.import_profile, ImportProfile::C128FunctionRom);
+        assert_eq!(c128_app.origin, Addr(0x8000));
+        assert_eq!(c128_app.raw_data.len(), 0x8000);
+        assert!(c128_ui.active_dialog.is_some());
+
+        // 3. Plus/4 Generic C1 (32K merged) + C2 (16K)
+        let mut p4_c1lo = vec![0xEA; 0x4000];
+        p4_c1lo[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        p4_c1lo[3..6].copy_from_slice(&[0x4C, 0x20, 0x80]);
+        p4_c1lo[6] = 0x02;
+        p4_c1lo[7..10].copy_from_slice(b"CBM");
+        let p4_c1hi = vec![0xAA; 0x4000];
+        let p4_c2lo = vec![0x55; 0x4000];
+
+        let p4_header = CrtHeader {
+            machine: CrtMachine::Plus4,
+            version: 0x0200,
+            hardware_type: 0, // Generic Cartridge ROM
+            exrom: 0,
+            game: 0,
+            subtype: 0,
+            name: "PLUS4 C1 C2".to_string(),
+            chips: vec![
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0x8000,
+                    data: p4_c1lo,
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 0,
+                    load_address: 0xC000,
+                    data: p4_c1hi,
+                },
+                CrtChip {
+                    chip_type: 0,
+                    bank: 1,
+                    load_address: 0x8000,
+                    data: p4_c2lo,
+                },
+            ],
+        };
+        let p4_views = build_cartridge_views(&p4_header);
+        assert_eq!(p4_views.len(), 2);
+        assert!(
+            p4_views.iter().all(|v| v.label.chars().count() <= 32),
+            "all Plus/4 labels must fit within 32-char Region column"
+        );
+        let mut p4_dialog =
+            CrtBankPickerDialog::new(p4_header, p4_views, PathBuf::from("plus4_c1_c2.crt"));
+        assert_eq!(p4_dialog.selected_index(), 0);
+
+        let mut p4_app = AppState::new();
+        let mut p4_ui = UIState::new(Theme::default());
+        terminal
+            .draw(|f| p4_dialog.render(f, f.area(), &p4_app, &mut p4_ui))
+            .expect("render Plus/4 CrtBankPickerDialog");
+        let p4_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(p4_rendered.contains("Select Bank from plus4_c1_c2.crt [Generic Cartridge ROM]"));
+        assert!(p4_rendered.contains("C1LO+C1HI (32K)"));
+        assert!(p4_rendered.contains("C2LO"));
+        assert!(p4_rendered.contains("$8000-$FFFF"));
+        assert!(p4_rendered.contains("[Boot]"));
+
+        assert_eq!(
+            p4_dialog.handle_input(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut p4_app,
+                &mut p4_ui,
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(p4_app.settings.system, System::Plus4);
+        assert_eq!(p4_app.import_profile, ImportProfile::Plus4Cartridge);
+        assert_eq!(p4_app.origin, Addr(0x8000));
+        assert_eq!(p4_app.raw_data.len(), 0x8000);
+        assert!(p4_ui.active_dialog.is_some());
+    }
 }

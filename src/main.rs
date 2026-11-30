@@ -2,7 +2,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use regenerator2000_core::Core;
-use regenerator2000_core::parser::crt;
+use regenerator2000_core::parser::crt::{self, CartridgeLoadSource};
 use regenerator2000_core::state::AppState;
 use regenerator2000_tui::events;
 use regenerator2000_tui::terminal_graphics::Picker;
@@ -201,8 +201,8 @@ type TapeImageData = (
     PathBuf,
 );
 
-/// Parsed data from a cartridge image (CRT).
-type CartImageData = (regenerator2000_core::parser::crt::CrtHeader, PathBuf);
+/// Parsed data from a cartridge image (CRT or magic-verified PRG-headed cartridge).
+type CartImageData = (CartridgeLoadSource, PathBuf);
 
 /// Load and parse a D64/D71/D81 disk image. Returns `None` on error (with
 /// messages printed to stderr). In headless mode, errors cause `exit(1)`.
@@ -253,12 +253,12 @@ fn load_tape_image(file_str: &str, headless: bool) -> Option<TapeImageData> {
     }
 }
 
-/// Load and parse a CRT cartridge image.
+/// Load and parse a `.crt` container or magic-verified PRG-headed cartridge image.
 fn load_cart_image(file_str: &str, headless: bool) -> Option<CartImageData> {
     let path = PathBuf::from(file_str);
     match std::fs::read(&path) {
-        Ok(data) => match regenerator2000_core::parser::crt::parse_crt_chips(&data) {
-            Ok(header) => Some((header, path)),
+        Ok(data) => match crt::parse_crt_or_prg_cartridge(&data) {
+            Ok(source) => Some((source, path)),
             Err(e) => {
                 eprintln!("Error parsing CRT file: {e}");
                 if headless {
@@ -545,26 +545,37 @@ fn open_image_picker_dialog(
                 files, tape_data, tape_path,
             );
         ui_state.active_dialog = Some(Box::new(dialog));
-    } else if let Some((crt_header, path)) = cart_image_data {
-        let views = crt::build_cartridge_views(&crt_header);
-        // Multi-view cartridges open the bank picker; single-view cartridges load directly so
-        // `restore_session` opens `ImportContextDialog` immediately.
-        if views.len() > 1 {
-            let dialog = CrtBankPickerDialog::new(crt_header, views, path);
-            ui_state.active_dialog = Some(Box::new(dialog));
-        } else if let Some(boot_view) = views.first() {
-            match core.state.load_cartridge_view(boot_view, Some(path)) {
-                Ok(loaded_data) => {
-                    ui_state.restore_session(&loaded_data, &core.state);
-                    // Sync the restored view state back to Core so it is not overwritten by run_app.
-                    core.view = ui_state.core.clone();
+    } else if let Some((cart_source, path)) = cart_image_data {
+        let load_result = match cart_source {
+            CartridgeLoadSource::ViceCrt(crt_header) => {
+                let views = crt::build_cartridge_views(&crt_header);
+                // Multi-view cartridges open the bank picker; single-view cartridges load directly
+                // so `restore_session` opens `ImportContextDialog` immediately.
+                if views.len() > 1 {
+                    let dialog = CrtBankPickerDialog::new(crt_header, views, path);
+                    ui_state.active_dialog = Some(Box::new(dialog));
+                    return;
                 }
-                Err(e) => {
-                    ui_state.set_status_message(format!("Error loading CRT: {e}"));
-                }
+                let Some(boot_view) = crt::select_boot_view(&views) else {
+                    ui_state.set_status_message("Error loading CRT: no loadable cartridge views");
+                    return;
+                };
+                core.state.load_cartridge_view(boot_view, Some(path))
             }
-        } else {
-            ui_state.set_status_message("Error loading CRT: no loadable cartridge views");
+            CartridgeLoadSource::PrgCartridge(view) => {
+                core.state.load_cartridge_view(&view, Some(path))
+            }
+        };
+
+        match load_result {
+            Ok(loaded_data) => {
+                ui_state.restore_session(&loaded_data, &core.state);
+                // Sync the restored view state back to Core so it is not overwritten by run_app.
+                core.view = ui_state.core.clone();
+            }
+            Err(e) => {
+                ui_state.set_status_message(format!("Error loading CRT: {e}"));
+            }
         }
     }
 }
@@ -1007,7 +1018,8 @@ mod tests {
 
         let frogger_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/6502/c64_frogger.crt");
         let frogger_bytes = fs::read(&frogger_path).expect("read c64_frogger.crt");
-        let frogger_header = crt::parse_crt_chips(&frogger_bytes).expect("parse c64_frogger.crt");
+        let frogger_source =
+            crt::parse_crt_or_prg_cartridge(&frogger_bytes).expect("parse c64_frogger.crt");
 
         let mut core = Core::new();
         core.state.system_config.config_path_override =
@@ -1019,7 +1031,7 @@ mod tests {
             &mut core,
             None,
             None,
-            Some((frogger_header, frogger_path)),
+            Some((frogger_source, frogger_path)),
         );
 
         assert_eq!(core.state.origin, Addr(0x8000));
@@ -1110,7 +1122,10 @@ mod tests {
             &mut core,
             None,
             None,
-            Some((easyflash_header, PathBuf::from("easyflash.crt"))),
+            Some((
+                CartridgeLoadSource::ViceCrt(easyflash_header),
+                PathBuf::from("easyflash.crt"),
+            )),
         );
 
         let dialog = ui_state
@@ -1131,5 +1146,79 @@ mod tests {
         assert!(rendered.contains("Select Bank from easyflash.crt [EasyFlash]"));
         assert!(rendered.contains("ROMH (Ultimax Boot)"));
         assert!(rendered.contains("[Boot]"));
+    }
+
+    #[test]
+    fn main_open_image_picker_prg_headed_vic20_crt_syncs_core_view_and_rejects_corrupt() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::{Addr, System};
+        use regenerator2000_tui::theme::Theme;
+        use std::fs;
+        use std::process;
+
+        let omega_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/6502/vic20_omega_race_cart_generic_a000.crt");
+        let omega_str = omega_path.to_str().expect("UTF-8 fixture path");
+        let cart_data = load_cart_image(omega_str, false)
+            .expect("PRG-headed VIC-20 CRT must load via load_cart_image");
+        assert!(matches!(cart_data.0, CartridgeLoadSource::PrgCartridge(_)));
+
+        let mut core = Core::new();
+        core.state.system_config.config_path_override =
+            Some(env::temp_dir().join("r2000_main_vic20_prg_crt_cfg.toml"));
+        let mut ui_state = UIState::new(Theme::default());
+
+        open_image_picker_dialog(&mut ui_state, &mut core, None, None, Some(cart_data));
+
+        assert_eq!(core.state.origin, Addr(0xA000));
+        assert_eq!(core.state.settings.system, System::Vic20);
+        assert_eq!(core.state.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(core.state.entry_point, Some(Addr(0xA009)));
+        assert_eq!(
+            core.view, ui_state.core,
+            "core.view must be synced with ui_state.core after PRG-headed CRT load"
+        );
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be active after PRG-headed CRT load");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &core.state, &mut ui_state))
+            .expect("render ImportContextDialog for Omega Race");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Import Context Setup"));
+        assert!(rendered.contains("System: < Commodore VIC-20 >"));
+        assert!(rendered.contains("Format: < VIC-20 Cartridge (A0CBM) >"));
+        assert!(rendered.contains("Origin Address: $A000"));
+        assert!(rendered.contains("Entry Point Address: $A009"));
+        assert!(rendered.contains("[i] A0CBM: Cold=$A009, Warm=$B48D"));
+
+        // Corrupt magicless .crt must return None from load_cart_image(path, false).
+        let bad_path =
+            env::temp_dir().join(format!("r2000_main_corrupt_crt_{}.crt", process::id()));
+        fs::write(
+            &bad_path,
+            [
+                0x00, 0xA0, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+            ],
+        )
+        .expect("write corrupt test CRT");
+        let bad_result = load_cart_image(bad_path.to_str().expect("UTF-8 temp path"), false);
+        let _ = fs::remove_file(&bad_path);
+        assert!(
+            bad_result.is_none(),
+            "corrupt magicless .crt must return None from load_cart_image"
+        );
     }
 }

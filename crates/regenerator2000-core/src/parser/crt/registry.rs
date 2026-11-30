@@ -1,4 +1,4 @@
-//! Official VICE `.crt` hardware registry (`0..=87`), boot modes, and `subtype` naming.
+//! Official VICE `.crt` hardware registries (`C64`, `VIC-20`, `C128`, `Plus/4`), boot modes, and `subtype` naming.
 
 use crate::parser::crt::format::CrtMachine;
 
@@ -616,6 +616,170 @@ pub fn hardware_spec(hardware_type: u16) -> Option<&'static CrtHardwareSpec> {
     C64_HARDWARE_SPECS.get(usize::from(hardware_type))
 }
 
+// =============================================================================
+// VIC-20 Hardware Registry (0..=10)
+// =============================================================================
+
+/// Memory mapping layout archetype for a VIC-20 `.crt` cartridge.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vic20CartLayout {
+    /// Standard VIC-20 mapping honoring each `CHIP` packet's load address (`$0400`/`$2000`/`$4000`/`$6000`/`$9800`/`$A000`).
+    Standard,
+    /// `Mikro Assembler` (ID `8`): `bank 0` at `$6000-$6FFF`, `bank 1` remapped from `$6000` to `$A000-$AFFF`.
+    MikroAssembler,
+}
+
+/// Metadata entry for a single VICE VIC-20 `.crt` hardware ID (`0..=10`).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vic20HardwareSpec {
+    /// Official VICE `.crt` hardware ID (`0..=10`).
+    pub id: u16,
+    /// Canonical VICE cartridge hardware name.
+    pub name: &'static str,
+    /// Memory mapping layout archetype.
+    pub layout: Vic20CartLayout,
+}
+
+/// Helper constructor for entries in [`VIC20_HARDWARE_SPECS`].
+const fn vic20_spec(id: u16, name: &'static str, layout: Vic20CartLayout) -> Vic20HardwareSpec {
+    Vic20HardwareSpec { id, name, layout }
+}
+
+/// Complete declarative table of all 11 official VICE VIC-20 `.crt` hardware IDs (`0..=10`).
+///
+/// Verified against VICE `src/cartridge.h`, `src/tools/cartconv/vic20-cartridges.c`,
+/// and `src/vic20/cart/*.c`.
+pub const VIC20_HARDWARE_SPECS: [Vic20HardwareSpec; 11] = [
+    vic20_spec(0, "Generic Cartridge ROM", Vic20CartLayout::Standard),
+    vic20_spec(1, "Mega-Cart", Vic20CartLayout::Standard),
+    vic20_spec(2, "Behr Bonz", Vic20CartLayout::Standard),
+    vic20_spec(3, "Vic Flash Plugin", Vic20CartLayout::Standard),
+    vic20_spec(4, "UltiMem", Vic20CartLayout::Standard),
+    vic20_spec(5, "Final Expansion", Vic20CartLayout::Standard),
+    vic20_spec(6, "Rabbit Tape", Vic20CartLayout::Standard),
+    vic20_spec(7, "Super Expander", Vic20CartLayout::Standard),
+    vic20_spec(8, "Mikro Assembler", Vic20CartLayout::MikroAssembler),
+    vic20_spec(9, "Write Now", Vic20CartLayout::Standard),
+    vic20_spec(10, "Minimon", Vic20CartLayout::Standard),
+];
+
+/// Looks up the VIC-20 hardware specification for a VICE `.crt` `hardware_type` ID (`0..=10`).
+///
+/// Returns `None` when `hardware_type` is outside `0..=10`.
+#[must_use]
+pub fn vic20_hardware_spec(hardware_type: u16) -> Option<&'static Vic20HardwareSpec> {
+    VIC20_HARDWARE_SPECS.get(usize::from(hardware_type))
+}
+
+// =============================================================================
+// Commodore 128 Hardware Registry (0..=5)
+// =============================================================================
+
+/// Memory mapping layout archetype for a Commodore 128 `.crt` cartridge.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum C128CartLayout {
+    /// Function ROM mapped from `$8000`/`$C000` (single or banked `16 KiB`/`32 KiB`, merging `$8000` + `$C000` halves).
+    FunctionRom,
+    /// `Comal 80 (C128)` (ID `3`): banked `16 KiB` `ROMH` mapped at `$C000-$FFFF`.
+    Comal80RomH,
+}
+
+/// Metadata entry for a single VICE C128 `.crt` hardware ID (`0..=5`).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct C128HardwareSpec {
+    /// Official VICE `.crt` hardware ID (`0..=5`).
+    pub id: u16,
+    /// Canonical VICE cartridge hardware name.
+    pub name: &'static str,
+    /// Memory mapping layout archetype.
+    pub layout: C128CartLayout,
+}
+
+/// Helper constructor for entries in [`C128_HARDWARE_SPECS`].
+const fn c128_spec(id: u16, name: &'static str, layout: C128CartLayout) -> C128HardwareSpec {
+    C128HardwareSpec { id, name, layout }
+}
+
+/// Complete declarative table of all 6 official VICE C128 `.crt` hardware IDs (`0..=5`).
+///
+/// Verified against VICE `src/cartridge.h`, `src/tools/cartconv/c128-cartridges.c`,
+/// and `src/c128/cart/*.c`.
+pub const C128_HARDWARE_SPECS: [C128HardwareSpec; 6] = [
+    c128_spec(0, "Generic Function ROM", C128CartLayout::FunctionRom),
+    c128_spec(1, "Warp Speed 128", C128CartLayout::FunctionRom),
+    c128_spec(2, "Partner 128", C128CartLayout::FunctionRom),
+    c128_spec(3, "Comal 80 (C128)", C128CartLayout::Comal80RomH),
+    c128_spec(4, "Magic Desk 128", C128CartLayout::FunctionRom),
+    c128_spec(5, "Gmod2-C128", C128CartLayout::FunctionRom),
+];
+
+/// Looks up the C128 hardware specification for a VICE `.crt` `hardware_type` ID (`0..=5`).
+///
+/// Returns `None` when `hardware_type` is outside `0..=5`.
+#[must_use]
+pub fn c128_hardware_spec(hardware_type: u16) -> Option<&'static C128HardwareSpec> {
+    C128_HARDWARE_SPECS.get(usize::from(hardware_type))
+}
+
+// =============================================================================
+// Commodore Plus/4 Hardware Registry (0..=4)
+// =============================================================================
+
+/// Memory mapping layout archetype for a Commodore Plus/4 `.crt` cartridge.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plus4CartLayout {
+    /// `Generic Cartridge ROM` (ID `0`): `C1` (`bank 0`) and `C2` (`bank 1`) slots (`LO`/`HI` `16 KiB` halves).
+    GenericC1C2,
+    /// `c264 Magic Cart` (ID `1`): `8..=128` banked `16 KiB` ROMs mapped at `$8000`.
+    MagicCart,
+    /// Banked `16 KiB` / `32 KiB` cartridges merging `$8000` + `$C000` halves by `bank` (`Plus4 Multi Cart`, `1MB Cartridge`).
+    Banked32K,
+    /// `Speedy` (ID `4`): `8 KiB` utility ROM mapped at `$8000`.
+    Speedy8K,
+}
+
+/// Metadata entry for a single VICE Plus/4 `.crt` hardware ID (`0..=4`).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plus4HardwareSpec {
+    /// Official VICE `.crt` hardware ID (`0..=4`).
+    pub id: u16,
+    /// Canonical VICE cartridge hardware name.
+    pub name: &'static str,
+    /// Memory mapping layout archetype.
+    pub layout: Plus4CartLayout,
+}
+
+/// Helper constructor for entries in [`PLUS4_HARDWARE_SPECS`].
+const fn plus4_spec(id: u16, name: &'static str, layout: Plus4CartLayout) -> Plus4HardwareSpec {
+    Plus4HardwareSpec { id, name, layout }
+}
+
+/// Complete declarative table of all 5 official VICE Plus/4 `.crt` hardware IDs (`0..=4`).
+///
+/// Verified against VICE `src/cartridge.h`, `src/tools/cartconv/plus4-cartridges.c`,
+/// and `src/plus4/cart/*.c`.
+pub const PLUS4_HARDWARE_SPECS: [Plus4HardwareSpec; 5] = [
+    plus4_spec(0, "Generic Cartridge ROM", Plus4CartLayout::GenericC1C2),
+    plus4_spec(1, "c264 Magic Cart", Plus4CartLayout::MagicCart),
+    plus4_spec(2, "Plus4 Multi Cart", Plus4CartLayout::Banked32K),
+    plus4_spec(3, "1MB Cartridge", Plus4CartLayout::Banked32K),
+    plus4_spec(4, "Speedy", Plus4CartLayout::Speedy8K),
+];
+
+/// Looks up the Plus/4 hardware specification for a VICE `.crt` `hardware_type` ID (`0..=4`).
+///
+/// Returns `None` when `hardware_type` is outside `0..=4`.
+#[must_use]
+pub fn plus4_hardware_spec(hardware_type: u16) -> Option<&'static Plus4HardwareSpec> {
+    PLUS4_HARDWARE_SPECS.get(usize::from(hardware_type))
+}
+
 /// Returns the human-readable hardware name for `(machine, hardware_type, subtype)`.
 ///
 /// For [`CrtMachine::C64`], resolves CRT v1.1+ `subtype` names for `Comal 80` (`21`),
@@ -650,50 +814,31 @@ fn c64_hardware_name(hardware_type: u16, subtype: u8) -> String {
     }
 }
 
-/// Resolves a C128 cartridge hardware name from VICE `cartridge.h`.
+/// Resolves a C128 cartridge hardware name from [`C128_HARDWARE_SPECS`].
 #[must_use]
 fn c128_hardware_name(hardware_type: u16) -> String {
-    match hardware_type {
-        0 => "Generic Function ROM".to_string(),
-        1 => "Warp Speed 128".to_string(),
-        2 => "Partner 128".to_string(),
-        3 => "Comal 80 (C128)".to_string(),
-        4 => "Magic Desk 128".to_string(),
-        5 => "Gmod2-C128".to_string(),
-        _ => format!("Unknown Type ({hardware_type})"),
-    }
+    c128_hardware_spec(hardware_type).map_or_else(
+        || format!("Unknown Type ({hardware_type})"),
+        |s| s.name.to_string(),
+    )
 }
 
-/// Resolves a VIC-20 cartridge hardware name from VICE `cartridge.h`.
+/// Resolves a VIC-20 cartridge hardware name from [`VIC20_HARDWARE_SPECS`].
 #[must_use]
 fn vic20_hardware_name(hardware_type: u16) -> String {
-    match hardware_type {
-        0 => "Generic Cartridge ROM".to_string(),
-        1 => "Mega-Cart".to_string(),
-        2 => "Behr Bonz".to_string(),
-        3 => "Vic Flash Plugin".to_string(),
-        4 => "UltiMem".to_string(),
-        5 => "Final Expansion".to_string(),
-        6 => "Rabbit Tape".to_string(),
-        7 => "Super Expander".to_string(),
-        8 => "Mikro Assembler".to_string(),
-        9 => "Write Now".to_string(),
-        10 => "Minimon".to_string(),
-        _ => format!("Unknown Type ({hardware_type})"),
-    }
+    vic20_hardware_spec(hardware_type).map_or_else(
+        || format!("Unknown Type ({hardware_type})"),
+        |s| s.name.to_string(),
+    )
 }
 
-/// Resolves a Plus/4 cartridge hardware name from VICE `cartridge.h`.
+/// Resolves a Plus/4 cartridge hardware name from [`PLUS4_HARDWARE_SPECS`].
 #[must_use]
 fn plus4_hardware_name(hardware_type: u16) -> String {
-    match hardware_type {
-        0 => "Generic Cartridge ROM".to_string(),
-        1 => "c264 Magic Cart".to_string(),
-        2 => "Plus4 Multi Cart".to_string(),
-        3 => "1MB Cartridge".to_string(),
-        4 => "Speedy".to_string(),
-        _ => format!("Unknown Type ({hardware_type})"),
-    }
+    plus4_hardware_spec(hardware_type).map_or_else(
+        || format!("Unknown Type ({hardware_type})"),
+        |s| s.name.to_string(),
+    )
 }
 
 /// Resolves a CBM-II cartridge hardware name from VICE `cartridge.h`.
@@ -847,5 +992,60 @@ mod tests {
                 "ID {id} must use Ultimax boot_mode"
             );
         }
+    }
+
+    #[test]
+    fn vic20_registry_covers_all_11_ids_contiguous() {
+        assert_eq!(VIC20_HARDWARE_SPECS.len(), 11);
+        for (idx, spec) in VIC20_HARDWARE_SPECS.iter().enumerate() {
+            assert_eq!(usize::from(spec.id), idx, "VIC-20 ID mismatch at {idx}");
+            assert!(!spec.name.is_empty(), "VIC-20 ID {idx} empty name");
+            assert_eq!(vic20_hardware_spec(spec.id), Some(spec));
+            assert_eq!(hardware_name(CrtMachine::Vic20, spec.id, 0), spec.name);
+        }
+        assert_eq!(
+            vic20_hardware_spec(8).expect("Mikro Assembler").layout,
+            Vic20CartLayout::MikroAssembler
+        );
+        assert_eq!(vic20_hardware_spec(11), None);
+        assert_eq!(hardware_name(CrtMachine::Vic20, 11, 0), "Unknown Type (11)");
+        assert_eq!(
+            hardware_name(CrtMachine::Vic20, u16::MAX, 0),
+            "Unknown Type (65535)"
+        );
+    }
+
+    #[test]
+    fn c128_registry_covers_all_6_ids_contiguous() {
+        assert_eq!(C128_HARDWARE_SPECS.len(), 6);
+        for (idx, spec) in C128_HARDWARE_SPECS.iter().enumerate() {
+            assert_eq!(usize::from(spec.id), idx, "C128 ID mismatch at {idx}");
+            assert!(!spec.name.is_empty(), "C128 ID {idx} empty name");
+            assert_eq!(c128_hardware_spec(spec.id), Some(spec));
+            assert_eq!(hardware_name(CrtMachine::C128, spec.id, 0), spec.name);
+        }
+        assert_eq!(
+            c128_hardware_spec(3).expect("Comal 80 C128").layout,
+            C128CartLayout::Comal80RomH
+        );
+        assert_eq!(c128_hardware_spec(6), None);
+        assert_eq!(hardware_name(CrtMachine::C128, 6, 0), "Unknown Type (6)");
+    }
+
+    #[test]
+    fn plus4_registry_covers_all_5_ids_contiguous() {
+        assert_eq!(PLUS4_HARDWARE_SPECS.len(), 5);
+        for (idx, spec) in PLUS4_HARDWARE_SPECS.iter().enumerate() {
+            assert_eq!(usize::from(spec.id), idx, "Plus/4 ID mismatch at {idx}");
+            assert!(!spec.name.is_empty(), "Plus/4 ID {idx} empty name");
+            assert_eq!(plus4_hardware_spec(spec.id), Some(spec));
+            assert_eq!(hardware_name(CrtMachine::Plus4, spec.id, 0), spec.name);
+        }
+        assert_eq!(
+            plus4_hardware_spec(2).expect("Plus4 Multi Cart").layout,
+            Plus4CartLayout::Banked32K
+        );
+        assert_eq!(plus4_hardware_spec(5), None);
+        assert_eq!(hardware_name(CrtMachine::Plus4, 5, 0), "Unknown Type (5)");
     }
 }

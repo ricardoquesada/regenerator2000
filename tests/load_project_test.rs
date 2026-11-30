@@ -418,11 +418,7 @@ mod tests {
         use std::fs;
         use std::process;
 
-        for profile in [
-            ImportProfile::C64GenericCbm80,
-            ImportProfile::C64Ultimax,
-            ImportProfile::Standard,
-        ] {
+        for profile in ImportProfile::ALL {
             let mut app_state = AppState::new();
             app_state.origin = Addr(0x8000);
             app_state.raw_data = vec![0xEA; 16];

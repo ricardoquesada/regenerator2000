@@ -2,7 +2,7 @@
 
 use crate::event::ExportFormat;
 use crate::exporter;
-use crate::parser::crt;
+use crate::parser::crt::{self, CartridgeLoadSource};
 use crate::parser::d64::{self, FileType};
 use crate::parser::t64;
 use crate::state::actions::AppAction;
@@ -576,26 +576,32 @@ impl FileBrowserDialog {
         {
             let crt_data =
                 fs::read(&selected_path).map_err(|e| format!("Error reading file: {e}"))?;
-            let crt_header =
-                crt::parse_crt_chips(&crt_data).map_err(|e| format!("Error parsing CRT: {e}"))?;
-            let views = crt::build_cartridge_views(&crt_header);
-            // Single-view `.crt` images (or merged split 16 KiB carts) bypass the bank picker and
-            // load directly so `restore_session` opens `ImportContextDialog` immediately.
-            if views.len() > 1 {
-                ui_state.push_dialog(Box::new(CrtBankPickerDialog::new(
-                    crt_header,
-                    views,
-                    selected_path,
-                )));
-                return Ok(());
-            }
+            let loaded_data = match crt::parse_crt_or_prg_cartridge(&crt_data)
+                .map_err(|e| format!("Error parsing CRT: {e}"))?
+            {
+                CartridgeLoadSource::ViceCrt(crt_header) => {
+                    let views = crt::build_cartridge_views(&crt_header);
+                    // Multi-view `.crt` images open the bank picker; single-view (or merged
+                    // split 16/32 KiB) images bypass the picker so `ImportContextDialog` opens directly.
+                    if views.len() > 1 {
+                        ui_state.push_dialog(Box::new(CrtBankPickerDialog::new(
+                            crt_header,
+                            views,
+                            selected_path,
+                        )));
+                        return Ok(());
+                    }
 
-            let Some(boot_view) = views.into_iter().next() else {
-                return Err("CRT file produced no loadable cartridge views".to_string());
-            };
-            let loaded_data = app_state
-                .load_cartridge_view(&boot_view, Some(selected_path.clone()))
-                .map_err(|e| format!("Error loading CRT: {e}"))?;
+                    let Some(boot_view) = crt::select_boot_view(&views) else {
+                        return Err("CRT file produced no loadable cartridge views".to_string());
+                    };
+                    app_state.load_cartridge_view(boot_view, Some(selected_path.clone()))
+                }
+                CartridgeLoadSource::PrgCartridge(view) => {
+                    app_state.load_cartridge_view(&view, Some(selected_path.clone()))
+                }
+            }
+            .map_err(|e| format!("Error loading CRT: {e}"))?;
             let filename = selected_path
                 .file_name()
                 .unwrap_or_default()
@@ -1031,16 +1037,18 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
-    fn build_synthetic_crt(
+    fn build_synthetic_crt_for_machine(
+        signature: &[u8; 16],
+        version: u16,
         hardware_type: u16,
         exrom: u8,
         game: u8,
         chips: &[(u16, u16, u16, &[u8])],
     ) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"C64 CARTRIDGE   ");
+        out.extend_from_slice(signature);
         out.extend_from_slice(&0x0000_0040_u32.to_be_bytes());
-        out.extend_from_slice(&0x0100_u16.to_be_bytes());
+        out.extend_from_slice(&version.to_be_bytes());
         out.extend_from_slice(&hardware_type.to_be_bytes());
         out.push(exrom);
         out.push(game);
@@ -1061,6 +1069,22 @@ mod tests {
             out.extend_from_slice(data);
         }
         out
+    }
+
+    fn build_synthetic_crt(
+        hardware_type: u16,
+        exrom: u8,
+        game: u8,
+        chips: &[(u16, u16, u16, &[u8])],
+    ) -> Vec<u8> {
+        build_synthetic_crt_for_machine(
+            b"C64 CARTRIDGE   ",
+            0x0100,
+            hardware_type,
+            exrom,
+            game,
+            chips,
+        )
     }
 
     #[test]
@@ -1208,6 +1232,171 @@ mod tests {
         assert!(rendered.contains("Select Bank from multi_ef.crt [EasyFlash]"));
         assert!(rendered.contains("ROMH (Ultimax Boot)"));
         assert!(rendered.contains("[Boot]"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn file_browser_opens_prg_headed_vic20_crt_directly_to_import_dialog() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::{Addr, System};
+
+        let omega_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/6502/vic20_omega_race_cart_generic_a000.crt")
+            .canonicalize()
+            .expect("vic20_omega_race_cart_generic_a000.crt fixture must exist");
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        FileBrowserDialog::open_file_or_container(omega_path, &mut app_state, &mut ui_state)
+            .expect("opening PRG-headed VIC-20 CRT should succeed");
+        assert_eq!(app_state.origin, Addr(0xA000));
+        assert_eq!(app_state.settings.system, System::Vic20);
+        assert_eq!(app_state.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(app_state.entry_point, Some(Addr(0xA009)));
+
+        let dialog = ui_state
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be pushed directly for PRG-headed VIC-20 CRT");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render ImportContextDialog for Omega Race");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Import Context Setup"));
+        assert!(rendered.contains("System: < Commodore VIC-20 >"));
+        assert!(rendered.contains("Format: < VIC-20 Cartridge (A0CBM) >"));
+        assert!(rendered.contains("Origin Address: $A000"));
+        assert!(rendered.contains("Entry Point Address: $A009"));
+        assert!(rendered.contains("[i] A0CBM: Cold=$A009, Warm=$B48D"));
+    }
+
+    #[test]
+    fn file_browser_non_c64_vic20_multi_view_c128_32k_and_corrupt_crt() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+        use regenerator2000_core::parser::cartridge::ImportProfile;
+        use regenerator2000_core::state::{Addr, System};
+
+        let temp_dir = env::temp_dir().join(format!("r2000_fb_non_c64_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create temp test dir");
+
+        // 1. Multi-view VIC-20 ($6000 + $A000 A0CBM) pushes CrtBankPickerDialog.
+        let vic_path = temp_dir.join("vic_multi.crt");
+        let block3 = vec![0xEA; 0x2000];
+        let mut block5 = vec![0xEA; 0x2000];
+        block5[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
+        block5[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
+        block5[4..9].copy_from_slice(b"\x41\x30\xC3\xC2\xCD");
+        block5[9] = 0x60;
+        let vic_bytes = build_synthetic_crt_for_machine(
+            b"VIC20 CARTRIDGE ",
+            0x0200,
+            0,
+            0,
+            0,
+            &[(0, 0, 0x6000, &block3), (0, 0, 0xA000, &block5)],
+        );
+        fs::write(&vic_path, vic_bytes).expect("write vic_multi.crt");
+
+        let mut vic_app = AppState::new();
+        let mut vic_ui = UIState::new(Theme::default());
+        FileBrowserDialog::open_file_or_container(vic_path, &mut vic_app, &mut vic_ui)
+            .expect("opening multi-view VIC-20 CRT should succeed");
+        let vic_dialog = vic_ui
+            .active_dialog
+            .take()
+            .expect("CrtBankPickerDialog must be pushed for multi-view VIC-20 CRT");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("create test terminal");
+        terminal
+            .draw(|f| vic_dialog.render(f, f.area(), &vic_app, &mut vic_ui))
+            .expect("render VIC-20 CrtBankPickerDialog");
+        let vic_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(vic_rendered.contains("Select Bank from vic_multi.crt [Generic Cartridge ROM]"));
+        assert!(vic_rendered.contains("Block 5 (A0CBM Boot)"));
+        assert!(vic_rendered.contains("[Boot]"));
+
+        // 2. Single-view 32K C128 ($8000 + $C000 merged) bypasses picker and loads directly.
+        let c128_path = temp_dir.join("c128_32k.crt");
+        let mut c128_lo = vec![0xEA; 0x4000];
+        c128_lo[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        c128_lo[3..6].copy_from_slice(&[0x60, 0xEA, 0xEA]);
+        c128_lo[6] = 0x01;
+        c128_lo[7..10].copy_from_slice(b"CBM");
+        let c128_hi = vec![0xAA; 0x4000];
+        let c128_bytes = build_synthetic_crt_for_machine(
+            b"C128 CARTRIDGE  ",
+            0x0200,
+            0,
+            0,
+            0,
+            &[(0, 0, 0x8000, &c128_lo), (0, 0, 0xC000, &c128_hi)],
+        );
+        fs::write(&c128_path, c128_bytes).expect("write c128_32k.crt");
+
+        let mut c128_app = AppState::new();
+        let mut c128_ui = UIState::new(Theme::default());
+        FileBrowserDialog::open_file_or_container(c128_path, &mut c128_app, &mut c128_ui)
+            .expect("opening merged 32K C128 CRT should succeed");
+        assert_eq!(c128_app.origin, Addr(0x8000));
+        assert_eq!(c128_app.raw_data.len(), 0x8000);
+        assert_eq!(c128_app.settings.system, System::C128);
+        assert_eq!(c128_app.import_profile, ImportProfile::C128FunctionRom);
+
+        let c128_dialog = c128_ui
+            .active_dialog
+            .take()
+            .expect("ImportContextDialog must be pushed directly for single-view 32K C128 CRT");
+        let mut import_term =
+            Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        import_term
+            .draw(|f| c128_dialog.render(f, f.area(), &c128_app, &mut c128_ui))
+            .expect("render C128 ImportContextDialog");
+        let c128_rendered: String = import_term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(c128_rendered.contains("Import Context Setup"));
+        assert!(c128_rendered.contains("System: < Commodore 128 >"));
+        assert!(c128_rendered.contains("Format: < C128 Function ROM (CBM) >"));
+
+        // 3. Corrupt magicless `.crt` returns Err and leaves state untouched.
+        let bad_path = temp_dir.join("corrupt_magicless.crt");
+        fs::write(
+            &bad_path,
+            [
+                0x00, 0xA0, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+            ],
+        )
+        .expect("write corrupt_magicless.crt");
+        let mut bad_app = AppState::new();
+        let mut bad_ui = UIState::new(Theme::default());
+        let err = FileBrowserDialog::open_file_or_container(bad_path, &mut bad_app, &mut bad_ui)
+            .expect_err("magicless .crt must return Err");
+        assert!(err.contains("Error parsing CRT:"));
+        assert!(bad_app.raw_data.is_empty());
+        assert!(bad_ui.active_dialog.is_none());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

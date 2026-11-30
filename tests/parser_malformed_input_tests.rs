@@ -228,6 +228,54 @@ mod crt_malformed {
                 .contains("No valid CHIP packets")
         );
     }
+
+    #[test]
+    fn non_c64_headers_without_chips_rejected() {
+        for sig in [
+            b"VIC20 CARTRIDGE ",
+            b"C128 CARTRIDGE  ",
+            b"PLUS4 CARTRIDGE ",
+            b"CBM2 CARTRIDGE  ",
+        ] {
+            let mut data = vec![0u8; 0x40];
+            data[0..16].copy_from_slice(sig);
+            data[0x10..0x14].copy_from_slice(&0x40u32.to_be_bytes());
+            let err = parse_crt_chips(&data)
+                .expect_err("non-C64 CRT header without CHIP packets must be rejected");
+            assert!(
+                err.to_string().contains("No valid CHIP packets"),
+                "Unexpected error for {sig:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_crt_or_prg_cartridge_rejects_non_magic_prg_and_basic() {
+        use regenerator2000_core::parser::crt::parse_crt_or_prg_cartridge;
+
+        let mut basic_prg = vec![0x01, 0x08, 0x0B, 0x08, 0x0A, 0x00, 0x9E];
+        basic_prg.extend_from_slice(b"2061\x00\x00\x00");
+        let err_basic = parse_crt_or_prg_cartridge(&basic_prg)
+            .expect_err("BASIC PRG must be rejected by CRT/PRG cartridge loader");
+        assert!(
+            err_basic
+                .to_string()
+                .contains("File too short to be a valid CRT file"),
+            "Unexpected error for BASIC PRG: {err_basic}"
+        );
+
+        let non_magic_8000 = vec![
+            0x00, 0x80, 0x4C, 0x0A, 0x80, 0xEA, 0xEA, 0xEA, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let err_no_magic = parse_crt_or_prg_cartridge(&non_magic_8000)
+            .expect_err("non-magic $8000 PRG must be rejected by CRT/PRG cartridge loader");
+        assert!(
+            err_no_magic
+                .to_string()
+                .contains("File too short to be a valid CRT file"),
+            "Unexpected error for non-magic $8000 PRG: {err_no_magic}"
+        );
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

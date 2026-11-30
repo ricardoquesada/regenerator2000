@@ -152,7 +152,13 @@ mod tests {
         use std::fs;
         use std::process;
 
-        for profile in [ImportProfile::C64Ultimax, ImportProfile::C64GenericCbm80] {
+        for profile in [
+            ImportProfile::C64Ultimax,
+            ImportProfile::C64GenericCbm80,
+            ImportProfile::Vic20A0Cbm,
+            ImportProfile::C128FunctionRom,
+            ImportProfile::Plus4Cartridge,
+        ] {
             let mut app_state = AppState::new();
             let mut temp_path = env::temp_dir();
             temp_path.push(format!(

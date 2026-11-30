@@ -591,4 +591,141 @@ mod tests {
         );
         assert!(rendered_ult.contains("[i] Ultimax: RESET=$E100 (NMI=$E200, IRQ=$E300)"));
     }
+
+    #[test]
+    fn menu_action_reopen_import_context_preserves_c16_and_c000() {
+        use regenerator2000_core::state::{EntryAnalysisMode, System};
+
+        let (tx, _rx) = mpsc::channel();
+
+        // 1. $C000 C128 Function ROM (`ROMH`): reopening must preserve `$C000` instead of resetting to `$8000`.
+        let mut c128_rom = vec![0xEA; 0x40];
+        c128_rom[0..3].copy_from_slice(&[0x4C, 0x0A, 0xC0]);
+        c128_rom[3..6].copy_from_slice(&[0x60, 0xEA, 0xEA]);
+        c128_rom[6] = 0x01;
+        c128_rom[7..10].copy_from_slice(b"CBM");
+
+        let mut core_c128 = Core::new();
+        core_c128
+            .state
+            .load_binary(Addr(0xC000), c128_rom)
+            .expect("loading $C000 C128 Function ROM should succeed");
+        core_c128.state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0xC000),
+            Addr(0xC000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+        assert_eq!(core_c128.state.origin, Addr(0xC000));
+        assert_eq!(
+            core_c128.state.import_profile,
+            ImportProfile::C128FunctionRom
+        );
+
+        let mut ui_c128 = UIState::new(Theme::default());
+        ui_c128.dismiss_logo = true;
+        apply_core_event(
+            CoreEvent::DialogRequested(DialogType::ImportContext {
+                origin: core_c128.state.origin,
+                entry_point: Addr(0xC000),
+            }),
+            &core_c128,
+            &mut ui_c128,
+            &tx,
+        );
+
+        let mut terminal_c128 =
+            Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal_c128
+            .draw(|f| ui(f, &core_c128.state, &mut ui_c128))
+            .expect("draw reopened ImportContextDialog for $C000 C128 Function ROM");
+        let rendered_c128: String = terminal_c128
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(BufferCell::symbol)
+            .collect();
+        assert!(
+            rendered_c128.contains("System: < Commodore 128 >"),
+            "reopened dialog must preserve Commodore 128 system"
+        );
+        assert!(
+            rendered_c128.contains("Format: < C128 Function ROM (CBM) >"),
+            "reopened dialog must preserve C128 Function ROM profile"
+        );
+        assert!(
+            rendered_c128.contains("Origin Address: $C000"),
+            "reopened dialog must preserve $C000 origin instead of resetting to $8000"
+        );
+        assert!(
+            rendered_c128.contains("[i] C128 CBM: Entry=$C000 (JMP $C00A)"),
+            "reopened dialog must recompute C128 CBM hint at $C000"
+        );
+
+        // 2. System::C16 Plus4Cartridge: reopening must preserve Plus/4 hint and avoid falling back to C128.
+        let mut c16_rom = vec![0xEA; 0x40];
+        c16_rom[0..3].copy_from_slice(&[0x4C, 0x0A, 0x80]);
+        c16_rom[3..6].copy_from_slice(&[0x4C, 0x20, 0x80]);
+        c16_rom[6] = 0x03;
+        c16_rom[7..10].copy_from_slice(b"CBM");
+
+        let mut core_c16 = Core::new();
+        core_c16
+            .state
+            .load_binary(Addr(0x8000), c16_rom)
+            .expect("loading C16 Plus4Cartridge ROM should succeed");
+        core_c16.state.apply_import_context_with_profile(
+            System::C16,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Plus4Cartridge,
+        );
+        assert_eq!(core_c16.state.settings.system, System::C16);
+        assert_eq!(core_c16.state.import_profile, ImportProfile::Plus4Cartridge);
+
+        let mut ui_c16 = UIState::new(Theme::default());
+        ui_c16.dismiss_logo = true;
+        apply_core_event(
+            CoreEvent::DialogRequested(DialogType::ImportContext {
+                origin: core_c16.state.origin,
+                entry_point: Addr(0x8000),
+            }),
+            &core_c16,
+            &mut ui_c16,
+            &tx,
+        );
+
+        let mut terminal_c16 =
+            Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal_c16
+            .draw(|f| ui(f, &core_c16.state, &mut ui_c16))
+            .expect("draw reopened ImportContextDialog for System::C16 Plus4Cartridge");
+        let rendered_c16: String = terminal_c16
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(BufferCell::symbol)
+            .collect();
+        assert_eq!(core_c16.state.settings.system, System::C16);
+        assert!(
+            rendered_c16.contains("System: < Commodore Plus4 >"),
+            "reopened System::C16 dialog must map to Commodore Plus4 rather than index 0 (C128)"
+        );
+        assert!(
+            rendered_c16.contains("Format: < Plus/4 Cartridge (CBM) >"),
+            "reopened dialog must preserve Plus/4 Cartridge (CBM) profile"
+        );
+        assert!(
+            rendered_c16.contains("Origin Address: $8000"),
+            "reopened dialog must preserve $8000 origin"
+        );
+        assert!(
+            rendered_c16.contains("[i] Plus/4 CBM: Entry=$8000 (JMP $800A)"),
+            "reopened dialog must recompute Plus/4 CBM hint (not C128 CBM)"
+        );
+    }
 }

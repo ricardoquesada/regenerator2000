@@ -16,9 +16,11 @@ use crate::assets::KERNAL_FEATURE_ID;
 use crate::commands::{Command, UndoStack};
 use crate::error::{CoreError, IoResultExt, ProjectError};
 use crate::parser::cartridge::{
-    self, ADDRESS_SPACE_END, CBM80_MAGIC, HARDWARE_VECTOR_TABLE_LEN, ImportProfile,
+    self, A0CBM_MAGIC, ADDRESS_SPACE_END, CBM_HEADER_LEN, CBM_HEADER_MAGIC, CBM80_MAGIC,
+    HARDWARE_VECTOR_TABLE_LEN, ImportProfile, POINTER_MAGIC_HEADER_LEN,
 };
-use crate::parser::crt::CartridgeView;
+use crate::parser::crt::{CartridgeLoadSource, CartridgeView};
+use crate::parser::prg::PrgData;
 use crate::parser::vice_lbl::{self, ViceLabel};
 use crate::parser::{crt, dis65, prg, t64, vice_vsf};
 use crate::utils;
@@ -34,14 +36,28 @@ use std::path::{Path, PathBuf};
 /// Side comment attached to the PETSCII `"CBM80"` signature at `$8004`.
 const CBM80_SIGNATURE_COMMENT: &str = "CBM80 cartridge signature";
 
-/// Byte length of the `CBM80` cartridge header (`$8000..=$8008`).
-const CBM80_HEADER_LEN: usize = 9;
+/// Side comment attached to the PETSCII `"A0CBM"` signature at `$A004`.
+const A0CBM_SIGNATURE_COMMENT: &str = "A0CBM cartridge signature";
+
+/// Side comment attached to the C128 `"CBM"` signature at `+$07`.
+const C128_CBM_SIGNATURE_COMMENT: &str = "C128 CBM cartridge signature";
+
+/// Side comment attached to the Plus/4 `"CBM"` signature at `+$07`.
+const PLUS4_CBM_SIGNATURE_COMMENT: &str = "Plus/4 CBM cartridge signature";
+
+/// Side comment prefix attached to the C128 Function ROM autostart mode byte at `+$06`.
+const C128_BOOT_FLAG_COMMENT_PREFIX: &str = "Autostart mode $";
+
+/// Side comment prefix attached to the Plus/4 cartridge module ID byte at `+$06`.
+const PLUS4_MODULE_ID_COMMENT_PREFIX: &str = "Module ID $";
 
 /// User label names created by cartridge import context marking.
-const CARTRIDGE_IMPORT_LABEL_NAMES: [&str; 9] = [
+const CARTRIDGE_IMPORT_LABEL_NAMES: [&str; 11] = [
     "cart_cold_vec",
     "cart_warm_vec",
     "cart_magic",
+    "cart_id",
+    "cart_warm_entry",
     "vec_nmi",
     "vec_reset",
     "vec_irq",
@@ -56,11 +72,24 @@ fn is_cartridge_import_label_name(name: &str) -> bool {
     CARTRIDGE_IMPORT_LABEL_NAMES.contains(&name)
 }
 
+/// Returns `true` if `comment` is a side comment emitted by cartridge import marking.
+#[must_use]
+fn is_cartridge_signature_or_metadata_comment(comment: &str) -> bool {
+    matches!(
+        comment,
+        CBM80_SIGNATURE_COMMENT
+            | A0CBM_SIGNATURE_COMMENT
+            | C128_CBM_SIGNATURE_COMMENT
+            | PLUS4_CBM_SIGNATURE_COMMENT
+    ) || comment.starts_with(C128_BOOT_FLAG_COMMENT_PREFIX)
+        || comment.starts_with(PLUS4_MODULE_ID_COMMENT_PREFIX)
+}
+
 /// Returns `true` if `cmds` is a [`Command::Batch`] produced by [`AppState::apply_cartridge_profile_batch`].
 ///
 /// Requires at least one cartridge-specific marker (vector/header block mark, cartridge label, or
-/// `CBM80` signature comment) so an unrelated user batch containing only [`BlockType::Code`] edits
-/// is never popped during import-context rollback.
+/// cartridge signature/metadata comment) so an unrelated user batch containing only [`BlockType::Code`]
+/// edits is never popped during import-context rollback.
 #[must_use]
 fn is_cartridge_import_batch(cmds: &[Command]) -> bool {
     if cmds.is_empty() {
@@ -92,7 +121,7 @@ fn is_cartridge_import_batch(cmds: &[Command]) -> bool {
             Command::SetUserSideComment {
                 new_comment: Some(comment),
                 ..
-            } if comment == CBM80_SIGNATURE_COMMENT => {
+            } if is_cartridge_signature_or_metadata_comment(comment) => {
                 has_cartridge_marker = true;
             }
             _ => return false,
@@ -202,6 +231,17 @@ impl Display for UnpackOutcome {
     }
 }
 
+/// Parameters for finalizing a freshly parsed binary, snapshot, or `.prg` into [`AppState`].
+struct BinaryLoadRequest {
+    origin: Addr,
+    raw_data: Vec<u8>,
+    path: Option<PathBuf>,
+    suggested_entry: Option<Addr>,
+    suggested_system: Option<System>,
+    suggested_import_profile: ImportProfile,
+    cartridge_hint: Option<String>,
+}
+
 impl AppState {
     /// Resets per-document state fields before a new binary or project replaces the active document.
     fn reset_document_state(&mut self, file_path: Option<PathBuf>, project_path: Option<PathBuf>) {
@@ -232,8 +272,10 @@ impl AppState {
     /// Disables the `"KERNAL"` system feature when entering [`ImportProfile::C64Ultimax`] and
     /// clears the override when leaving it so default KERNAL labels and comments return.
     ///
-    /// Leaving `enabled_features["KERNAL"]` untouched when `old_profile == new_profile` preserves
-    /// manual toggles made in `Document Settings` for hybrid Ultimax cartridges.
+    /// Non-Ultimax profiles (including `32 KiB` C128 and Plus/4 cartridges) keep `"KERNAL"` enabled
+    /// because banked ROMs routinely invoke KERNAL routines. Leaving `enabled_features["KERNAL"]`
+    /// untouched when `old_profile == new_profile` preserves manual toggles made in
+    /// `Document Settings` for hybrid Ultimax cartridges.
     fn sync_kernal_feature_for_profile(
         &mut self,
         old_profile: ImportProfile,
@@ -362,31 +404,28 @@ impl AppState {
         let data = fs::read(path).with_path(path)?;
 
         if ext.eq_ignore_ascii_case("crt") {
-            let crt_header = crt::parse_crt_chips(&data).map_err(|e| CoreError::ParseFailed {
-                format: "crt".to_string(),
-                message: format!("{e:#}"),
-            })?;
-            let views = crt::build_cartridge_views(&crt_header);
-            let boot_view = views
-                .iter()
-                .find(|v| v.is_boot_view)
-                .or_else(|| views.first())
-                .ok_or_else(|| CoreError::ParseFailed {
+            return match crt::parse_crt_or_prg_cartridge(&data).map_err(|e| {
+                CoreError::ParseFailed {
                     format: "crt".to_string(),
-                    message: "CRT file produced no loadable cartridge views".to_string(),
-                })?;
-            return self.load_cartridge_view(boot_view, Some(path.to_path_buf()));
+                    message: format!("{e:#}"),
+                }
+            })? {
+                CartridgeLoadSource::ViceCrt(crt_header) => {
+                    let views = crt::build_cartridge_views(&crt_header);
+                    let boot_view =
+                        crt::select_boot_view(&views).ok_or_else(|| CoreError::ParseFailed {
+                            format: "crt".to_string(),
+                            message: "CRT file produced no loadable cartridge views".to_string(),
+                        })?;
+                    self.load_cartridge_view(boot_view, Some(path.to_path_buf()))
+                }
+                CartridgeLoadSource::PrgCartridge(view) => {
+                    self.load_cartridge_view(&view, Some(path.to_path_buf()))
+                }
+            };
         }
 
-        let mut cursor_start = None;
-        let hex_cursor_start = None;
-        let mut suggested_system = None;
-        let mut suggested_import_profile = ImportProfile::Standard;
-        let mut cartridge_hint = None;
-
-        let (parsed_origin, parsed_raw_data) = if ext.eq_ignore_ascii_case("prg")
-            || ext.eq_ignore_ascii_case("t64")
-        {
+        let request = if ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("t64") {
             let prg_bytes_holder;
             let prg_ref = if ext.eq_ignore_ascii_case("prg") {
                 &data
@@ -406,16 +445,13 @@ impl AppState {
             } else {
                 None
             };
-            suggested_system = prg_data.suggested_system.or(default_system);
-            cursor_start = prg_data.suggested_entry_point;
-            (Addr(prg_data.origin), prg_data.raw_data)
+            return self.load_parsed_prg(prg_data, default_system, Some(path.to_path_buf()));
         } else if ext.eq_ignore_ascii_case("vsf") {
             let vsf_data = vice_vsf::parse_vsf(&data).map_err(|e| CoreError::ParseFailed {
                 format: "vsf".to_string(),
                 message: format!("{e:#}"),
             })?;
-            cursor_start = vsf_data.start_address;
-            suggested_system = match vsf_data.machine_name.as_str() {
+            let suggested_system = match vsf_data.machine_name.as_str() {
                 "C64" => Some(System::C64),
                 "C128" => Some(System::C128),
                 "VIC20" => Some(System::Vic20),
@@ -423,25 +459,97 @@ impl AppState {
                 "PLUS4" => Some(System::Plus4),
                 _ => None,
             };
-            (Addr::ZERO, vsf_data.memory)
+            BinaryLoadRequest {
+                origin: Addr::ZERO,
+                raw_data: vsf_data.memory,
+                path: Some(path.to_path_buf()),
+                suggested_entry: vsf_data.start_address.map(Addr),
+                suggested_system,
+                suggested_import_profile: ImportProfile::Standard,
+                cartridge_hint: None,
+            }
         } else {
             let detection = cartridge::detect_raw_binary(&data);
             if detection.profile == ImportProfile::Standard {
-                (Addr::ZERO, data)
+                BinaryLoadRequest {
+                    origin: Addr::ZERO,
+                    raw_data: data,
+                    path: Some(path.to_path_buf()),
+                    suggested_entry: None,
+                    suggested_system: None,
+                    suggested_import_profile: ImportProfile::Standard,
+                    cartridge_hint: None,
+                }
             } else {
-                suggested_system = detection.suggested_system;
-                cursor_start = detection.entry_point.map(|a| a.0);
-                suggested_import_profile = detection.profile;
-                cartridge_hint = detection.summary;
-                (detection.suggested_origin.unwrap_or(Addr::ZERO), data)
+                BinaryLoadRequest {
+                    origin: detection.suggested_origin.unwrap_or(Addr::ZERO),
+                    raw_data: data,
+                    path: Some(path.to_path_buf()),
+                    suggested_entry: detection.entry_point,
+                    suggested_system: detection.suggested_system,
+                    suggested_import_profile: detection.profile,
+                    cartridge_hint: detection.summary,
+                }
             }
         };
 
-        self.reset_document_state(Some(path.to_path_buf()), None);
-        self.origin = parsed_origin;
-        self.raw_data = parsed_raw_data;
-        self.entry_point = cursor_start.map(Addr);
-        self.import_profile = suggested_import_profile;
+        Ok(self.finalize_binary_load(request))
+    }
+
+    /// Loads an already-parsed [`PrgData`] image, running cartridge header detection when no
+    /// BASIC `SYS` entry point is present.
+    ///
+    /// Sets `self.settings.system` automatically when a non-[`ImportProfile::Standard`] cartridge
+    /// profile is detected so callers (`load_file` and `ContainerPickerDialog`) load matching system
+    /// assets and keep `(system, import_profile)` consistent even if the import dialog is dismissed.
+    ///
+    /// # Errors
+    /// Returns an error if internal project initialization fails.
+    pub fn load_parsed_prg(
+        &mut self,
+        prg_data: PrgData,
+        default_system: Option<System>,
+        path: Option<PathBuf>,
+    ) -> Result<LoadedProjectData> {
+        let mut suggested_system = prg_data.suggested_system.or(default_system);
+        let mut cursor_start = prg_data.suggested_entry_point;
+        let mut suggested_import_profile = ImportProfile::Standard;
+        let mut cartridge_hint = None;
+
+        if prg_data.suggested_entry_point.is_none() {
+            let detection =
+                cartridge::detect_prg_cartridge(&prg_data.raw_data, Addr(prg_data.origin));
+            if detection.profile != ImportProfile::Standard {
+                suggested_system = detection.suggested_system.or(suggested_system);
+                cursor_start = detection.entry_point.map(|a| a.0);
+                suggested_import_profile = detection.profile;
+                cartridge_hint = detection.summary;
+            }
+        }
+
+        Ok(self.finalize_binary_load(BinaryLoadRequest {
+            origin: Addr(prg_data.origin),
+            raw_data: prg_data.raw_data,
+            path,
+            suggested_entry: cursor_start.map(Addr),
+            suggested_system,
+            suggested_import_profile,
+            cartridge_hint,
+        }))
+    }
+
+    /// Shared post-parse state initialization for raw binaries, snapshots, and `.prg` payloads.
+    fn finalize_binary_load(&mut self, request: BinaryLoadRequest) -> LoadedProjectData {
+        self.reset_document_state(request.path, None);
+        self.origin = request.origin;
+        self.raw_data = request.raw_data;
+        self.entry_point = request.suggested_entry;
+        self.import_profile = request.suggested_import_profile;
+        if request.suggested_import_profile != ImportProfile::Standard
+            && let Some(system) = &request.suggested_system
+        {
+            self.settings.system = system.clone();
+        }
         self.entropy = Some(utils::calculate_entropy(&self.raw_data));
         let initial_block_type = if self.system_config.default_is_unexplored {
             BlockType::Undefined
@@ -450,7 +558,10 @@ impl AppState {
         };
         self.block_types = vec![initial_block_type; self.raw_data.len()];
 
-        self.sync_kernal_feature_for_profile(ImportProfile::Standard, suggested_import_profile);
+        self.sync_kernal_feature_for_profile(
+            ImportProfile::Standard,
+            request.suggested_import_profile,
+        );
         self.load_system_assets();
         if self.settings.auto_analyze {
             self.perform_analysis();
@@ -458,9 +569,9 @@ impl AppState {
             self.disassemble();
         }
 
-        Ok(LoadedProjectData {
-            cursor_address: cursor_start.map(Addr),
-            hex_dump_cursor_address: hex_cursor_start,
+        LoadedProjectData {
+            cursor_address: request.suggested_entry,
+            hex_dump_cursor_address: None,
             sprites_cursor_address: None,
             right_pane_visible: None,
             charset_cursor_address: None,
@@ -471,12 +582,12 @@ impl AppState {
             hexdump_view_mode: HexdumpViewMode::default(),
             blocks_view_cursor: None,
             entropy_warning: self.check_entropy(),
-            suggested_entry_point: cursor_start.map(Addr),
-            suggested_system,
+            suggested_entry_point: request.suggested_entry,
+            suggested_system: request.suggested_system,
             detected_packer: self.file_info().packer_name.map(String::from),
-            suggested_import_profile,
-            cartridge_hint,
-        })
+            suggested_import_profile: request.suggested_import_profile,
+            cartridge_hint: request.cartridge_hint,
+        }
     }
 
     /// Loads raw binary `data` at `origin` into the application state.
@@ -682,8 +793,8 @@ impl AppState {
         // self-referential control flow reaches into them.
         let excluded_range = match profile {
             ImportProfile::Standard => None,
-            ImportProfile::C64GenericCbm80 => {
-                if self.raw_data.len() < CBM80_HEADER_LEN {
+            ImportProfile::C64GenericCbm80 | ImportProfile::Vic20A0Cbm => {
+                if self.raw_data.len() < POINTER_MAGIC_HEADER_LEN {
                     None
                 } else {
                     let vecs_marked = self
@@ -692,12 +803,41 @@ impl AppState {
                         .is_some_and(|s| s.iter().all(|&bt| bt == BlockType::Address));
                     let magic_marked = self
                         .block_types
-                        .get(4..CBM80_HEADER_LEN)
+                        .get(4..POINTER_MAGIC_HEADER_LEN)
                         .is_some_and(|s| s.iter().all(|&bt| bt == BlockType::DataByte));
                     if !vecs_marked || !magic_marked {
                         return false;
                     }
-                    Some(0..CBM80_HEADER_LEN)
+                    Some(0..POINTER_MAGIC_HEADER_LEN)
+                }
+            }
+            ImportProfile::C128FunctionRom | ImportProfile::Plus4Cartridge => {
+                if self.raw_data.len() < CBM_HEADER_LEN {
+                    None
+                } else {
+                    let warm_safe = cartridge::is_safe_cbm_warm_stub(&self.raw_data);
+                    if !warm_safe
+                        && !self
+                            .block_types
+                            .get(3..6)
+                            .is_some_and(|s| s.iter().all(|&bt| bt == BlockType::DataByte))
+                    {
+                        return false;
+                    }
+                    let id_and_magic_marked = self
+                        .block_types
+                        .get(6..CBM_HEADER_LEN)
+                        .is_some_and(|s| s.iter().all(|&bt| bt == BlockType::DataByte));
+                    if !id_and_magic_marked {
+                        return false;
+                    }
+                    // Short legal stubs such as `RTS; NOP; NOP` stop flow analysis at `+$03`,
+                    // leaving trailing `NOP` bytes untouched, so only require `6..10 == DataByte`.
+                    Some(if warm_safe {
+                        6..CBM_HEADER_LEN
+                    } else {
+                        3..CBM_HEADER_LEN
+                    })
                 }
             }
             ImportProfile::C64Ultimax => {
@@ -808,7 +948,12 @@ impl AppState {
         // Fallback cleanup when prior import marks were not on top of `undo_stack`
         // (e.g., after reopening a project or removing/editing the `"start"` label).
         if !popped_cartridge_batch {
-            for label_name in ["warm_start", "nmi_handler", "irq_handler"] {
+            for label_name in [
+                "warm_start",
+                "cart_warm_entry",
+                "nmi_handler",
+                "irq_handler",
+            ] {
                 for (&addr, labels) in &self.labels {
                     if labels
                         .iter()
@@ -828,28 +973,50 @@ impl AppState {
                     }
                 }
             }
-            if self.import_profile == ImportProfile::C64GenericCbm80
-                && let Some(header_slice) = self.block_types.get_mut(0..CBM80_HEADER_LEN)
-            {
-                header_slice.fill(initial_block_type);
-                let magic_addr = self.origin.wrapping_add(4);
-                if self
-                    .annotations
-                    .get(magic_addr)
-                    .and_then(|e| e.user_side_comment.as_deref())
-                    == Some(CBM80_SIGNATURE_COMMENT)
-                {
-                    self.annotations
-                        .update(magic_addr, |e| e.user_side_comment = None);
+            match self.import_profile {
+                ImportProfile::Standard => {}
+                ImportProfile::C64GenericCbm80 | ImportProfile::Vic20A0Cbm => {
+                    if let Some(header_slice) =
+                        self.block_types.get_mut(0..POINTER_MAGIC_HEADER_LEN)
+                    {
+                        header_slice.fill(initial_block_type);
+                        let expected_comment = if self.import_profile == ImportProfile::Vic20A0Cbm {
+                            A0CBM_SIGNATURE_COMMENT
+                        } else {
+                            CBM80_SIGNATURE_COMMENT
+                        };
+                        self.clear_side_comment_if(self.origin.wrapping_add(4), |comment| {
+                            comment == expected_comment
+                        });
+                    }
                 }
-            } else if self.import_profile == ImportProfile::C64Ultimax
-                && self.raw_data.len() >= HARDWARE_VECTOR_TABLE_LEN
-                && usize::from(self.origin.0).checked_add(self.raw_data.len())
-                    == Some(ADDRESS_SPACE_END)
-            {
-                let vec_start = self.raw_data.len() - HARDWARE_VECTOR_TABLE_LEN;
-                if let Some(vec_slice) = self.block_types.get_mut(vec_start..) {
-                    vec_slice.fill(initial_block_type);
+                ImportProfile::C128FunctionRom | ImportProfile::Plus4Cartridge => {
+                    if let Some(header_slice) = self.block_types.get_mut(0..CBM_HEADER_LEN) {
+                        header_slice.fill(initial_block_type);
+                        let (id_prefix, expected_comment) =
+                            if self.import_profile == ImportProfile::Plus4Cartridge {
+                                (PLUS4_MODULE_ID_COMMENT_PREFIX, PLUS4_CBM_SIGNATURE_COMMENT)
+                            } else {
+                                (C128_BOOT_FLAG_COMMENT_PREFIX, C128_CBM_SIGNATURE_COMMENT)
+                            };
+                        self.clear_side_comment_if(self.origin.wrapping_add(6), |comment| {
+                            comment.starts_with(id_prefix)
+                        });
+                        self.clear_side_comment_if(self.origin.wrapping_add(7), |comment| {
+                            comment == expected_comment
+                        });
+                    }
+                }
+                ImportProfile::C64Ultimax => {
+                    if self.raw_data.len() >= HARDWARE_VECTOR_TABLE_LEN
+                        && usize::from(self.origin.0).checked_add(self.raw_data.len())
+                            == Some(ADDRESS_SPACE_END)
+                    {
+                        let vec_start = self.raw_data.len() - HARDWARE_VECTOR_TABLE_LEN;
+                        if let Some(vec_slice) = self.block_types.get_mut(vec_start..) {
+                            vec_slice.fill(initial_block_type);
+                        }
+                    }
                 }
             }
         }
@@ -922,6 +1089,105 @@ impl AppState {
         cmds.push(cmd);
     }
 
+    /// Clears the user side comment at `addr` when it matches `predicate`.
+    fn clear_side_comment_if(&mut self, addr: Addr, predicate: impl FnOnce(&str) -> bool) {
+        if self
+            .annotations
+            .get(addr)
+            .and_then(|e| e.user_side_comment.as_deref())
+            .is_some_and(predicate)
+        {
+            self.annotations
+                .update(addr, |e| e.user_side_comment = None);
+        }
+    }
+
+    /// Marks 9-byte pointer-magic (`CBM80` / `A0CBM`) vectors, labels, warm-start flow, and signature comment.
+    fn apply_pointer_magic_header_batch(
+        &mut self,
+        entry: Addr,
+        expected_magic: &[u8],
+        signature_comment: &str,
+        cmds: &mut Vec<Command>,
+    ) {
+        if self.raw_data.len() < POINTER_MAGIC_HEADER_LEN {
+            return;
+        }
+        let Some(&[w_lo, w_hi]) = self.raw_data.get(2..4) else {
+            return;
+        };
+        let warm_addr = Addr(u16::from_le_bytes([w_lo, w_hi]));
+        let warm_valid = warm_addr != entry
+            && warm_addr.0 != 0x0000
+            && warm_addr.0 != 0xFFFF
+            && warm_addr.offset_from(self.origin) >= POINTER_MAGIC_HEADER_LEN
+            && cartridge::is_plausible_6502_entry(&self.raw_data, self.origin, warm_addr);
+
+        if warm_valid {
+            self.fill_flow_ranges_as_batch(warm_addr, cmds);
+        }
+
+        // Mark pointer vectors and signature after Code ranges so self-referential flows
+        // cannot overwrite the header metadata.
+        self.push_and_apply_block_type(0..4, BlockType::Address, cmds);
+        self.push_and_apply_block_type(4..POINTER_MAGIC_HEADER_LEN, BlockType::DataByte, cmds);
+
+        let cold_vec_addr = self.origin;
+        let warm_vec_addr = self.origin.wrapping_add(2);
+        let magic_addr = self.origin.wrapping_add(4);
+        self.push_and_apply_user_label(cold_vec_addr, "cart_cold_vec", cmds);
+        self.push_and_apply_user_label(warm_vec_addr, "cart_warm_vec", cmds);
+        self.push_and_apply_user_label(magic_addr, "cart_magic", cmds);
+        if self.raw_data.get(4..POINTER_MAGIC_HEADER_LEN) == Some(expected_magic) {
+            self.push_and_apply_side_comment(magic_addr, signature_comment, cmds);
+        }
+        if warm_valid {
+            self.push_and_apply_user_label(warm_addr, "warm_start", cmds);
+        }
+    }
+
+    /// Marks 10-byte C128 / Plus/4 `"CBM"` header metadata, safe warm-stub code flow, and comments.
+    fn apply_cbm_function_rom_batch(
+        &mut self,
+        entry: Addr,
+        id_comment_prefix: &str,
+        signature_comment: &str,
+        cmds: &mut Vec<Command>,
+    ) {
+        if self.raw_data.len() < CBM_HEADER_LEN {
+            return;
+        }
+        let warm_stub_addr = self.origin.wrapping_add(3);
+        let warm_safe = cartridge::is_safe_cbm_warm_stub(&self.raw_data);
+        // Avoid emitting a colliding `cart_warm_entry` when the user manually sets `entry == origin + 3`.
+        let emit_warm_entry = warm_safe && warm_stub_addr != entry;
+        if emit_warm_entry {
+            self.fill_flow_ranges_as_batch(warm_stub_addr, cmds);
+        }
+
+        // Mark unsafe warm-slot bytes and header metadata after Code ranges so fall-through
+        // from `+$00` (e.g., `JSR $800A`) cannot overwrite `+$03..+$09`.
+        if !warm_safe {
+            self.push_and_apply_block_type(3..6, BlockType::DataByte, cmds);
+        }
+        self.push_and_apply_block_type(6..CBM_HEADER_LEN, BlockType::DataByte, cmds);
+
+        let id_addr = self.origin.wrapping_add(6);
+        let magic_addr = self.origin.wrapping_add(7);
+        self.push_and_apply_user_label(id_addr, "cart_id", cmds);
+        self.push_and_apply_user_label(magic_addr, "cart_magic", cmds);
+        if let Some(&id_byte) = self.raw_data.get(6) {
+            let id_comment = format!("{id_comment_prefix}{id_byte:02X}");
+            self.push_and_apply_side_comment(id_addr, &id_comment, cmds);
+        }
+        if self.raw_data.get(7..CBM_HEADER_LEN) == Some(CBM_HEADER_MAGIC.as_slice()) {
+            self.push_and_apply_side_comment(magic_addr, signature_comment, cmds);
+        }
+        if emit_warm_entry {
+            self.push_and_apply_user_label(warm_stub_addr, "cart_warm_entry", cmds);
+        }
+    }
+
     /// Marks cartridge header/vector tables, labels, secondary handler code flows, and comments
     /// for `profile`, recording all sub-commands in `cmds`.
     fn apply_cartridge_profile_batch(
@@ -933,40 +1199,36 @@ impl AppState {
         match profile {
             ImportProfile::Standard => {}
             ImportProfile::C64GenericCbm80 => {
-                if self.raw_data.len() < CBM80_HEADER_LEN {
-                    return;
-                }
-                let Some(&[w_lo, w_hi]) = self.raw_data.get(2..4) else {
-                    return;
-                };
-                let warm_addr = Addr(u16::from_le_bytes([w_lo, w_hi]));
-                let warm_valid = warm_addr != entry
-                    && warm_addr.0 != 0x0000
-                    && warm_addr.0 != 0xFFFF
-                    && warm_addr.offset_from(self.origin) >= CBM80_HEADER_LEN
-                    && cartridge::is_plausible_6502_entry(&self.raw_data, self.origin, warm_addr);
-
-                if warm_valid {
-                    self.fill_flow_ranges_as_batch(warm_addr, cmds);
-                }
-
-                // Mark CBM80 vectors and signature after Code ranges so self-referential flows
-                // cannot overwrite the header metadata.
-                self.push_and_apply_block_type(0..4, BlockType::Address, cmds);
-                self.push_and_apply_block_type(4..CBM80_HEADER_LEN, BlockType::DataByte, cmds);
-
-                let cold_vec_addr = self.origin;
-                let warm_vec_addr = self.origin.wrapping_add(2);
-                let magic_addr = self.origin.wrapping_add(4);
-                self.push_and_apply_user_label(cold_vec_addr, "cart_cold_vec", cmds);
-                self.push_and_apply_user_label(warm_vec_addr, "cart_warm_vec", cmds);
-                self.push_and_apply_user_label(magic_addr, "cart_magic", cmds);
-                if self.raw_data.get(4..CBM80_HEADER_LEN) == Some(CBM80_MAGIC) {
-                    self.push_and_apply_side_comment(magic_addr, CBM80_SIGNATURE_COMMENT, cmds);
-                }
-                if warm_valid {
-                    self.push_and_apply_user_label(warm_addr, "warm_start", cmds);
-                }
+                self.apply_pointer_magic_header_batch(
+                    entry,
+                    CBM80_MAGIC,
+                    CBM80_SIGNATURE_COMMENT,
+                    cmds,
+                );
+            }
+            ImportProfile::Vic20A0Cbm => {
+                self.apply_pointer_magic_header_batch(
+                    entry,
+                    A0CBM_MAGIC,
+                    A0CBM_SIGNATURE_COMMENT,
+                    cmds,
+                );
+            }
+            ImportProfile::C128FunctionRom => {
+                self.apply_cbm_function_rom_batch(
+                    entry,
+                    C128_BOOT_FLAG_COMMENT_PREFIX,
+                    C128_CBM_SIGNATURE_COMMENT,
+                    cmds,
+                );
+            }
+            ImportProfile::Plus4Cartridge => {
+                self.apply_cbm_function_rom_batch(
+                    entry,
+                    PLUS4_MODULE_ID_COMMENT_PREFIX,
+                    PLUS4_CBM_SIGNATURE_COMMENT,
+                    cmds,
+                );
             }
             ImportProfile::C64Ultimax => {
                 if self.raw_data.len() < HARDWARE_VECTOR_TABLE_LEN
@@ -2407,7 +2669,7 @@ mod apply_unpack_result_tests {
 #[cfg(test)]
 mod cartridge_import_tests {
     use super::super::app_state::AppState;
-    use super::super::types::{Addr, BlockType, LabelKind, System};
+    use super::super::types::{Addr, BlockType, CommentKind, LabelKind, System};
     use super::{EntryAnalysisMode, is_cartridge_import_batch};
     use crate::commands::Command;
     use crate::parser::cartridge::{self, ImportProfile};
@@ -2597,20 +2859,76 @@ mod cartridge_import_tests {
         );
         assert_eq!(ef_loaded.suggested_system, Some(System::C64));
 
-        // (d) vic20_omega_race_cart_generic_a000.crt is a raw PRG-headed VIC-20 ROM with .crt ext:
-        // direct load_file fails CRT header parsing, and loading its bytes as .bin must not
-        // false-trigger C64 CBM80 or Ultimax detection.
+        // (d) vic20_omega_race_cart_generic_a000.crt is a PRG-headed VIC-20 A0CBM cartridge:
+        // direct load_file opens it via PRG-cartridge fallback as Vic20A0Cbm, loading as .prg
+        // detects the same profile, loading unstripped bytes as .bin stays Standard at $0000,
+        // and magicless non-VICE .crt files are still rejected without mutating state.
         let vic_path = fixture_path("vic20_omega_race_cart_generic_a000.crt");
-        assert!(
-            state.load_file(&vic_path).is_err(),
-            "raw PRG-headed .crt without VICE header should return Err"
-        );
-        let vic_bin_path = env::temp_dir().join("test_vic20_omega_race_raw.bin");
+        let vic_crt = state
+            .load_file(&vic_path)
+            .expect("PRG-headed A0CBM .crt should load via magic-verified fallback");
+        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.entry_point, Some(Addr(0xA009)));
+        assert_eq!(state.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(state.settings.system, System::Vic20);
+        assert_eq!(vic_crt.suggested_import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(vic_crt.suggested_system, Some(System::Vic20));
+        assert_eq!(vic_crt.suggested_entry_point, Some(Addr(0xA009)));
+        let vic_hint = vic_crt
+            .cartridge_hint
+            .as_deref()
+            .expect("Omega Race CRT should provide A0CBM hint");
+        assert!(vic_hint.contains("$A009"), "Got hint: {vic_hint}");
+        assert!(vic_hint.contains("$B48D"), "Got hint: {vic_hint}");
+
+        let vic_bytes = fs::read(&vic_path).expect("VIC-20 Omega Race fixture should be readable");
+        let vic_prg_path =
+            env::temp_dir().join(format!("test_vic20_omega_race_cart_{}.prg", process::id()));
+        fs::write(&vic_prg_path, &vic_bytes).expect("temp VIC-20 .prg should write");
+        let vic_prg = state
+            .load_file(&vic_prg_path)
+            .expect("VIC-20 Omega Race bytes loaded as .prg should succeed");
+        let _ = fs::remove_file(&vic_prg_path);
+        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.entry_point, Some(Addr(0xA009)));
+        assert_eq!(vic_prg.suggested_import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(vic_prg.suggested_system, Some(System::Vic20));
+        assert_eq!(vic_prg.suggested_entry_point, Some(Addr(0xA009)));
+        let vic_prg_hint = vic_prg
+            .cartridge_hint
+            .as_deref()
+            .expect("Omega Race PRG should provide A0CBM hint");
+        assert!(vic_prg_hint.contains("$A009"), "Got hint: {vic_prg_hint}");
+        assert!(vic_prg_hint.contains("$B48D"), "Got hint: {vic_prg_hint}");
+
+        let bad_crt_path =
+            env::temp_dir().join(format!("test_magicless_non_vice_{}.crt", process::id()));
         fs::write(
-            &vic_bin_path,
-            fs::read(&vic_path).expect("VIC-20 Omega Race fixture should be readable"),
+            &bad_crt_path,
+            [
+                0x00, 0x80, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+            ],
         )
-        .expect("temp VIC-20 .bin should write");
+        .expect("temp bad .crt should write");
+        assert!(
+            state.load_file(&bad_crt_path).is_err(),
+            "magicless PRG-headed .crt must be rejected"
+        );
+        let _ = fs::remove_file(&bad_crt_path);
+        assert_eq!(
+            state.origin,
+            Addr(0xA000),
+            "rejected .crt must preserve existing state.origin"
+        );
+        assert_eq!(
+            state.import_profile,
+            ImportProfile::Vic20A0Cbm,
+            "rejected .crt must preserve existing state.import_profile"
+        );
+
+        let vic_bin_path =
+            env::temp_dir().join(format!("test_vic20_omega_race_raw_{}.bin", process::id()));
+        fs::write(&vic_bin_path, &vic_bytes).expect("temp VIC-20 .bin should write");
         let vic_loaded = state
             .load_file(&vic_bin_path)
             .expect("VIC-20 Omega Race bytes loaded as .bin should succeed");
@@ -3013,11 +3331,8 @@ mod cartridge_import_tests {
             .load_binary(Addr(0x1000), vec![0xA9, 0x01, 0x60, 0xA9, 0x02, 0x60])
             .expect("binary should load");
 
-        let comment_cmd = state.create_set_comment_command(
-            Addr(0x1000),
-            Some("User note"),
-            super::super::types::CommentKind::Side,
-        );
+        let comment_cmd =
+            state.create_set_comment_command(Addr(0x1000), Some("User note"), CommentKind::Side);
         comment_cmd.apply(&mut state);
         let bookmark_cmd = Command::SetBookmark {
             address: Addr(0x1000),
@@ -3292,5 +3607,620 @@ mod cartridge_import_tests {
             "manual KERNAL override must be preserved while remaining on C64Ultimax"
         );
         assert!(has_kernal_labels(&state));
+    }
+
+    #[test]
+    fn load_file_prg_cartridge_detection_preserves_basic_sys_and_plus4_kikstart() {
+        let mut state = AppState::new();
+
+        // 1. C128 $C000 "CBM" .prg
+        let mut c128_prg = vec![0x00, 0xC0];
+        let mut c128_rom = vec![0xEA; 0x40];
+        c128_rom[0..10]
+            .copy_from_slice(&[0x4C, 0x0A, 0xC0, 0x60, 0xEA, 0xEA, 0x01, b'C', b'B', b'M']);
+        c128_rom[0x0A..0x0E].copy_from_slice(&[0x8D, 0x00, 0xFF, 0x60]); // STA $FF00; RTS
+        c128_prg.extend_from_slice(&c128_rom);
+
+        let c128_prg_path =
+            env::temp_dir().join(format!("test_c128_romh_cbm_{}.prg", process::id()));
+        fs::write(&c128_prg_path, &c128_prg).expect("temp C128 .prg should write");
+        let c128_loaded = state
+            .load_file(&c128_prg_path)
+            .expect("C128 CBM .prg should load");
+        let _ = fs::remove_file(&c128_prg_path);
+
+        assert_eq!(state.origin, Addr(0xC000));
+        assert_eq!(state.entry_point, Some(Addr(0xC000)));
+        assert_eq!(state.import_profile, ImportProfile::C128FunctionRom);
+        assert_eq!(state.settings.system, System::C128);
+        assert_eq!(
+            c128_loaded.suggested_import_profile,
+            ImportProfile::C128FunctionRom
+        );
+        assert_eq!(c128_loaded.suggested_system, Some(System::C128));
+        assert_eq!(c128_loaded.suggested_entry_point, Some(Addr(0xC000)));
+        assert!(c128_loaded.cartridge_hint.is_some());
+
+        // 2. Plus/4 $8000 "CBM" .prg with TED hardware reference
+        let mut plus4_prg = vec![0x00, 0x80];
+        let mut plus4_rom = vec![0xEA; 0x40];
+        plus4_rom[0..10]
+            .copy_from_slice(&[0x4C, 0x0A, 0x80, 0x42, 0x4F, 0x50, 0x02, b'C', b'B', b'M']);
+        plus4_rom[0x0A..0x0E].copy_from_slice(&[0x8D, 0x19, 0xFF, 0x60]); // STA $FF19; RTS
+        plus4_prg.extend_from_slice(&plus4_rom);
+
+        let plus4_prg_path = env::temp_dir().join(format!("test_plus4_cbm_{}.prg", process::id()));
+        fs::write(&plus4_prg_path, &plus4_prg).expect("temp Plus/4 .prg should write");
+        let plus4_loaded = state
+            .load_file(&plus4_prg_path)
+            .expect("Plus/4 CBM .prg should load");
+        let _ = fs::remove_file(&plus4_prg_path);
+
+        assert_eq!(state.origin, Addr(0x8000));
+        assert_eq!(state.entry_point, Some(Addr(0x8000)));
+        assert_eq!(state.import_profile, ImportProfile::Plus4Cartridge);
+        assert_eq!(state.settings.system, System::Plus4);
+        assert_eq!(
+            plus4_loaded.suggested_import_profile,
+            ImportProfile::Plus4Cartridge
+        );
+        assert_eq!(plus4_loaded.suggested_system, Some(System::Plus4));
+        assert_eq!(plus4_loaded.suggested_entry_point, Some(Addr(0x8000)));
+        assert!(plus4_loaded.cartridge_hint.is_some());
+
+        // 2b. Raw .bin VIC-20 A0CBM cartridge sets System::Vic20 and loads VIC-20 assets
+        let mut vic_bin = vec![0xEA; 0x2000];
+        vic_bin[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
+        vic_bin[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
+        vic_bin[4..9].copy_from_slice(crate::parser::cartridge::A0CBM_MAGIC);
+        let vic_bin_path = env::temp_dir().join(format!("test_vic20_a0cbm_{}.bin", process::id()));
+        fs::write(&vic_bin_path, &vic_bin).expect("temp VIC-20 .bin should write");
+        let vic_loaded = state
+            .load_file(&vic_bin_path)
+            .expect("VIC-20 A0CBM .bin should load");
+        let _ = fs::remove_file(&vic_bin_path);
+        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.entry_point, Some(Addr(0xA009)));
+        assert_eq!(state.import_profile, ImportProfile::Vic20A0Cbm);
+        assert_eq!(state.settings.system, System::Vic20);
+        assert_eq!(vic_loaded.suggested_system, Some(System::Vic20));
+        assert_eq!(
+            vic_loaded.suggested_import_profile,
+            ImportProfile::Vic20A0Cbm
+        );
+
+        // 3. Real non-cartridge PRG (plus4_kikstart_8192.prg) and BASIC SYS PRG must stay Standard
+        let kikstart = state
+            .load_file(fixture_path("plus4_kikstart_8192.prg"))
+            .expect("plus4_kikstart_8192.prg should load");
+        assert_eq!(state.origin, Addr(0x1000));
+        assert_eq!(kikstart.suggested_import_profile, ImportProfile::Standard);
+        assert_eq!(kikstart.suggested_entry_point, None);
+        assert_eq!(kikstart.cartridge_hint, None);
+
+        let basic_prg_path =
+            env::temp_dir().join(format!("test_basic_sys_2061_{}.prg", process::id()));
+        fs::write(
+            &basic_prg_path,
+            [
+                0x01, 0x08, 0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00,
+            ],
+        )
+        .expect("temp BASIC SYS .prg should write");
+        let basic_loaded = state
+            .load_file(&basic_prg_path)
+            .expect("BASIC SYS .prg should load");
+        let _ = fs::remove_file(&basic_prg_path);
+        assert_eq!(
+            basic_loaded.suggested_import_profile,
+            ImportProfile::Standard
+        );
+        assert_eq!(basic_loaded.suggested_system, Some(System::C64));
+        assert_eq!(basic_loaded.suggested_entry_point, Some(Addr(2061)));
+        assert_eq!(basic_loaded.cartridge_hint, None);
+
+        // 4. Corrupt VICE .crt after loading a valid file must preserve existing state
+        let saved_origin = state.origin;
+        let saved_len = state.raw_data.len();
+        let corrupt_crt_path =
+            env::temp_dir().join(format!("test_corrupt_vice_{}.crt", process::id()));
+        fs::write(&corrupt_crt_path, b"C64 CARTRIDGE   \x00\x00\x00\x40")
+            .expect("temp corrupt .crt should write");
+        assert!(state.load_file(&corrupt_crt_path).is_err());
+        let _ = fs::remove_file(&corrupt_crt_path);
+        assert_eq!(state.origin, saved_origin);
+        assert_eq!(state.raw_data.len(), saved_len);
+    }
+
+    #[test]
+    fn apply_import_context_vic20_a0cbm_marks_vectors_labels_idempotency_and_rollback() {
+        let mut state = AppState::new();
+        state.system_config.default_is_unexplored = true;
+        state
+            .load_file(fixture_path("vic20_omega_race_cart_generic_a000.crt"))
+            .expect("vic20_omega_race_cart_generic_a000.crt should load");
+
+        assert_eq!(
+            state.settings.enabled_features.get("KERNAL"),
+            None,
+            "VIC-20 A0CBM must keep KERNAL enabled"
+        );
+        assert!(
+            state
+                .system_labels
+                .values()
+                .flatten()
+                .any(|l| l.name.starts_with("KERNAL_")),
+            "VIC-20 A0CBM must keep KERNAL_* system labels"
+        );
+
+        state.apply_import_context_with_profile(
+            System::Vic20,
+            Addr(0xA000),
+            Addr(0xA009),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Vic20A0Cbm,
+        );
+
+        assert_eq!(&state.block_types[0..4], &[BlockType::Address; 4]);
+        assert_eq!(&state.block_types[4..9], &[BlockType::DataByte; 5]);
+        assert_eq!(state.block_types[0x0009], BlockType::Code);
+        assert_eq!(state.block_types[0x148D], BlockType::Code);
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xA004))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("A0CBM cartridge signature")
+        );
+        assert!(
+            state
+                .labels
+                .get(&Addr(0xA000))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_cold_vec"))
+        );
+        assert!(
+            state
+                .labels
+                .get(&Addr(0xA002))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_warm_vec"))
+        );
+        assert!(
+            state
+                .labels
+                .get(&Addr(0xA004))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_magic"))
+        );
+        assert!(
+            state
+                .labels
+                .get(&Addr(0xA009))
+                .is_some_and(|v| v.iter().any(|l| l.name == "start"))
+        );
+        assert!(
+            state
+                .labels
+                .get(&Addr(0xB48D))
+                .is_some_and(|v| v.iter().any(|l| l.name == "warm_start"))
+        );
+        assert_eq!(state.settings.enabled_features.get("KERNAL"), None);
+
+        let cmds = state.undo_stack.active_commands().to_vec();
+        assert_eq!(cmds.len(), 3);
+        assert!(matches!(cmds[0], Command::Batch(_)));
+        assert!(matches!(cmds[1], Command::SetLabel { .. }));
+        assert!(matches!(cmds[2], Command::SetAnalysisData { .. }));
+
+        // Idempotency
+        state.apply_import_context_with_profile(
+            System::Vic20,
+            Addr(0xA000),
+            Addr(0xA009),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Vic20A0Cbm,
+        );
+        assert_eq!(state.undo_stack.active_commands(), cmds.as_slice());
+
+        // Full Ctrl+Z undo reverts everything
+        while state.undo_stack.can_undo() {
+            let _ = state.undo_last_command();
+        }
+        assert!(
+            state
+                .block_types
+                .iter()
+                .all(|&bt| bt == BlockType::Undefined)
+        );
+        assert!(
+            !state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.kind == LabelKind::User)
+        );
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xA004))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+
+        // Fallback rollback (!popped_cartridge_batch) cleans 0..9 + signature without touching user comments
+        state.apply_import_context_with_profile(
+            System::Vic20,
+            Addr(0xA000),
+            Addr(0xA009),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Vic20A0Cbm,
+        );
+        state.annotations.update(Addr(0xA020), |e| {
+            e.user_side_comment = Some("Unrelated user note".to_string());
+        });
+        state.labels.remove(&Addr(0xA009));
+
+        state.apply_import_context_with_profile(
+            System::Vic20,
+            Addr(0xA000),
+            Addr(0xA009),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Standard,
+        );
+        assert_eq!(state.import_profile, ImportProfile::Standard);
+        assert_eq!(&state.block_types[0..9], &[BlockType::Undefined; 9]);
+        assert_eq!(state.block_types[0x148D], BlockType::Undefined);
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xA004))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+        assert_eq!(
+            state
+                .annotations
+                .get(Addr(0xA020))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Unrelated user note")
+        );
+        assert!(
+            !state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.name == "cart_cold_vec" || l.name == "warm_start")
+        );
+    }
+
+    #[test]
+    fn apply_import_context_c128_and_plus4_cbm_headers_warm_stubs_guards_and_rollback() {
+        // (a) C128 32 KiB CBM header at $8000 with JMP $800A cold entry + JMP $8050 warm stub
+        let mut c128_rom = vec![0xEA; 0x8000];
+        c128_rom[0..10]
+            .copy_from_slice(&[0x4C, 0x0A, 0x80, 0x4C, 0x50, 0x80, 0x01, b'C', b'B', b'M']);
+        c128_rom[0x0A..0x0E].copy_from_slice(&[0x8D, 0x00, 0xFF, 0x60]); // STA $FF00; RTS
+        c128_rom[0x50..0x53].copy_from_slice(&[0xA9, 0x02, 0x60]); // LDA #$02; RTS
+
+        let mut c128_state = AppState::new();
+        c128_state.system_config.default_is_unexplored = true;
+        c128_state
+            .load_binary(Addr(0x8000), c128_rom)
+            .expect("C128 32K ROM should load");
+        c128_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+
+        assert_eq!(&c128_state.block_types[0..3], &[BlockType::Code; 3]);
+        assert_eq!(&c128_state.block_types[3..6], &[BlockType::Code; 3]);
+        assert_eq!(&c128_state.block_types[6..10], &[BlockType::DataByte; 4]);
+        assert_eq!(c128_state.block_types[0x50], BlockType::Code);
+        assert_eq!(
+            c128_state.settings.enabled_features.get("KERNAL"),
+            None,
+            "C128 32K Function ROM must keep KERNAL enabled"
+        );
+        assert!(
+            c128_state
+                .labels
+                .get(&Addr(0x8000))
+                .is_some_and(|v| v.iter().any(|l| l.name == "start"))
+        );
+        assert!(
+            c128_state
+                .labels
+                .get(&Addr(0x8003))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_warm_entry"))
+        );
+        assert!(
+            c128_state
+                .labels
+                .get(&Addr(0x8006))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_id"))
+        );
+        assert!(
+            c128_state
+                .labels
+                .get(&Addr(0x8007))
+                .is_some_and(|v| v.iter().any(|l| l.name == "cart_magic"))
+        );
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Addr(0x8006))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Autostart mode $01")
+        );
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Addr(0x8007))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("C128 CBM cartridge signature")
+        );
+
+        let c128_cmds = c128_state.undo_stack.active_commands().to_vec();
+        assert_eq!(c128_cmds.len(), 3);
+        assert!(
+            matches!(c128_cmds[0], Command::Batch(ref inner) if is_cartridge_import_batch(inner))
+        );
+        c128_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+        assert_eq!(
+            c128_state.undo_stack.active_commands(),
+            c128_cmds.as_slice(),
+            "C128 CBM re-apply must be idempotent"
+        );
+
+        // Fallback rollback on C128 preserves unrelated comment
+        c128_state.raw_data[0x20] = 0x60;
+        c128_state.annotations.update(Addr(0x8020), |e| {
+            e.user_side_comment = Some("Keep me".to_string());
+        });
+        c128_state.labels.remove(&Addr(0x8000));
+        c128_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0x8000),
+            Addr(0x8020),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Standard,
+        );
+        assert_eq!(&c128_state.block_types[0..10], &[BlockType::Undefined; 10]);
+        assert_eq!(c128_state.block_types[0x0A], BlockType::Undefined);
+        assert_eq!(c128_state.block_types[0x50], BlockType::Undefined);
+        assert_eq!(c128_state.block_types[0x20], BlockType::Code);
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Addr(0x8006))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Addr(0x8007))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Addr(0x8020))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Keep me")
+        );
+        assert!(
+            !c128_state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.name == "cart_warm_entry"
+                    || l.name == "cart_id"
+                    || l.name == "cart_magic")
+        );
+
+        // (b) C128 16 KiB ROM at $C000 with JSR $C00A + `RTS; NOP; NOP` warm stub stays idempotent
+        // without forcing offsets 4..6 (`NOP; NOP`) to BlockType::Code
+        let mut rts_rom = vec![0xEA; 0x4000];
+        rts_rom[0..10]
+            .copy_from_slice(&[0x20, 0x0A, 0xC0, 0x60, 0xEA, 0xEA, 0x00, b'C', b'B', b'M']);
+        rts_rom[0x0A] = 0x60;
+        let mut rts_state = AppState::new();
+        rts_state.system_config.default_is_unexplored = true;
+        rts_state
+            .load_binary(Addr(0xC000), rts_rom)
+            .expect("C128 16K RTS ROM should load");
+        rts_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0xC000),
+            Addr(0xC000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+        assert_eq!(rts_state.settings.enabled_features.get("KERNAL"), None);
+        assert_eq!(rts_state.block_types[3], BlockType::Code);
+        assert_eq!(rts_state.block_types[4], BlockType::Undefined);
+        assert_eq!(rts_state.block_types[5], BlockType::Undefined);
+        assert_eq!(&rts_state.block_types[6..10], &[BlockType::DataByte; 4]);
+        let rts_cmds = rts_state.undo_stack.active_commands().to_vec();
+        rts_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0xC000),
+            Addr(0xC000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+        assert_eq!(
+            rts_state.undo_stack.active_commands(),
+            rts_cmds.as_slice(),
+            "RTS; NOP; NOP warm stub must be idempotent without requiring 4..6 == Code"
+        );
+
+        // (c) Plus/4 16 KiB & 32 KiB with JSR $800A + unsafe "BOP" ($42 $4F $50) warm slot
+        let mut plus4_rom = vec![0xEA; 0x8000];
+        plus4_rom[0..10]
+            .copy_from_slice(&[0x20, 0x0A, 0x80, 0x42, 0x4F, 0x50, 0x02, b'C', b'B', b'M']);
+        plus4_rom[0x0A..0x0E].copy_from_slice(&[0x8D, 0x19, 0xFF, 0x60]);
+        let mut p4_state = AppState::new();
+        p4_state.system_config.default_is_unexplored = true;
+        p4_state
+            .load_binary(Addr(0x8000), plus4_rom)
+            .expect("Plus/4 32K ROM should load");
+        p4_state.apply_import_context_with_profile(
+            System::Plus4,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Plus4Cartridge,
+        );
+        assert_eq!(&p4_state.block_types[0..3], &[BlockType::Code; 3]);
+        assert_eq!(
+            &p4_state.block_types[3..6],
+            &[BlockType::DataByte; 3],
+            "unsafe \"BOP\" warm slot must stay DataByte even with JSR fall-through"
+        );
+        assert_eq!(&p4_state.block_types[6..10], &[BlockType::DataByte; 4]);
+        assert_eq!(p4_state.block_types[0x0A], BlockType::Code);
+        assert_eq!(p4_state.settings.enabled_features.get("KERNAL"), None);
+        assert_eq!(
+            p4_state
+                .annotations
+                .get(Addr(0x8006))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Module ID $02")
+        );
+        assert_eq!(
+            p4_state
+                .annotations
+                .get(Addr(0x8007))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Plus/4 CBM cartridge signature")
+        );
+        assert!(
+            !p4_state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.name == "cart_warm_entry"),
+            "unsafe \"BOP\" warm slot must not emit cart_warm_entry"
+        );
+        let p4_cmds = p4_state.undo_stack.active_commands().to_vec();
+        assert!(
+            matches!(p4_cmds[0], Command::Batch(ref inner) if is_cartridge_import_batch(inner))
+        );
+        p4_state.apply_import_context_with_profile(
+            System::Plus4,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Plus4Cartridge,
+        );
+        assert_eq!(p4_state.undo_stack.active_commands(), p4_cmds.as_slice());
+
+        // Fallback rollback on Plus4Cartridge cleans 0..10 and both side comments
+        p4_state.raw_data[0x20] = 0x60;
+        p4_state.annotations.update(Addr(0x8020), |e| {
+            e.user_side_comment = Some("Keep Plus/4 note".to_string());
+        });
+        p4_state.labels.remove(&Addr(0x8000));
+        p4_state.apply_import_context_with_profile(
+            System::Plus4,
+            Addr(0x8000),
+            Addr(0x8020),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Standard,
+        );
+        assert_eq!(&p4_state.block_types[0..10], &[BlockType::Undefined; 10]);
+        assert_eq!(p4_state.block_types[0x0A], BlockType::Undefined);
+        assert_eq!(p4_state.block_types[0x20], BlockType::Code);
+        assert_eq!(
+            p4_state
+                .annotations
+                .get(Addr(0x8006))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+        assert_eq!(
+            p4_state
+                .annotations
+                .get(Addr(0x8007))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            None
+        );
+        assert_eq!(
+            p4_state
+                .annotations
+                .get(Addr(0x8020))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("Keep Plus/4 note")
+        );
+
+        // Also check 16 KiB Plus/4 keeps KERNAL enabled
+        let mut p4_16k = AppState::new();
+        p4_16k
+            .load_binary(Addr(0x8000), vec![0xEA; 0x4000])
+            .expect("Plus/4 16K ROM should load");
+        p4_16k.raw_data[0..10]
+            .copy_from_slice(&[0x4C, 0x0A, 0x80, 0x60, 0xEA, 0xEA, 0x01, b'C', b'B', b'M']);
+        p4_16k.apply_import_context_with_profile(
+            System::Plus4,
+            Addr(0x8000),
+            Addr(0x8000),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::Plus4Cartridge,
+        );
+        assert_eq!(p4_16k.settings.enabled_features.get("KERNAL"), None);
+
+        // (d) Manual entry == origin + 3 ($8003) guard prevents colliding cart_warm_entry
+        let mut guard_state = AppState::new();
+        guard_state.system_config.default_is_unexplored = true;
+        let mut guard_rom = vec![0xEA; 0x40];
+        guard_rom[0..10]
+            .copy_from_slice(&[0x4C, 0x0A, 0x80, 0x4C, 0x20, 0x80, 0x01, b'C', b'B', b'M']);
+        guard_rom[0x20] = 0x60;
+        guard_state
+            .load_binary(Addr(0x8000), guard_rom)
+            .expect("guard ROM should load");
+        guard_state.apply_import_context_with_profile(
+            System::C128,
+            Addr(0x8000),
+            Addr(0x8003),
+            EntryAnalysisMode::AnalyzeAndLabel,
+            ImportProfile::C128FunctionRom,
+        );
+        let labels_at_8003 = guard_state
+            .labels
+            .get(&Addr(0x8003))
+            .expect("$8003 should have start label");
+        assert!(labels_at_8003.iter().any(|l| l.name == "start"));
+        assert!(
+            !labels_at_8003.iter().any(|l| l.name == "cart_warm_entry"),
+            "entry == origin + 3 must not emit colliding cart_warm_entry"
+        );
+
+        // (e) Comment-based is_cartridge_import_batch acceptance for new profiles
+        for comment in [
+            "A0CBM cartridge signature",
+            "C128 CBM cartridge signature",
+            "Plus/4 CBM cartridge signature",
+            "Autostart mode $01",
+            "Module ID $02",
+        ] {
+            let cmd =
+                p4_state.create_set_comment_command(Addr(0x8006), Some(comment), CommentKind::Side);
+            assert!(
+                is_cartridge_import_batch(&[cmd]),
+                "is_cartridge_import_batch must recognize {comment:?}"
+            );
+        }
     }
 }

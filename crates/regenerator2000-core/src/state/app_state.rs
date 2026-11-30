@@ -685,13 +685,15 @@ impl AppState {
                     basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
                 })
                 .or_else(|| {
-                    // Only run C64 cartridge heuristics on C64 projects so VIC-20/C128/Plus/4
-                    // ROMs mapped at `$8000` or `$E000` do not trigger false entry-point guesses.
-                    if self.settings.system.is_c64() {
-                        cartridge::detect_at_origin(&self.raw_data, self.origin).entry_point
-                    } else {
-                        None
-                    }
+                    // Use system-scoped cartridge heuristics so C64 `CBM80`/Ultimax rules do not
+                    // fire on VIC-20/C128/Plus/4 ROMs, while surfacing each machine's own header.
+                    // Unmatched `Standard` paths allocate nothing (empty `vectors`, `summary: None`).
+                    cartridge::detect_at_origin_for_system(
+                        &self.raw_data,
+                        self.origin,
+                        Some(&self.settings.system),
+                    )
+                    .entry_point
                 });
             (false, None, sys_ep)
         };
