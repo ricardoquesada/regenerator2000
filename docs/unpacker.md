@@ -101,10 +101,10 @@ The unpacker is published separately as `regenerator2000-unpacker` so external R
 
 ```toml title="Cargo.toml"
 [dependencies]
-regenerator2000-unpacker = "1.0.0-beta0"
+regenerator2000-unpacker = "1.0.0-beta1"
 
 # Or disable the default `embedded-roms` feature and pass your own ROM slices via UnpackConfig:
-# regenerator2000-unpacker = { version = "1.0.0-beta0", default-features = false }
+# regenerator2000-unpacker = { version = "1.0.0-beta1", default-features = false }
 ```
 
 ```rust

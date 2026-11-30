@@ -78,6 +78,8 @@ Open with **File → Document Settings** or press ++alt+d++ (or ++ctrl+shift+d++
 
     **System Labels**, **Exclude well-known addresses**, and **Show system comments** appear only when the selected [Target System](systems.md) defines those asset sections.
 
+    C64 Ultimax imports disable the **KERNAL** label group and `$E000–$FFF9` KERNAL comments automatically because cartridge ROM replaces `$E000–$FFFF`. Regular `.prg` files and non-Ultimax cartridges keep **KERNAL** enabled.
+
 ---
 
 ## Deep-Dive Examples

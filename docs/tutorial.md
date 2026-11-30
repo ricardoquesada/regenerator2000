@@ -62,7 +62,7 @@ Launch Regenerator 2000 on your binary:
 regenerator2000 my_game.prg
 ```
 
-For raw files without headers, the **Import Context** dialog opens first so you can confirm the target **System**, **Origin**, and **Entry Point**. Once loaded, you land in the **Disassembly View**:
+For raw binaries, `.prg` files, and cartridges, the **Import Context** dialog opens first. Confirm or change **System**, **Format**, **Origin**, and **Entry Point**. Cartridge headers (`CBM80`, `Ultimax`, `A0CBM`, `CBM`) mark vectors and signatures automatically. After confirmation, the **Disassembly View** opens:
 
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 

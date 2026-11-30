@@ -84,7 +84,7 @@ MCP tools invoke the exact same `AppState` methods to push `Command` entries ont
 | **State & Undo** | `state/`, `commands.rs` | Stores binary data, [block types](blocks.md), labels, sparse annotations, and reversible `Command` history. |
 | **CPU & Analyzer** | `cpu.rs`, `analyzer.rs` | Decodes 6502 opcodes, walks reachable code and tables, assigns auto-labels, and builds typed X-Refs (see [Analysis](analysis.md)). |
 | **Disassembler** | `disassembler/` | Resolves symbols and formats lines for [target assemblers](assemblers.md). |
-| **Parsers** | `parser/` | Loads Commodore binaries and containers, SourceGen `.dis65` projects, and VICE `.lbl` files. |
+| **Parsers** | `parser/` | Loads Commodore binaries, containers, SourceGen `.dis65` projects, and VICE `.lbl` files. Detects cartridge headers and maps C64, VIC-20, C128, and Plus/4 `.crt` hardware layouts. |
 | **Exporter** | `exporter/` | Lowers disassembly to neutral IR, renders `.asm` or `.html`, and verifies roundtrip builds. |
 | **External Bridges** | `mcp/`, `vice/` | Exposes AI agent tools over [MCP](mcp.md) and connects to the live [VICE binary monitor](debugger.md). |
 | **Assets & Config** | `assets.rs`, `config.rs` | Loads built-in system labels, comments, themes, enums, and global user settings, and re-exports default C64 ROMs from `regenerator2000-unpacker`. |

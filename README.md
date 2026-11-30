@@ -48,14 +48,14 @@ Regenerator 2000 provides the following features for 6502 disassembly:
 - **Mini map**: Shows a mini map of the analyzed file.
 - **Systems**: Supports Commodore 8-bit machines: C64, C128, VIC-20, Plus/4, PET 4.0, PET 2.0, and 1541.
 - **Import**: Loads the following file formats:
-    - PRG: Standard Commodore program files.
-    - CRT: Cartridge images with bank selection support.
+    - PRG: Standard Commodore program files (detects BASIC SYS stubs and cartridge headers).
+    - CRT: VICE cartridge images (v1.0–v2.0) for C64, VIC-20, C128, and Plus/4 with bank selection, entry detection, and PRG-headed cartridge support.
     - D64: 35-track, 40-track, and 42-track disk images.
     - D71: 70-track and 80-track double-sided disk images.
     - D81: 80-track disk images.
     - T64: Tape images.
     - VSF: VICE snapshot files.
-    - RAW / BIN: Raw binary files.
+    - RAW / BIN: Raw binary files with cartridge header detection (CBM80, Ultimax, A0CBM, CBM).
     - DIS65: 6502bench project files.
     - REGEN2000PROJ: Regenerator 2000 project files.
 - **Binary Unpacker**: Emulates a cycle-accurate 6502 sandbox to decompress packed programs automatically.

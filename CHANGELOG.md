@@ -6,6 +6,37 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta1] - 2026-11-29
+
+### Features
+
+- **Cartridge & CRT Support**: Load VICE `.crt` v1.0, v1.1, and v2.0 cartridges
+  for C64, VIC-20, C128, and Plus/4. Support `88` C64, `11` VIC-20, `6` C128,
+  and `5` Plus/4 hardware types. Show logical bank views with boot markers and
+  entry points in the `.crt` bank picker. Load single-view `.crt` files directly
+  from the file browser and CLI.
+- **Cartridge Detection**: Detect cartridge headers for C64 (`CBM80`, Ultimax),
+  VIC-20 (`A0CBM`), C128 (`CBM`), and Plus/4 or C16 (`CBM`). Load cartridges
+  from `.crt`, `.prg`, `.bin`, `.raw`, `.t64`, `.d64`, `.d71`, and `.d81` files.
+  Mark cartridge headers, vectors, and entry points on import. Disable C64
+  `KERNAL` labels and `$E000-$FFF9` comments for Ultimax cartridges. Keep
+  `$FFFA-$FFFF` vector comments and non-Ultimax `KERNAL` labels.
+- **Import Context Setup**: Add a `Format` selector to choose standard or
+  cartridge import profiles. Filter format options by target system. Save the
+  selected profile in `.regen2000proj` files.
+- **Unpacker Crate**: Provide the 6502 unpacker and 26-family packer detector as
+  the standalone `regenerator2000-unpacker` crate. Include C64 ROM images under
+  the optional `embedded-roms` feature.
+
+### Documentation
+
+- **Docs**: Move the documentation site from Read the Docs to
+  `https://retro.moe/regenerator2000/`. Update documentation links in the `Help`
+  menu, `README.md`, and crate manifests.
+- **Unpacker Docs**: Add usage guides for the standalone crate to
+  `crates/regenerator2000-unpacker/README.md` and `docs/unpacker.md`. Update the
+  workspace crate overview in `docs/architecture.md`.
+
 ## [1.0.0-beta0] - 2026-11-21
 
 ### Fixes

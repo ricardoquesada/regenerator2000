@@ -84,6 +84,7 @@ Inspect code, raw memory, graphics, and live execution side by side across seven
 | :material-undo-variant: **Persistent Undo / Redo** | Records every block, label, comment, scope, and enum change in `.regen2000proj` project files. |
 | :material-tag-multiple-outline: **Labels, Scopes & Enums** | Isolates local labels inside lexical scopes and replaces magic numbers with system, global, or project enum constants. |
 | :material-package-up: **Built-in 6502 Binary Unpacker** | Emulates 26+ packer families (and custom stubs) in a sandboxed 6502 CPU to extract packed PRG binaries automatically. |
+| :material-memory: **Multi-System Cartridge Support** | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers automatically. |
 | :material-bug-outline: **Live VICE Debugger** | Sets breakpoints and watchpoints, steps instructions, and highlights changed registers, stack entries, and chip state. |
 | :material-robot-outline: **MCP Server & Skills** | Exposes 29 structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI. |
 | :material-palette-outline: **9 Built-in Themes** | Ships with Dracula, Solarized, Gruvbox, Monokai, Nord, and Catppuccin, plus TOML overrides for custom palettes. |
@@ -111,7 +112,7 @@ Inspect code, raw memory, graphics, and live execution side by side across seven
     regenerator2000 my_game.prg # (1)!
     ```
 
-    1. For raw binaries without headers, the **Import Context** dialog opens first so you can set the target system, origin address, and entry point. If entropy or packer signatures trigger, `< Unpack >` is pre-selected.
+    1. For binaries and cartridges, the **Import Context** dialog opens first. Confirm the target system, format, origin address, and entry point. When entropy or a packer signature matches, the dialog selects `< Unpack >` automatically.
 
 3. **Start classifying** with five core keys:
 

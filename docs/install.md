@@ -43,15 +43,15 @@ regenerator2000 [OPTIONS] [FILE]
 
 | Format | Behavior on Load |
 | :--- | :--- |
-| `.prg` | Standard Commodore program. Parses BASIC `SYS` stubs automatically as the entry point. |
-| `.crt` | C64 cartridge image. Parses `CHIP` packets into memory and supports bank selection. |
+| `.prg` | Standard Commodore program. Parses BASIC `SYS` stubs or detects cartridge headers (`CBM80`, `A0CBM`, `CBM`, Ultimax) automatically. |
+| `.crt` | VICE cartridge image (v1.0/v1.1/v2.0) for C64 (88 types), VIC-20 (11), C128 (6), and Plus/4 (5). Maps boot banks, merges contiguous 16/32 KiB banks, and accepts PRG-headed cartridge files. |
 | `.d64` | 35/40/42-track C64 disk image. Opens a picker to choose a `.prg` from the container. |
 | `.d71` | 70/80-track C128/1571 double-sided disk image with `.prg` container picker. |
 | `.d81` | 80-track 1581 disk image with `.prg` container picker. |
 | `.t64` | C64 tape container image with `.prg` picker. |
 | `.vsf` | VICE snapshot. Extracts the 64 KB RAM image and sets `PC` as the entry point. |
 | `.dis65` | Imports 6502bench SourceGen project files. |
-| `.bin`, `.raw` | Raw binary without load header. Prompts for System, Origin, and Entry Point via **Import Context**. |
+| `.bin`, `.raw` | Raw binary without a load header. Detects `CBM80`, `A0CBM`, `CBM`, and Ultimax headers, and opens **Import Context** for System, Format, Origin, and Entry Point. |
 | `.regen2000proj` | Regenerator 2000 project file containing binary, labels, comments, blocks, and undo history. |
 
 ### Command-Line Options
