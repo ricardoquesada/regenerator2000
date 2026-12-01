@@ -1,6 +1,6 @@
 //! `64tass` cross-assembler syntax formatter.
 
-use super::formatter::{Formatter, TextFragment};
+use super::formatter::{FormattedDirective, Formatter, RegionSuccessor, TextFragment};
 use crate::state::{Addr, EnumDefinition};
 use std::fmt::Write;
 
@@ -142,6 +142,21 @@ impl Formatter for TassFormatter {
 
     fn format_scope_end(&self) -> Option<String> {
         Some(".bend".to_string())
+    }
+
+    fn format_region_start(&self, runtime_origin: Addr) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new(
+            ".logical",
+            self.format_address(runtime_origin),
+        )]
+    }
+
+    fn format_region_end(
+        &self,
+        _resume_physical_addr: Addr,
+        _successor: RegionSuccessor,
+    ) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new(".endlogical", "")]
     }
 
     fn supports_scopes(&self) -> bool {

@@ -1,9 +1,8 @@
 //! Modal dialog for adding or editing line and side comments.
 
-use crate::state::Addr;
-use crate::state::AppState;
 use crate::state::actions::AppAction;
 use crate::state::types::CommentKind;
+use crate::state::{Addr, AppState, Location};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
@@ -26,7 +25,7 @@ pub enum CommentType {
     Line,
 }
 
-/// Modal text-area dialog for creating or editing a line or side comment at an address.
+/// Modal text-area dialog for creating or editing a line or side comment at a [`Location`].
 pub struct CommentDialog {
     /// Text editor widget holding comment lines.
     pub textarea: TextArea<'static>,
@@ -34,12 +33,19 @@ pub struct CommentDialog {
     pub comment_type: CommentType,
     /// Target memory address owning this comment.
     pub address: Addr,
+    /// Canonical [`Location`] owning this comment.
+    pub location: Location,
 }
 
 impl CommentDialog {
     /// Creates a [`CommentDialog`] pre-populated with `current_comment` when non-empty.
     #[must_use]
-    pub fn new(current_comment: Option<&str>, comment_type: CommentType, address: Addr) -> Self {
+    pub fn new(
+        current_comment: Option<&str>,
+        comment_type: CommentType,
+        address: Addr,
+        location: Location,
+    ) -> Self {
         let mut textarea = if let Some(comment) = current_comment {
             let mut t = TextArea::from(comment.lines());
             if comment.is_empty() {
@@ -59,6 +65,7 @@ impl CommentDialog {
             textarea,
             comment_type,
             address,
+            location,
         }
     }
 
@@ -203,6 +210,7 @@ impl Widget for CommentDialog {
                             let full_comment = lines.join("\n");
                             WidgetResult::Action(AppAction::ApplyComment {
                                 address: self.address,
+                                location: self.location,
                                 text: full_comment,
                                 kind: CommentKind::Line,
                             })
@@ -214,6 +222,7 @@ impl Widget for CommentDialog {
                         let full_comment = lines.join(" ");
                         WidgetResult::Action(AppAction::ApplyComment {
                             address: self.address,
+                            location: self.location,
                             text: full_comment,
                             kind: CommentKind::Side,
                         })
@@ -322,7 +331,12 @@ mod tests {
     #[test]
     fn test_cursor_position_at_end() {
         let comment = "Hello\nWorld";
-        let dialog = CommentDialog::new(Some(comment), CommentType::Side, Addr(0x1000));
+        let dialog = CommentDialog::new(
+            Some(comment),
+            CommentType::Side,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
         let cursor = dialog.textarea.cursor();
         // cursor is (row, col)
         // Rows are 0-indexed. Hello is row 0. World is row 1.
@@ -333,14 +347,19 @@ mod tests {
     #[test]
     fn test_cursor_position_single_line() {
         let comment = "Hello";
-        let dialog = CommentDialog::new(Some(comment), CommentType::Side, Addr(0x1000));
+        let dialog = CommentDialog::new(
+            Some(comment),
+            CommentType::Side,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
         let cursor = dialog.textarea.cursor();
         assert_eq!(cursor, DataCursor(0, 5));
     }
 
     #[test]
     fn test_cursor_position_default_line_comment() {
-        let dialog = CommentDialog::new(None, CommentType::Line, Addr(0x1000));
+        let dialog = CommentDialog::new(None, CommentType::Line, Addr(0x1000), Location::Offset(0));
         let cursor = dialog.textarea.cursor();
         // Dialog now starts empty; cursor should be at (0, 0).
         assert_eq!(cursor, DataCursor(0, 0));
@@ -348,7 +367,8 @@ mod tests {
 
     #[test]
     fn test_insert_separator_dashes() {
-        let mut dialog = CommentDialog::new(None, CommentType::Line, Addr(0x1000));
+        let mut dialog =
+            CommentDialog::new(None, CommentType::Line, Addr(0x1000), Location::Offset(0));
         dialog.insert_separator(&"-".repeat(SEPARATOR_LEN));
         let lines = dialog.textarea.lines();
         // Last line is empty (cursor row). Second-to-last is the separator.
@@ -361,7 +381,8 @@ mod tests {
 
     #[test]
     fn test_insert_separator_equals() {
-        let mut dialog = CommentDialog::new(None, CommentType::Line, Addr(0x1000));
+        let mut dialog =
+            CommentDialog::new(None, CommentType::Line, Addr(0x1000), Location::Offset(0));
         dialog.insert_separator(&"=".repeat(SEPARATOR_LEN));
         let lines = dialog.textarea.lines();
         let sep_line = &lines[lines.len() - 2];
@@ -376,7 +397,12 @@ mod tests {
             .map(|i| format!("Line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut dialog = CommentDialog::new(Some(&text), CommentType::Line, Addr(0x1000));
+        let mut dialog = CommentDialog::new(
+            Some(&text),
+            CommentType::Line,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 

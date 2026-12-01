@@ -1,12 +1,13 @@
 //! Undoable state mutation commands and the [`UndoStack`] history manager.
 //!
 //! Defines [`Command`] variants for all user-facing [`AppState`] edits, including labels,
-//! comments, block types, scopes, enums, and Tier 1/Tier 2 symbolic offsets. [`UndoStack`]
-//! manages chronological undo and redo history.
+//! comments, block types, scopes, address regions, target pins, enums, and Tier 1/Tier 2
+//! symbolic offsets. [`UndoStack`] manages chronological undo and redo history.
 
 use crate::analyzer;
 use crate::state::{
-    Addr, AppState, BlockType, EnumDefinition, ImmediateFormat, Label, SymbolicOffset, XRef,
+    Addr, AddressRegion, AppState, BlockType, EnumDefinition, ImmediateFormat, Label, Location,
+    RegionId, SymbolicOffset, TargetSpace, XRef,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -24,55 +25,59 @@ pub enum Command {
         /// Previous block types in `range` for undo.
         old_types: Vec<BlockType>,
     },
-    /// Sets or removes labels at `address`.
+    /// Sets or removes labels at `location`.
     SetLabel {
-        /// Target 6502 memory address.
-        address: Addr,
-        /// Replacement label list, or `None` to remove all labels at `address`.
+        /// Target [`Location`].
+        location: Location,
+        /// Replacement label list, or `None` to remove all labels at `location`.
         new_label: Option<Vec<Label>>,
-        /// Previous label list at `address` for undo.
+        /// Previous label list at `location` for undo.
         old_label: Option<Vec<Label>>,
     },
     /// Replaces labels and cross-references with the output of an analysis pass.
     SetAnalysisData {
-        /// Replacement label map indexed by address.
-        labels: BTreeMap<Addr, Vec<Label>>,
-        /// Replacement cross-reference map indexed by target address.
-        cross_refs: BTreeMap<Addr, Vec<XRef>>,
+        /// Replacement label map indexed by [`Location`].
+        labels: BTreeMap<Location, Vec<Label>>,
+        /// Replacement cross-reference map indexed by target [`Location`].
+        cross_refs: BTreeMap<Location, Vec<XRef>>,
+        /// Replacement physical `PreLabel` cross-reference map indexed by [`RegionId`].
+        pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
         /// Previous label map for undo.
-        old_labels: BTreeMap<Addr, Vec<Label>>,
+        old_labels: BTreeMap<Location, Vec<Label>>,
         /// Previous cross-reference map for undo.
-        old_cross_refs: BTreeMap<Addr, Vec<XRef>>,
+        old_cross_refs: BTreeMap<Location, Vec<XRef>>,
+        /// Previous physical `PreLabel` cross-reference map for undo.
+        old_pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
     },
-    /// Sets or removes a user side comment at `address`.
+    /// Sets or removes a user side comment at `location`.
     SetUserSideComment {
-        /// Target 6502 memory address.
-        address: Addr,
+        /// Target [`Location`].
+        location: Location,
         /// New side comment text, or `None` to clear the comment.
         new_comment: Option<String>,
         /// Previous side comment text for undo.
         old_comment: Option<String>,
     },
-    /// Sets or removes a user line comment above `address`.
+    /// Sets or removes a user line comment above `location`.
     SetUserLineComment {
-        /// Target 6502 memory address.
-        address: Addr,
+        /// Target [`Location`].
+        location: Location,
         /// New line comment text, or `None` to clear the comment.
         new_comment: Option<String>,
         /// Previous line comment text for undo.
         old_comment: Option<String>,
     },
-    /// Changes the base load address (`origin`) of the binary.
+    /// Changes the base load address (`base_origin`) of the binary.
     ChangeOrigin {
-        /// New 16-bit origin address.
+        /// New 16-bit base origin address.
         new_origin: Addr,
-        /// Previous 16-bit origin address for undo.
+        /// Previous 16-bit base origin address for undo.
         old_origin: Addr,
     },
-    /// Sets or clears the [`ImmediateFormat`] display override at `address`.
+    /// Sets or clears the [`ImmediateFormat`] display override at `location`.
     SetImmediateFormat {
-        /// Target instruction address.
-        address: Addr,
+        /// Target instruction [`Location`].
+        location: Location,
         /// New immediate operand format, or `None` to use default formatting.
         new_format: Option<ImmediateFormat>,
         /// Previous immediate operand format for undo.
@@ -88,61 +93,70 @@ pub enum Command {
         /// Inclusive `(start_offset, end_offset)` byte range to expand.
         range: (usize, usize),
     },
-    /// Toggles a virtual block splitter at `address`.
+    /// Toggles a virtual block splitter at `location`.
     ToggleSplitter {
-        /// Target 6502 memory address.
-        address: Addr,
+        /// Target [`Location`].
+        location: Location,
     },
-    /// Imports a batch of `(Addr, Label)` pairs from an external symbol source.
+    /// Imports a batch of `(Location, Label)` pairs from an external symbol source.
     ImportLabels {
-        /// Imported `(address, label)` pairs.
-        new_labels: Vec<(Addr, Label)>,
+        /// Imported `(location, label)` pairs.
+        new_labels: Vec<(Location, Label)>,
         /// Snapshot of `state.labels` before the import for undo.
-        old_labels: BTreeMap<Addr, Vec<Label>>,
+        old_labels: BTreeMap<Location, Vec<Label>>,
     },
-    /// Adds or updates a lexical scope spanning `start..=end`.
+    /// Adds or updates a lexical scope spanning `start..=end` byte offsets.
     AddScope {
-        /// Inclusive start address of the scope.
-        start: Addr,
-        /// Inclusive end address of the scope.
-        end: Addr,
-        /// Previous end address at `start` for undo.
-        old_end: Option<Addr>,
+        /// Inclusive start byte offset of the scope.
+        start: usize,
+        /// Inclusive end byte offset of the scope.
+        end: usize,
+        /// Previous end byte offset at `start` for undo.
+        old_end: Option<usize>,
     },
-    /// Removes the lexical scope that starts at `address`.
+    /// Removes the lexical scope that starts at byte offset `start`.
     RemoveScope {
-        /// Start address of the scope to remove.
-        address: Addr,
-        /// Previous end address of the removed scope for undo.
-        old_end: Addr,
+        /// Start byte offset of the scope to remove.
+        start: usize,
+        /// Previous end byte offset of the removed scope for undo.
+        old_end: usize,
     },
-    /// Sets or clears a named bookmark at `address`.
+    /// Sets or clears a named bookmark at `location`.
     SetBookmark {
-        /// Target 6502 memory address.
-        address: Addr,
+        /// Target [`Location`].
+        location: Location,
         /// Bookmark name, or `None` to remove the bookmark.
         new_name: Option<String>,
         /// Previous bookmark name for undo.
         old_name: Option<String>,
     },
-    /// Adds or removes `address` from the user-excluded system label set.
+    /// Adds or removes `location` from the user-excluded system label set.
     SetUserExcludedAddress {
-        /// Target 6502 memory address.
-        address: Addr,
-        /// `true` to exclude `address`, or `false` to restore it.
+        /// Target [`Location`].
+        location: Location,
+        /// `true` to exclude `location`, or `false` to restore it.
         add: bool,
         /// Previous label map before exclusion for undo.
-        old_labels: BTreeMap<Addr, Vec<Label>>,
+        old_labels: BTreeMap<Location, Vec<Label>>,
         /// Previous cross-reference map before exclusion for undo.
-        old_cross_refs: BTreeMap<Addr, Vec<XRef>>,
+        old_cross_refs: BTreeMap<Location, Vec<XRef>>,
+        /// Previous physical `PreLabel` cross-reference map before exclusion for undo.
+        old_pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
     },
-    /// Sets or clears an [`EnumDefinition`] operand annotation at `address`.
+    /// Updates `state.user_excluded_addresses` in bulk without triggering per-item re-analysis.
+    UpdateUserExcludedAddresses {
+        /// Locations inserted into `user_excluded_addresses` (not previously present).
+        added: Vec<Location>,
+        /// Locations removed from `user_excluded_addresses` (previously present).
+        removed: Vec<Location>,
+    },
+    /// Sets or clears an [`EnumDefinition`] operand annotation at `location`.
     SetEnumUsage {
-        /// Target instruction address.
-        address: Addr,
+        /// Target instruction [`Location`].
+        location: Location,
         /// Enum name to apply, or `None` to clear.
         new_enum: Option<String>,
-        /// Previous enum name at `address` for undo.
+        /// Previous enum name at `location` for undo.
         old_enum: Option<String>,
     },
     /// Creates, updates, or deletes a project [`EnumDefinition`].
@@ -154,31 +168,51 @@ pub enum Command {
         /// Previous enum definition for undo.
         old_definition: Option<EnumDefinition>,
     },
-    /// Sets or clears a Tier 1 per-site operand [`SymbolicOffset`] at `address`.
+    /// Sets or clears a Tier 1 per-site operand [`SymbolicOffset`] at `location`.
     ///
     /// Both [`Command::apply`] and [`Command::undo`] normalize any `Some(sym)` with
     /// `sym.offset == 0` to `None` so [`AnnotationManager`](crate::state::AnnotationManager)
     /// prunes empty entries automatically.
     SetOperandOffset {
-        /// Referencing instruction or address-table entry address.
-        address: Addr,
+        /// Referencing instruction or address-table entry [`Location`].
+        location: Location,
         /// Replacement per-site operand offset, or `None` to clear.
         new_offset: Option<SymbolicOffset>,
-        /// Previous per-site operand offset at `address` for undo.
+        /// Previous per-site operand offset at `location` for undo.
         old_offset: Option<SymbolicOffset>,
     },
-    /// Sets or clears a Tier 2 global target-address [`SymbolicOffset`] at `address`.
+    /// Sets or clears a Tier 2 global target-location [`SymbolicOffset`] at `location`.
     ///
     /// Both [`Command::apply`] and [`Command::undo`] normalize any `Some(sym)` with
     /// `sym.offset == 0` to `None` so [`AnnotationManager`](crate::state::AnnotationManager)
     /// prunes empty entries automatically.
     SetAddressOffset {
-        /// Target 6502 memory address bound globally to `base +/- offset`.
-        address: Addr,
+        /// Target [`Location`] bound globally to `base +/- offset`.
+        location: Location,
         /// Replacement global address offset, or `None` to clear.
         new_offset: Option<SymbolicOffset>,
-        /// Previous global address offset at `address` for undo.
+        /// Previous global address offset at `location` for undo.
         old_offset: Option<SymbolicOffset>,
+    },
+    /// Adds a validated [`AddressRegion`] to [`AppState::address_map`].
+    AddAddressRegion(AddressRegion),
+    /// Updates an existing [`AddressRegion`] in [`AppState::address_map`].
+    UpdateAddressRegion {
+        /// Previous region definition for undo.
+        old: AddressRegion,
+        /// Replacement region definition.
+        new: AddressRegion,
+    },
+    /// Removes an existing [`AddressRegion`] from [`AppState::address_map`].
+    RemoveAddressRegion(AddressRegion),
+    /// Pins or clears an explicit [`TargetSpace`] override at referencing site `site`.
+    SetTargetRegion {
+        /// Referencing instruction or pointer [`Location`].
+        site: Location,
+        /// New [`TargetSpace`] override, or `None` to clear.
+        new_target: Option<TargetSpace>,
+        /// Previous [`TargetSpace`] override for undo.
+        old_target: Option<TargetSpace>,
     },
     /// Executes a sequence of commands as one atomic undoable action.
     Batch(Vec<Command>),
@@ -210,70 +244,75 @@ impl Command {
                     let result = analyzer::analyze(state);
                     state.labels = result.labels;
                     state.cross_refs = result.cross_refs;
+                    state.pre_label_xrefs = result.pre_label_xrefs;
                 }
             }
             Command::SetLabel {
-                address,
+                location,
                 new_label,
                 old_label: _,
             } => {
                 if let Some(label) = new_label.as_ref().filter(|v| !v.is_empty()) {
-                    state.labels.insert(*address, label.clone());
+                    state.labels.insert(*location, label.clone());
                 } else {
-                    state.labels.remove(address);
+                    state.labels.remove(location);
                 }
             }
             Command::SetAnalysisData {
                 labels,
                 cross_refs,
+                pre_label_xrefs,
                 old_labels: _,
                 old_cross_refs: _,
+                old_pre_label_xrefs: _,
             } => {
                 state.labels = labels.clone();
                 state.cross_refs = cross_refs.clone();
+                state.pre_label_xrefs = pre_label_xrefs.clone();
             }
             Command::SetUserSideComment {
-                address,
+                location,
                 new_comment,
                 old_comment: _,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.user_side_comment.clone_from(new_comment));
+                    .update(*location, |e| e.user_side_comment.clone_from(new_comment));
             }
             Command::SetUserLineComment {
-                address,
+                location,
                 new_comment,
                 old_comment: _,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.user_line_comment.clone_from(new_comment));
+                    .update(*location, |e| e.user_line_comment.clone_from(new_comment));
             }
             Command::ChangeOrigin {
                 new_origin,
                 old_origin: _,
             } => {
-                state.origin = *new_origin;
+                state.set_origin(*new_origin);
+                state.load_system_assets();
             }
             Command::SetImmediateFormat {
-                address,
+                location,
                 new_format,
                 old_format: _,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.immediate_format = *new_format);
+                    .update(*location, |e| e.immediate_format = *new_format);
             }
-            Command::ToggleSplitter { address } => {
-                state.toggle_splitter(*address);
+            Command::ToggleSplitter { location } => {
+                state.toggle_splitter_at(*location);
             }
             Command::ImportLabels {
                 new_labels,
                 old_labels: _,
             } => {
-                for (addr, label) in new_labels {
-                    let labels = state.labels.entry(*addr).or_default();
+                for (loc, label) in new_labels {
+                    let labels = state.labels.entry(*loc).or_default();
                     if !labels
                         .iter()
                         .any(|l| l.name == label.name && l.kind == label.kind)
@@ -283,52 +322,66 @@ impl Command {
                 }
             }
             Command::SetBookmark {
-                address,
+                location,
                 new_name,
                 old_name: _,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.bookmark.clone_from(new_name));
+                    .update(*location, |e| e.bookmark.clone_from(new_name));
             }
             Command::SetUserExcludedAddress {
-                address,
+                location,
                 add,
                 old_labels: _,
                 old_cross_refs: _,
+                old_pre_label_xrefs: _,
             } => {
                 if *add {
-                    state.user_excluded_addresses.insert(*address);
+                    state.user_excluded_addresses.insert(*location);
                 } else {
-                    state.user_excluded_addresses.remove(address);
+                    state.user_excluded_addresses.remove(location);
                 }
                 state.load_system_assets();
                 let result = analyzer::analyze(state);
                 state.labels = result.labels;
                 state.cross_refs = result.cross_refs;
+                state.pre_label_xrefs = result.pre_label_xrefs;
                 state.disassemble();
+            }
+            Command::UpdateUserExcludedAddresses { added, removed } => {
+                for loc in removed {
+                    state.user_excluded_addresses.remove(loc);
+                }
+                for loc in added {
+                    state.user_excluded_addresses.insert(*loc);
+                }
+                if !added.is_empty() || !removed.is_empty() {
+                    state.load_system_assets();
+                }
             }
             Command::AddScope {
                 start,
                 end,
                 old_end: _,
             } => {
-                state.annotations.update(*start, |e| e.scope = Some(*end));
+                state
+                    .annotations
+                    .update(Location::Offset(*start), |e| e.scope = Some(*end));
             }
-            Command::RemoveScope {
-                address,
-                old_end: _,
-            } => {
-                state.annotations.update(*address, |e| e.scope = None);
+            Command::RemoveScope { start, old_end: _ } => {
+                state
+                    .annotations
+                    .update(Location::Offset(*start), |e| e.scope = None);
             }
             Command::SetEnumUsage {
-                address,
+                location,
                 new_enum,
                 old_enum: _,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.enum_usage.clone_from(new_enum));
+                    .update(*location, |e| e.enum_usage.clone_from(new_enum));
             }
             Command::SetEnumDefinition {
                 name,
@@ -342,24 +395,45 @@ impl Command {
                 }
             }
             Command::SetOperandOffset {
-                address,
+                location,
                 new_offset,
                 old_offset: _,
             } => {
                 let normalized = new_offset.filter(|s| s.offset != 0);
                 state
                     .annotations
-                    .update(*address, |e| e.operand_offset = normalized);
+                    .update(*location, |e| e.operand_offset = normalized);
             }
             Command::SetAddressOffset {
-                address,
+                location,
                 new_offset,
                 old_offset: _,
             } => {
                 let normalized = new_offset.filter(|s| s.offset != 0);
                 state
                     .annotations
-                    .update(*address, |e| e.address_offset = normalized);
+                    .update(*location, |e| e.address_offset = normalized);
+            }
+            Command::AddAddressRegion(region) => {
+                state.address_map.insert_region_sorted(region.clone());
+                state.load_system_assets();
+            }
+            Command::UpdateAddressRegion { old: _, new } => {
+                state.address_map.replace_region(new.clone());
+                state.load_system_assets();
+            }
+            Command::RemoveAddressRegion(region) => {
+                state.address_map.remove_region(region.id);
+                state.load_system_assets();
+            }
+            Command::SetTargetRegion {
+                site,
+                new_target,
+                old_target: _,
+            } => {
+                state
+                    .annotations
+                    .update(*site, |e| e.target_region = *new_target);
             }
             Command::Batch(commands) => {
                 for command in commands {
@@ -389,60 +463,65 @@ impl Command {
                     let result = analyzer::analyze(state);
                     state.labels = result.labels;
                     state.cross_refs = result.cross_refs;
+                    state.pre_label_xrefs = result.pre_label_xrefs;
                 }
             }
             Command::SetLabel {
-                address,
+                location,
                 new_label: _,
                 old_label,
             } => {
                 if let Some(label) = old_label.as_ref().filter(|v| !v.is_empty()) {
-                    state.labels.insert(*address, label.clone());
+                    state.labels.insert(*location, label.clone());
                 } else {
-                    state.labels.remove(address);
+                    state.labels.remove(location);
                 }
             }
             Command::SetAnalysisData {
                 labels: _,
                 cross_refs: _,
+                pre_label_xrefs: _,
                 old_labels,
                 old_cross_refs,
+                old_pre_label_xrefs,
             } => {
                 state.labels = old_labels.clone();
                 state.cross_refs = old_cross_refs.clone();
+                state.pre_label_xrefs = old_pre_label_xrefs.clone();
             }
             Command::SetUserSideComment {
-                address,
+                location,
                 new_comment: _,
                 old_comment,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.user_side_comment.clone_from(old_comment));
+                    .update(*location, |e| e.user_side_comment.clone_from(old_comment));
             }
             Command::SetUserLineComment {
-                address,
+                location,
                 new_comment: _,
                 old_comment,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.user_line_comment.clone_from(old_comment));
+                    .update(*location, |e| e.user_line_comment.clone_from(old_comment));
             }
             Command::ChangeOrigin {
                 new_origin: _,
                 old_origin,
             } => {
-                state.origin = *old_origin;
+                state.set_origin(*old_origin);
+                state.load_system_assets();
             }
             Command::SetImmediateFormat {
-                address,
+                location,
                 new_format: _,
                 old_format,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.immediate_format = *old_format);
+                    .update(*location, |e| e.immediate_format = *old_format);
             }
             Command::CollapseBlock { range } => {
                 state.collapsed_blocks.retain(|r| r != range);
@@ -452,67 +531,82 @@ impl Command {
                     state.collapsed_blocks.push(*range);
                 }
             }
-            Command::ToggleSplitter { address } => {
-                state.toggle_splitter(*address);
+            Command::ToggleSplitter { location } => {
+                state.toggle_splitter_at(*location);
             }
             Command::ImportLabels {
                 new_labels,
                 old_labels,
             } => {
-                let affected_addrs: HashSet<Addr> = new_labels.iter().map(|(a, _)| *a).collect();
-                for addr in affected_addrs {
-                    if let Some(labels) = old_labels.get(&addr).filter(|v| !v.is_empty()) {
-                        state.labels.insert(addr, labels.clone());
+                let affected_locs: HashSet<Location> = new_labels.iter().map(|(l, _)| *l).collect();
+                for loc in affected_locs {
+                    if let Some(labels) = old_labels.get(&loc).filter(|v| !v.is_empty()) {
+                        state.labels.insert(loc, labels.clone());
                     } else {
-                        state.labels.remove(&addr);
+                        state.labels.remove(&loc);
                     }
                 }
             }
             Command::SetBookmark {
-                address,
+                location,
                 new_name: _,
                 old_name,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.bookmark.clone_from(old_name));
+                    .update(*location, |e| e.bookmark.clone_from(old_name));
             }
             Command::SetUserExcludedAddress {
-                address,
+                location,
                 add,
                 old_labels,
                 old_cross_refs,
+                old_pre_label_xrefs,
             } => {
                 if *add {
-                    state.user_excluded_addresses.remove(address);
+                    state.user_excluded_addresses.remove(location);
                 } else {
-                    state.user_excluded_addresses.insert(*address);
+                    state.user_excluded_addresses.insert(*location);
                 }
                 state.load_system_assets();
                 state.labels = old_labels.clone();
                 state.cross_refs = old_cross_refs.clone();
+                state.pre_label_xrefs = old_pre_label_xrefs.clone();
                 state.disassemble();
+            }
+            Command::UpdateUserExcludedAddresses { added, removed } => {
+                for loc in added {
+                    state.user_excluded_addresses.remove(loc);
+                }
+                for loc in removed {
+                    state.user_excluded_addresses.insert(*loc);
+                }
+                if !added.is_empty() || !removed.is_empty() {
+                    state.load_system_assets();
+                }
             }
             Command::AddScope {
                 start,
                 end: _,
                 old_end,
             } => {
-                state.annotations.update(*start, |e| e.scope = *old_end);
-            }
-            Command::RemoveScope { address, old_end } => {
                 state
                     .annotations
-                    .update(*address, |e| e.scope = Some(*old_end));
+                    .update(Location::Offset(*start), |e| e.scope = *old_end);
+            }
+            Command::RemoveScope { start, old_end } => {
+                state
+                    .annotations
+                    .update(Location::Offset(*start), |e| e.scope = Some(*old_end));
             }
             Command::SetEnumUsage {
-                address,
+                location,
                 new_enum: _,
                 old_enum,
             } => {
                 state
                     .annotations
-                    .update(*address, |e| e.enum_usage.clone_from(old_enum));
+                    .update(*location, |e| e.enum_usage.clone_from(old_enum));
             }
             Command::SetEnumDefinition {
                 name,
@@ -526,24 +620,45 @@ impl Command {
                 }
             }
             Command::SetOperandOffset {
-                address,
+                location,
                 new_offset: _,
                 old_offset,
             } => {
                 let normalized = old_offset.filter(|s| s.offset != 0);
                 state
                     .annotations
-                    .update(*address, |e| e.operand_offset = normalized);
+                    .update(*location, |e| e.operand_offset = normalized);
             }
             Command::SetAddressOffset {
-                address,
+                location,
                 new_offset: _,
                 old_offset,
             } => {
                 let normalized = old_offset.filter(|s| s.offset != 0);
                 state
                     .annotations
-                    .update(*address, |e| e.address_offset = normalized);
+                    .update(*location, |e| e.address_offset = normalized);
+            }
+            Command::AddAddressRegion(region) => {
+                state.address_map.remove_region(region.id);
+                state.load_system_assets();
+            }
+            Command::UpdateAddressRegion { old, new: _ } => {
+                state.address_map.replace_region(old.clone());
+                state.load_system_assets();
+            }
+            Command::RemoveAddressRegion(region) => {
+                state.address_map.insert_region_sorted(region.clone());
+                state.load_system_assets();
+            }
+            Command::SetTargetRegion {
+                site,
+                new_target: _,
+                old_target,
+            } => {
+                state
+                    .annotations
+                    .update(*site, |e| e.target_region = *old_target);
             }
             Command::Batch(commands) => {
                 for command in commands.iter().rev() {
@@ -682,11 +797,9 @@ mod tests {
     #[test]
     fn test_undo_stack_push_undo_redo() {
         let mut app_state = AppState::new();
-        // Setup initial state: 10 lines of Code
-        app_state.raw_data = vec![0xEA; 10]; // NOPs
+        app_state.raw_data = vec![0xEA; 10];
         app_state.block_types = vec![BlockType::Code; 10];
 
-        // Action: Change first 5 bytes to DataByte
         let range = 0..5;
         let old_types = vec![BlockType::Code; 5];
         let command = Command::SetBlockType {
@@ -698,40 +811,34 @@ mod tests {
         command.apply(&mut app_state);
         app_state.undo_stack.push(command);
 
-        // Verify application
         assert_eq!(&app_state.block_types[0..5], &[BlockType::DataByte; 5]);
         assert_eq!(&app_state.block_types[5..10], &[BlockType::Code; 5]);
 
-        // Undo
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.undo(&mut app_state);
         app_state.undo_stack = stack;
 
-        // Verify Undo
         assert_eq!(&app_state.block_types[0..10], &[BlockType::Code; 10]);
 
-        // Redo
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.redo(&mut app_state);
         app_state.undo_stack = stack;
 
-        // Verify Redo
         assert_eq!(&app_state.block_types[0..5], &[BlockType::DataByte; 5]);
     }
 
     #[test]
     fn test_label_undo_redo() {
         let mut app_state = AppState::new();
-        let address = Addr(0x1000);
+        let location = Location::Offset(0);
 
-        // Action 1: Set Label
         let label = Label {
             name: "Start".to_string(),
             kind: LabelKind::User,
             label_type: LabelType::UserDefined,
         };
         let command = Command::SetLabel {
-            address,
+            location,
             new_label: Some(vec![label.clone()]),
             old_label: None,
         };
@@ -740,24 +847,22 @@ mod tests {
         app_state.undo_stack.push(command);
 
         assert_eq!(
-            app_state.labels.get(&address).map(Vec::as_slice),
+            app_state.labels.get(&location).map(Vec::as_slice),
             Some(slice::from_ref(&label))
         );
 
-        // Undo
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.undo(&mut app_state);
         app_state.undo_stack = stack;
 
-        assert!(!app_state.labels.contains_key(&address));
+        assert!(!app_state.labels.contains_key(&location));
 
-        // Redo
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.redo(&mut app_state);
         app_state.undo_stack = stack;
 
         assert_eq!(
-            app_state.labels.get(&address).map(Vec::as_slice),
+            app_state.labels.get(&location).map(Vec::as_slice),
             Some(slice::from_ref(&label))
         );
     }
@@ -765,7 +870,7 @@ mod tests {
     #[test]
     fn test_dynamic_label_update() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         let data = vec![0x4C, 0x05, 0x10, 0xEA, 0xEA, 0xEA];
         app_state.raw_data = data;
         app_state.block_types = vec![BlockType::Code; 6];
@@ -774,11 +879,12 @@ mod tests {
         app_state.labels = result.labels;
         app_state.cross_refs = result.cross_refs;
 
-        assert!(app_state.labels.contains_key(&Addr(0x1005)));
+        let target_loc = Location::Offset(5);
+        assert!(app_state.labels.contains_key(&target_loc));
         assert_eq!(
             app_state
                 .cross_refs
-                .get(&Addr(0x1005))
+                .get(&target_loc)
                 .expect("cross-references at $1005 should exist")
                 .len(),
             1
@@ -786,7 +892,7 @@ mod tests {
         assert_eq!(
             app_state
                 .labels
-                .get(&Addr(0x1005))
+                .get(&target_loc)
                 .expect("labels at $1005 should exist")
                 .first()
                 .expect("at least one label at $1005 should exist")
@@ -805,17 +911,17 @@ mod tests {
         command.apply(&mut app_state);
         app_state.undo_stack.push(command);
 
-        assert!(!app_state.labels.contains_key(&Addr(0x1005)));
+        assert!(!app_state.labels.contains_key(&target_loc));
 
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.undo(&mut app_state);
         app_state.undo_stack = stack;
 
-        assert!(app_state.labels.contains_key(&Addr(0x1005)));
+        assert!(app_state.labels.contains_key(&target_loc));
         assert_eq!(
             app_state
                 .cross_refs
-                .get(&Addr(0x1005))
+                .get(&target_loc)
                 .expect("cross-references at $1005 should exist")
                 .len(),
             1
@@ -825,11 +931,11 @@ mod tests {
     #[test]
     fn test_user_line_comment_undo_redo() {
         let mut app_state = AppState::new();
-        let address = Addr(0x1000);
+        let location = Location::Offset(0);
 
         let comment = "Line Comment".to_string();
         let command = Command::SetUserLineComment {
-            address,
+            location,
             new_comment: Some(comment.clone()),
             old_comment: None,
         };
@@ -840,7 +946,7 @@ mod tests {
         assert_eq!(
             app_state
                 .annotations
-                .get(address)
+                .get(location)
                 .and_then(|e| e.user_line_comment.as_ref()),
             Some(&comment)
         );
@@ -849,7 +955,7 @@ mod tests {
         stack.undo(&mut app_state);
         app_state.undo_stack = stack;
 
-        assert!(app_state.annotations.get(address).is_none());
+        assert!(app_state.annotations.get(location).is_none());
 
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.redo(&mut app_state);
@@ -858,7 +964,7 @@ mod tests {
         assert_eq!(
             app_state
                 .annotations
-                .get(address)
+                .get(location)
                 .and_then(|e| e.user_line_comment.as_ref()),
             Some(&comment)
         );
@@ -867,15 +973,14 @@ mod tests {
     #[test]
     fn test_import_labels_undo_redo() {
         let mut app_state = AppState::new();
-        let address = Addr(0x1000);
+        let loc1 = Location::Offset(0);
+        let loc2 = Location::external_base(Addr(0x2000));
         let initial_label = Label {
             name: "Initial".to_string(),
             kind: LabelKind::User,
             label_type: LabelType::UserDefined,
         };
-        app_state
-            .labels
-            .insert(address, vec![initial_label.clone()]);
+        app_state.labels.insert(loc1, vec![initial_label.clone()]);
 
         let new_label1 = Label {
             name: "New1".to_string(),
@@ -888,11 +993,11 @@ mod tests {
             label_type: LabelType::UserDefined,
         };
 
-        let new_labels = vec![(Addr(0x1000), new_label1), (Addr(0x2000), new_label2)];
+        let new_labels = vec![(loc1, new_label1), (loc2, new_label2)];
 
         let mut old_labels = BTreeMap::new();
-        old_labels.insert(Addr(0x1000), vec![initial_label]);
-        old_labels.insert(Addr(0x2000), Vec::new());
+        old_labels.insert(loc1, vec![initial_label]);
+        old_labels.insert(loc2, Vec::new());
 
         let command = Command::ImportLabels {
             new_labels,
@@ -902,33 +1007,33 @@ mod tests {
         command.apply(&mut app_state);
         app_state.undo_stack.push(command);
 
-        let labels_1000 = app_state
+        let labels_1 = app_state
             .labels
-            .get(&Addr(0x1000))
-            .expect("labels at $1000 should exist");
-        assert_eq!(labels_1000.len(), 2);
-        assert!(labels_1000.iter().any(|l| l.name == "Initial"));
-        assert!(labels_1000.iter().any(|l| l.name == "New1"));
+            .get(&loc1)
+            .expect("labels at loc1 should exist");
+        assert_eq!(labels_1.len(), 2);
+        assert!(labels_1.iter().any(|l| l.name == "Initial"));
+        assert!(labels_1.iter().any(|l| l.name == "New1"));
 
-        let labels_2000 = app_state
+        let labels_2 = app_state
             .labels
-            .get(&Addr(0x2000))
-            .expect("labels at $2000 should exist");
-        assert_eq!(labels_2000.len(), 1);
-        assert_eq!(labels_2000[0].name, "New2");
+            .get(&loc2)
+            .expect("labels at loc2 should exist");
+        assert_eq!(labels_2.len(), 1);
+        assert_eq!(labels_2[0].name, "New2");
 
         let mut stack = mem::take(&mut app_state.undo_stack);
         stack.undo(&mut app_state);
         app_state.undo_stack = stack;
 
-        let labels_1000 = app_state
+        let labels_1 = app_state
             .labels
-            .get(&Addr(0x1000))
-            .expect("labels at $1000 should exist");
-        assert_eq!(labels_1000.len(), 1);
-        assert_eq!(labels_1000[0].name, "Initial");
+            .get(&loc1)
+            .expect("labels at loc1 should exist");
+        assert_eq!(labels_1.len(), 1);
+        assert_eq!(labels_1[0].name, "Initial");
 
-        if let Some(l) = app_state.labels.get(&Addr(0x2000)) {
+        if let Some(l) = app_state.labels.get(&loc2) {
             assert!(l.is_empty());
         }
 
@@ -936,23 +1041,23 @@ mod tests {
         stack.redo(&mut app_state);
         app_state.undo_stack = stack;
 
-        let labels_1000 = app_state
+        let labels_1 = app_state
             .labels
-            .get(&Addr(0x1000))
-            .expect("labels at $1000 should exist");
-        assert_eq!(labels_1000.len(), 2);
+            .get(&loc1)
+            .expect("labels at loc1 should exist");
+        assert_eq!(labels_1.len(), 2);
 
-        let labels_2000 = app_state
+        let labels_2 = app_state
             .labels
-            .get(&Addr(0x2000))
-            .expect("labels at $2000 should exist");
-        assert_eq!(labels_2000.len(), 1);
+            .get(&loc2)
+            .expect("labels at loc2 should exist");
+        assert_eq!(labels_2.len(), 1);
     }
 
     #[test]
     fn test_set_user_excluded_address_undo_redo() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         let data = vec![0x4C, 0x00, 0xE5];
         app_state.raw_data = data;
         app_state.block_types = vec![BlockType::Code; 3];
@@ -960,10 +1065,12 @@ mod tests {
         let result = analyzer::analyze(&app_state);
         app_state.labels = result.labels;
         app_state.cross_refs = result.cross_refs;
+        app_state.pre_label_xrefs = result.pre_label_xrefs;
         app_state.disassemble();
 
+        let ext_e500 = Location::external_base(Addr(0xE500));
         assert!(
-            app_state.labels.contains_key(&Addr(0xE500)),
+            app_state.labels.contains_key(&ext_e500),
             "Label at $E500 should exist before exclusion"
         );
         assert!(
@@ -973,21 +1080,23 @@ mod tests {
 
         let old_labels = app_state.labels.clone();
         let old_cross_refs = app_state.cross_refs.clone();
+        let old_pre_label_xrefs = app_state.pre_label_xrefs.clone();
         let command = Command::SetUserExcludedAddress {
-            address: Addr(0xE500),
+            location: ext_e500,
             add: true,
             old_labels,
             old_cross_refs,
+            old_pre_label_xrefs,
         };
         command.apply(&mut app_state);
         app_state.undo_stack.push(command);
 
         assert!(
-            app_state.user_excluded_addresses.contains(&Addr(0xE500)),
+            app_state.user_excluded_addresses.contains(&ext_e500),
             "user_excluded_addresses should contain $E500 after apply"
         );
         assert!(
-            !app_state.labels.contains_key(&Addr(0xE500)),
+            !app_state.labels.contains_key(&ext_e500),
             "Label at $E500 should be gone after exclusion"
         );
 
@@ -996,11 +1105,11 @@ mod tests {
         app_state.undo_stack = stack;
 
         assert!(
-            !app_state.user_excluded_addresses.contains(&Addr(0xE500)),
+            !app_state.user_excluded_addresses.contains(&ext_e500),
             "user_excluded_addresses should NOT contain $E500 after undo"
         );
         assert!(
-            app_state.labels.contains_key(&Addr(0xE500)),
+            app_state.labels.contains_key(&ext_e500),
             "Label at $E500 should be restored after undo"
         );
 
@@ -1009,11 +1118,11 @@ mod tests {
         app_state.undo_stack = stack;
 
         assert!(
-            app_state.user_excluded_addresses.contains(&Addr(0xE500)),
+            app_state.user_excluded_addresses.contains(&ext_e500),
             "user_excluded_addresses should contain $E500 after redo"
         );
         assert!(
-            !app_state.labels.contains_key(&Addr(0xE500)),
+            !app_state.labels.contains_key(&ext_e500),
             "Label at $E500 should be gone after redo"
         );
     }
@@ -1021,12 +1130,14 @@ mod tests {
     #[test]
     fn test_user_excluded_addresses_merged_in_load_system_assets() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA];
         app_state.block_types = vec![BlockType::Code; 1];
 
         app_state.settings.exclude_well_known_labels = false;
-        app_state.user_excluded_addresses.insert(Addr(0xFFD2));
+        app_state
+            .user_excluded_addresses
+            .insert(Location::external_base(Addr(0xFFD2)));
         app_state.load_system_assets();
 
         assert!(
@@ -1039,14 +1150,8 @@ mod tests {
     #[test]
     fn test_undo_stack_initial_state() {
         let stack = UndoStack::new();
-        assert!(
-            !stack.can_undo(),
-            "New UndoStack must have can_undo() == false"
-        );
-        assert!(
-            !stack.can_redo(),
-            "New UndoStack must have can_redo() == false"
-        );
+        assert!(!stack.can_undo());
+        assert!(!stack.can_redo());
         assert_eq!(stack.pointer(), 0);
     }
 
@@ -1054,16 +1159,10 @@ mod tests {
     fn test_undo_stack_can_undo_after_push() {
         let mut stack = UndoStack::new();
         stack.push(Command::ToggleSplitter {
-            address: Addr(0x1000),
+            location: Location::Offset(0),
         });
-        assert!(
-            stack.can_undo(),
-            "UndoStack must have can_undo() == true after push"
-        );
-        assert!(
-            !stack.can_redo(),
-            "UndoStack must have can_redo() == false after fresh push"
-        );
+        assert!(stack.can_undo());
+        assert!(!stack.can_redo());
         assert_eq!(stack.pointer(), 1);
     }
 
@@ -1071,34 +1170,22 @@ mod tests {
     fn test_undo_stack_can_redo_after_undo() {
         let mut stack = UndoStack::new();
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 256];
         state.block_types = vec![BlockType::Code; 256];
         state.disassemble();
 
         stack.push(Command::ToggleSplitter {
-            address: Addr(0x1000),
+            location: Location::Offset(0),
         });
         let _ = stack.undo(&mut state);
-        assert!(
-            !stack.can_undo(),
-            "can_undo() must be false after undoing sole command"
-        );
-        assert!(
-            stack.can_redo(),
-            "can_redo() must be true after undoing command"
-        );
+        assert!(!stack.can_undo());
+        assert!(stack.can_redo());
         assert_eq!(stack.pointer(), 0);
 
         let _ = stack.redo(&mut state);
-        assert!(
-            stack.can_undo(),
-            "can_undo() must be true after redoing command"
-        );
-        assert!(
-            !stack.can_redo(),
-            "can_redo() must be false after redoing last command"
-        );
+        assert!(stack.can_undo());
+        assert!(!stack.can_redo());
         assert_eq!(stack.pointer(), 1);
     }
 
@@ -1106,43 +1193,46 @@ mod tests {
     fn test_undo_stack_push_truncates_redo_history() {
         let mut stack = UndoStack::new();
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 256];
         state.block_types = vec![BlockType::Code; 256];
         state.disassemble();
 
         stack.push(Command::ToggleSplitter {
-            address: Addr(0x1000),
+            location: Location::Offset(0),
         });
         stack.push(Command::ToggleSplitter {
-            address: Addr(0x2000),
+            location: Location::Offset(16),
         });
 
         let _ = stack.undo(&mut state);
         assert!(stack.can_redo());
 
         stack.push(Command::ToggleSplitter {
-            address: Addr(0x3000),
+            location: Location::Offset(32),
         });
         assert!(stack.can_undo());
-        assert!(
-            !stack.can_redo(),
-            "Pushing new command must clear redo stack"
-        );
+        assert!(!stack.can_redo());
         assert_eq!(stack.pointer(), 2);
     }
 
     #[test]
     fn test_set_operand_offset_and_set_address_offset_commands_undo_redo_and_zero_norm() {
-        use crate::state::{Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset};
+        use crate::state::{
+            Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
+        };
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: STA $FC (85 FC), $1002: LDA $1FFF,X (BD FF 1F)
         state.raw_data = vec![0x85, 0xFC, 0xBD, 0xFF, 0x1F];
         state.block_types = vec![BlockType::Code; 5];
+        let loc_fb = Location::external_base(Addr(0x00FB));
+        let loc_fc = Location::external_base(Addr(0x00FC));
+        let loc_2000 = Location::external_base(Addr(0x2000));
+        let loc_1002 = Location::Offset(2);
         state.labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -1150,7 +1240,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x2000),
+            loc_2000,
             vec![Label {
                 name: "table_2000".to_string(),
                 kind: LabelKind::User,
@@ -1161,12 +1251,12 @@ mod tests {
 
         // 1. Apply SetOperandOffset at $1002: None -> Some(table_2000 - 1)
         let op_sym = SymbolicOffset {
-            base: Addr(0x2000),
+            base: SymbolicOffsetBase::Location(loc_2000),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
         let cmd_op_set = Command::SetOperandOffset {
-            address: Addr(0x1002),
+            location: loc_1002,
             new_offset: Some(op_sym),
             old_offset: None,
         };
@@ -1176,7 +1266,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1002))
+                .get(loc_1002)
                 .and_then(|e| e.operand_offset),
             Some(op_sym)
         );
@@ -1189,9 +1279,9 @@ mod tests {
 
         // 2. Apply SetOperandOffset with offset == 0 -> normalizes to None and prunes entry
         let cmd_op_zero = Command::SetOperandOffset {
-            address: Addr(0x1002),
+            location: loc_1002,
             new_offset: Some(SymbolicOffset {
-                base: Addr(0x1FFF),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x1FFF))),
                 offset: 0,
                 radix: OffsetRadix::Decimal,
             }),
@@ -1200,7 +1290,7 @@ mod tests {
         cmd_op_zero.apply(&mut state);
         state.undo_stack.push(cmd_op_zero);
         state.disassemble();
-        assert!(state.annotations.get(Addr(0x1002)).is_none());
+        assert!(state.annotations.get(loc_1002).is_none());
 
         // Undo -> restores Some(table_2000 - 1) and refreshes disassembly
         let mut stack = mem::take(&mut state.undo_stack);
@@ -1209,7 +1299,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1002))
+                .get(loc_1002)
                 .and_then(|e| e.operand_offset),
             Some(op_sym)
         );
@@ -1224,7 +1314,7 @@ mod tests {
         let mut stack = mem::take(&mut state.undo_stack);
         assert_eq!(stack.redo(&mut state).as_deref(), Some("Redone"));
         state.undo_stack = stack;
-        assert!(state.annotations.get(Addr(0x1002)).is_none());
+        assert!(state.annotations.get(loc_1002).is_none());
         let line_1002 = state
             .disassembly
             .iter()
@@ -1234,12 +1324,12 @@ mod tests {
 
         // 3. Apply SetAddressOffset at $00FC: None -> Some(zp_ptr + 1) -> Some(offset: 0)
         let addr_sym = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(loc_fb),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
         let cmd_addr_set = Command::SetAddressOffset {
-            address: Addr(0x00FC),
+            location: loc_fc,
             new_offset: Some(addr_sym),
             old_offset: None,
         };
@@ -1247,10 +1337,7 @@ mod tests {
         state.undo_stack.push(cmd_addr_set);
         state.disassemble();
         assert_eq!(
-            state
-                .annotations
-                .get(Addr(0x00FC))
-                .and_then(|e| e.address_offset),
+            state.annotations.get(loc_fc).and_then(|e| e.address_offset),
             Some(addr_sym)
         );
         let line_1000 = state
@@ -1261,9 +1348,9 @@ mod tests {
         assert_eq!(line_1000.operand, "zp_ptr + 1");
 
         let cmd_addr_zero = Command::SetAddressOffset {
-            address: Addr(0x00FC),
+            location: loc_fc,
             new_offset: Some(SymbolicOffset {
-                base: Addr(0x00FC),
+                base: SymbolicOffsetBase::Location(loc_fc),
                 offset: 0,
                 radix: OffsetRadix::Decimal,
             }),
@@ -1272,17 +1359,14 @@ mod tests {
         cmd_addr_zero.apply(&mut state);
         state.undo_stack.push(cmd_addr_zero);
         state.disassemble();
-        assert!(state.annotations.get(Addr(0x00FC)).is_none());
+        assert!(state.annotations.get(loc_fc).is_none());
 
         // Undo -> restores Some(zp_ptr + 1) and refreshes disassembly
         let mut stack = mem::take(&mut state.undo_stack);
         assert_eq!(stack.undo(&mut state).as_deref(), Some("Undone"));
         state.undo_stack = stack;
         assert_eq!(
-            state
-                .annotations
-                .get(Addr(0x00FC))
-                .and_then(|e| e.address_offset),
+            state.annotations.get(loc_fc).and_then(|e| e.address_offset),
             Some(addr_sym)
         );
         let line_1000 = state
@@ -1296,7 +1380,7 @@ mod tests {
         let mut stack = mem::take(&mut state.undo_stack);
         assert_eq!(stack.redo(&mut state).as_deref(), Some("Redone"));
         state.undo_stack = stack;
-        assert!(state.annotations.get(Addr(0x00FC)).is_none());
+        assert!(state.annotations.get(loc_fc).is_none());
         let line_1000 = state
             .disassembly
             .iter()

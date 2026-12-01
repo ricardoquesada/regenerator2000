@@ -84,6 +84,10 @@ pub struct ViceState {
     pub live_memory: Option<Vec<u8>>,
     /// Start address corresponding to `live_memory[0]`.
     pub live_memory_start: u16,
+    /// Monotonic `MEMORY_GET` request ID for the latest in-flight live-disassembly fetch.
+    pub pending_live_memory_request_id: u32,
+    /// Start address requested for [`Self::pending_live_memory_request_id`].
+    pub pending_live_memory_start: u16,
 
     /// Stack page snapshot (`$0100`–`$01FF`).
     pub stack_memory: Option<Vec<u8>>,
@@ -113,6 +117,12 @@ pub struct ViceState {
     /// Checkpoint ID from the latest hit notification.
     pub last_hit_checkpoint_id: Option<u32>,
 
+    /// Resolved file offset matching the current live `pc` across overlays/base space.
+    pub active_pc_offset: Option<usize>,
+
+    /// Status banner shown when `pc` matches 0 or 2+ overlays without a unique RAM match.
+    pub ambiguous_pc_status: Option<String>,
+
     /// State snapshot from the previous CPU stop, used to highlight changed values.
     pub previous: Option<Box<ViceState>>,
 }
@@ -139,6 +149,8 @@ impl ViceState {
             running: false,
             live_memory: None,
             live_memory_start: 0,
+            pending_live_memory_request_id: 999,
+            pending_live_memory_start: 0,
             stack_memory: None,
             io_memory: None,
             zp00_01: None,
@@ -149,6 +161,8 @@ impl ViceState {
             temporary_breakpoints: Vec::new(),
             stop_reason: None,
             last_hit_checkpoint_id: None,
+            active_pc_offset: None,
+            ambiguous_pc_status: None,
             previous: None,
         }
     }

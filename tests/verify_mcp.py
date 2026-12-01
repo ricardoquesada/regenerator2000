@@ -1,8 +1,12 @@
-import requests
+from collections.abc import Iterable, Sequence, Set as AbstractSet
+import dataclasses
 import json
 import sys
-import time
 import threading
+import time
+from typing import Any
+
+import requests
 
 BASE_URL = "http://localhost:3000/mcp"
 
@@ -283,6 +287,10 @@ EXPECTED_TOOLS = {
     "r2000_unpack_binary",
     "r2000_disassemble",
     "r2000_set_symbolic_offset",
+    "r2000_list_regions",
+    "r2000_set_region",
+    "r2000_remove_region",
+    "r2000_set_target_region",
 }
 
 REMOVED_TOOLS = {
@@ -314,24 +322,73 @@ REMOVED_TOOLS = {
 # Tests
 # ---------------------------------------------------------------------------
 
-BASE_ADDR = 0x0800
+_DEFAULT_BASE_ADDR = 0x0800
+_DEFAULT_BINARY_SIZE = 256
+_OVERLAY_ORIGIN = 0x0334
+_OVERLAY_SIZE = 16
+_MIN_REGION_TEST_BINARY_SIZE = 40
+_JSONRPC_INVALID_PARAMS = -32602
+
+BASE_ADDR = _DEFAULT_BASE_ADDR
 
 
-def detect_base_address(client):
+@dataclasses.dataclass(frozen=True)
+class BinaryInfo:
+    """Loaded binary origin address and size.
+
+    Attributes:
+        origin: Base load address of the loaded binary.
+        size: Total byte length of the loaded binary.
+    """
+
+    origin: int
+    size: int
+
+
+def detect_binary_info(client: MCPClient) -> BinaryInfo:
+    """Queries binary origin and size, falling back to defaults."""
+    res = client.rpc(
+        "tools/call",
+        {"name": "r2000_get_binary_info", "arguments": {}},
+    )
+    if not res or "result" not in res:
+        return BinaryInfo(
+            origin=_DEFAULT_BASE_ADDR, size=_DEFAULT_BINARY_SIZE
+        )
+
+    content = res["result"].get("content") or []
+    text = content[0].get("text", "") if content else ""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return BinaryInfo(
+            origin=_DEFAULT_BASE_ADDR, size=_DEFAULT_BINARY_SIZE
+        )
+
+    if not isinstance(data, dict):
+        return BinaryInfo(
+            origin=_DEFAULT_BASE_ADDR, size=_DEFAULT_BINARY_SIZE
+        )
+
+    origin = data.get("origin")
+    size = data.get("size", 0)
+    if (
+        isinstance(origin, int)
+        and isinstance(size, int)
+        and size >= _DEFAULT_BINARY_SIZE
+    ):
+        return BinaryInfo(origin=origin, size=size)
+    return BinaryInfo(
+        origin=_DEFAULT_BASE_ADDR, size=_DEFAULT_BINARY_SIZE
+    )
+
+
+def detect_base_address(client: MCPClient) -> BinaryInfo:
+    """Detects binary metadata and updates the legacy base-address global."""
     global BASE_ADDR
-    res = client.rpc("tools/call", {
-        "name": "r2000_get_binary_info",
-        "arguments": {}
-    })
-    if res and "result" in res:
-        content = res["result"].get("content", [])
-        text = content[0].get("text", "") if content else ""
-        try:
-            data = json.loads(text)
-            if isinstance(data.get("origin"), int) and data.get("size", 0) >= 256:
-                BASE_ADDR = data["origin"]
-        except Exception:
-            pass
+    info = detect_binary_info(client)
+    BASE_ADDR = info.origin
+    return info
 
 
 def test_list_tools(client):
@@ -1623,6 +1680,298 @@ def test_set_symbolic_offset(client: MCPClient) -> None:
         )
 
 
+def _create_overlay_region(
+    client: MCPClient,
+    start_offset: int,
+    end_offset: int,
+    name: str,
+    pre_label: str | None = None,
+) -> int:
+    """Creates a relocated overlay region and returns its region ID."""
+    arguments: dict[str, Any] = {
+        "start_offset": start_offset,
+        "end_offset": end_offset,
+        "runtime_origin": _OVERLAY_ORIGIN,
+        "name": name,
+    }
+    if pre_label is not None:
+        arguments["pre_label"] = pre_label
+
+    res = client.rpc(
+        "tools/call",
+        {"name": "r2000_set_region", "arguments": arguments},
+    )
+    payload = _parse_tool_json(
+        _require_tool_text(res, f"create {name}"), f"create {name}"
+    )
+    if not isinstance(payload, dict):
+        print(f"  FAIL: Expected dict payload for {name}, got {payload}")
+        sys.exit(1)
+    region_id = payload.get("id")
+    if not isinstance(region_id, int):
+        print(f"  FAIL: Expected integer region ID for {name}, got {payload}")
+        sys.exit(1)
+    return region_id
+
+
+def _verify_regions_listed(
+    client: MCPClient, expected_ids: AbstractSet[int]
+) -> None:
+    """Verifies `r2000_list_regions` includes every expected region ID."""
+    res_list = client.rpc(
+        "tools/call", {"name": "r2000_list_regions", "arguments": {}}
+    )
+    regions = _parse_tool_json(
+        _require_tool_text(res_list, "r2000_list_regions"),
+        "r2000_list_regions",
+    )
+    if not isinstance(regions, list):
+        print(f"  FAIL: Expected list from r2000_list_regions, got {regions}")
+        sys.exit(1)
+    listed_ids = {
+        entry.get("id") for entry in regions if isinstance(entry, dict)
+    }
+    if not (expected_ids <= listed_ids):
+        print(f"  FAIL: Missing created regions {expected_ids} in {regions}")
+        sys.exit(1)
+    print(f"  PASS: r2000_list_regions returned {len(regions)} region(s)")
+
+
+def _verify_ambiguous_overlay_rejected(
+    client: MCPClient, expected_names: Iterable[str]
+) -> None:
+    """Verifies bare overlay addresses fail with -32602 and candidates."""
+    res_ambig = client.rpc(
+        "tools/call",
+        {
+            "name": "r2000_set_label_name",
+            "arguments": {"address": _OVERLAY_ORIGIN, "name": "ambig_fail"},
+        },
+    )
+    err = res_ambig.get("error") if isinstance(res_ambig, dict) else None
+    msg = err.get("message", "") if isinstance(err, dict) else ""
+    if (
+        not isinstance(err, dict)
+        or err.get("code") != _JSONRPC_INVALID_PARAMS
+        or any(name not in msg for name in expected_names)
+    ):
+        print(
+            "  FAIL: Expected -32602 ambiguity error with candidates, "
+            f"got {res_ambig}"
+        )
+        sys.exit(1)
+    print(
+        f"  PASS: Bare ${_OVERLAY_ORIGIN:04X} rejected with "
+        f"{_JSONRPC_INVALID_PARAMS} and candidate details"
+    )
+
+
+def _verify_disambiguated_overlay_labels(
+    client: MCPClient,
+    overlay_a_id: int,
+    overlay_b_id: int,
+    overlay_b_start: int,
+) -> None:
+    """Verifies setting, filtering, and rendering overlay labels."""
+    res_lbl_a = client.rpc(
+        "tools/call",
+        {
+            "name": "r2000_set_label_name",
+            "arguments": {
+                "address": _OVERLAY_ORIGIN,
+                "region_id": overlay_a_id,
+                "name": "e2e_r1_entry",
+            },
+        },
+    )
+    _require_tool_text(res_lbl_a, "set label in first overlay by region_id")
+
+    res_lbl_b = client.rpc(
+        "tools/call",
+        {
+            "name": "r2000_set_label_name",
+            "arguments": {"offset": overlay_b_start, "name": "e2e_r2_entry"},
+        },
+    )
+    _require_tool_text(res_lbl_b, "set label in second overlay by offset")
+
+    res_syms = client.rpc(
+        "tools/call",
+        {"name": "r2000_get_symbols", "arguments": {"region_id": overlay_b_id}},
+    )
+    syms_b = _parse_tool_json(
+        _require_tool_text(res_syms, "r2000_get_symbols"),
+        "r2000_get_symbols",
+    )
+    if not isinstance(syms_b, list):
+        print(f"  FAIL: Expected symbol list for R{overlay_b_id}, got {syms_b}")
+        sys.exit(1)
+    names_b = {s.get("name") for s in syms_b if isinstance(s, dict)}
+    if "e2e_r2_entry" not in names_b or "e2e_r1_entry" in names_b:
+        print(
+            f"  FAIL: Expected only e2e_r2_entry in R{overlay_b_id}, "
+            f"got {syms_b}"
+        )
+        sys.exit(1)
+
+    res_disasm = client.rpc("resources/read", {"uri": "disassembly://current"})
+    contents = (
+        res_disasm.get("result", {}).get("contents") or []
+        if isinstance(res_disasm, dict)
+        else []
+    )
+    first_item = (
+        contents[0] if contents and isinstance(contents[0], dict) else {}
+    )
+    disasm_text = first_item.get("text", "")
+    required_tokens = (
+        f"${_OVERLAY_ORIGIN:04X}",
+        "e2e_r1_entry",
+        "e2e_r2_entry",
+    )
+    if any(token not in disasm_text for token in required_tokens):
+        print(
+            "  FAIL: disassembly://current missing relocated "
+            f"${_OVERLAY_ORIGIN:04X} lines or overlay labels"
+        )
+        sys.exit(1)
+    print(
+        "  PASS: Disambiguated labels visible in r2000_get_symbols and "
+        "disassembly://current"
+    )
+
+
+def _verify_target_region_pinning(
+    client: MCPClient, base_addr: int, region_id: int
+) -> None:
+    """Verifies pinning and clearing `target_region` on a Base Space site."""
+    res_pin = client.rpc(
+        "tools/call",
+        {
+            "name": "r2000_set_target_region",
+            "arguments": {"address": base_addr, "target_region": region_id},
+        },
+    )
+    pin_text = _require_tool_text(res_pin, "pin target_region")
+    if f"R{region_id}" not in pin_text:
+        print(f"  FAIL: Unexpected pin response: {pin_text}")
+        sys.exit(1)
+
+    res_unpin = client.rpc(
+        "tools/call",
+        {
+            "name": "r2000_set_target_region",
+            "arguments": {"address": base_addr, "target_region": "clear"},
+        },
+    )
+    unpin_text = _require_tool_text(res_unpin, "clear target_region")
+    if "Cleared target region pin" not in unpin_text:
+        print(f"  FAIL: Unexpected unpin response: {unpin_text}")
+        sys.exit(1)
+    print("  PASS: r2000_set_target_region pinned and cleared cleanly")
+
+
+def _remove_overlay_region(client: MCPClient, region_id: int) -> None:
+    """Removes a test overlay region and verifies the MCP acknowledgement."""
+    res_rm = client.rpc(
+        "tools/call",
+        {"name": "r2000_remove_region", "arguments": {"region_id": region_id}},
+    )
+    _require_tool_text(res_rm, f"remove R{region_id}")
+
+
+def _cleanup_regions_best_effort(
+    client: MCPClient,
+    label_offsets: Iterable[int],
+    remaining_ids: Sequence[int],
+) -> None:
+    """Performs best-effort teardown without masking prior test failures."""
+    for offset in label_offsets:
+        client.rpc(
+            "tools/call",
+            {
+                "name": "r2000_set_label_name",
+                "arguments": {"offset": offset, "name": ""},
+            },
+        )
+    for region_id in reversed(remaining_ids):
+        client.rpc(
+            "tools/call",
+            {
+                "name": "r2000_remove_region",
+                "arguments": {"region_id": region_id},
+            },
+        )
+
+
+def test_address_regions_e2e(
+    client: MCPClient, binary_info: BinaryInfo
+) -> None:
+    """Runs end-to-end checks for address regions, overlays, and pinning."""
+    print(
+        "\nTesting Address Regions E2E "
+        "(CRUD, ambiguity, resources, pinning)..."
+    )
+    if binary_info.size < _MIN_REGION_TEST_BINARY_SIZE:
+        print(
+            f"  FAIL: Binary too small ({binary_info.size} bytes) for "
+            "region E2E test"
+        )
+        sys.exit(1)
+
+    overlay_a_start = binary_info.size - (2 * _OVERLAY_SIZE)
+    overlay_a_end = binary_info.size - _OVERLAY_SIZE
+    overlay_b_start = binary_info.size - _OVERLAY_SIZE
+    overlay_b_end = binary_info.size
+    created_ids: list[int] = []
+
+    try:
+        overlay_a_id = _create_overlay_region(
+            client,
+            overlay_a_start,
+            overlay_a_end,
+            "e2e_overlay_1",
+            pre_label="e2e_r1_src",
+        )
+        created_ids.append(overlay_a_id)
+        overlay_b_id = _create_overlay_region(
+            client, overlay_b_start, overlay_b_end, "e2e_overlay_2"
+        )
+        created_ids.append(overlay_b_id)
+        print(
+            f"  PASS: Created R{overlay_a_id} and R{overlay_b_id} "
+            f"both at ${_OVERLAY_ORIGIN:04X}"
+        )
+
+        _verify_regions_listed(client, {overlay_a_id, overlay_b_id})
+        _verify_ambiguous_overlay_rejected(
+            client, ("e2e_overlay_1", "e2e_overlay_2")
+        )
+        _verify_disambiguated_overlay_labels(
+            client, overlay_a_id, overlay_b_id, overlay_b_start
+        )
+        _verify_target_region_pinning(
+            client, binary_info.origin, overlay_a_id
+        )
+
+        for lbl_offset in (overlay_a_start, overlay_b_start):
+            res_clear = client.rpc(
+                "tools/call",
+                {
+                    "name": "r2000_set_label_name",
+                    "arguments": {"offset": lbl_offset, "name": ""},
+                },
+            )
+            _require_tool_text(res_clear, f"clear label at +{lbl_offset}")
+        while created_ids:
+            region_id = created_ids.pop()
+            _remove_overlay_region(client, region_id)
+    finally:
+        _cleanup_regions_best_effort(
+            client, (overlay_a_start, overlay_b_start), created_ids
+        )
+
+
 def test_unpack_binary(client):
     print("\nTesting r2000_unpack_binary...")
     res = client.rpc("tools/call", {
@@ -1734,7 +2083,7 @@ if __name__ == "__main__":
     test_discover_and_subscriptions_2026_07_28()
     client = MCPClient()
     client.start()
-    detect_base_address(client)
+    binary_info = detect_base_address(client)
 
     test_list_tools(client)
     test_list_resources(client)
@@ -1755,4 +2104,5 @@ if __name__ == "__main__":
     test_batch_execute(client)
     test_malformed_calls(client)
     test_project_enums_crud(client)
+    test_address_regions_e2e(client, binary_info)
     test_unpack_binary(client)

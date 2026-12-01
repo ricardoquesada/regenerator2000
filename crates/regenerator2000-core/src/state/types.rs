@@ -1,6 +1,7 @@
 //! Core domain types for 6502 addresses, target systems, block types, labels, symbolic offsets,
 //! and typed cross-references.
 
+use super::address_map::{AddressMap, Location, RegionId};
 pub use regenerator2000_unpacker::{IrqVector, TargetMachine};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -1020,10 +1021,13 @@ pub enum ImmediateFormat {
 /// # Examples
 ///
 /// ```
-/// use regenerator2000_core::state::{Addr, OffsetParentheses, OffsetRadix, SymbolicOffset};
+/// use regenerator2000_core::state::{
+///     Addr, Location, OffsetParentheses, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
+/// };
 ///
-/// let dec = SymbolicOffset { base: Addr(0x0400), offset: 40, radix: OffsetRadix::Decimal };
-/// let hex = SymbolicOffset { base: Addr(0x0400), offset: 0x28, radix: OffsetRadix::Hex };
+/// let base = SymbolicOffsetBase::Location(Location::external_base(Addr(0x0400)));
+/// let dec = SymbolicOffset { base, offset: 40, radix: OffsetRadix::Decimal };
+/// let hex = SymbolicOffset { base, offset: 0x28, radix: OffsetRadix::Hex };
 /// assert_eq!(
 ///     dec.format_expression("SCREEN_RAM", OffsetParentheses::Bare),
 ///     "SCREEN_RAM + 40"
@@ -1081,19 +1085,23 @@ pub enum OffsetParentheses {
 /// Returned by [`AppState::effective_targets_with_pair_in_range`](super::AppState::effective_targets_with_pair_in_range).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperandTargetSite {
+    /// Canonical reference site location (instruction start, `.word` location, or first-half split-table byte).
+    pub site_location: Location,
     /// Canonical reference site address (instruction start, `.word` address, or first-half split-table byte).
     pub site_addr: Addr,
     /// Raw un-offset effective target address decoded from the operand or table entry.
     pub raw_target: Addr,
     /// `true` when `site_addr` is a 2-byte zero-page instruction whose base must fit `$00..=$FF`.
     pub is_zero_page_mode: bool,
+    /// Paired second-half byte location when `site_location` belongs to a [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] table.
+    pub second_pair_location: Option<Location>,
     /// Paired second-half byte address when `site_addr` belongs to a [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] table.
     pub second_pair_addr: Option<Addr>,
 }
 
 /// Selectable jump destination produced by [`AppState::resolve_disassembly_jump_targets`](super::AppState::resolve_disassembly_jump_targets).
 ///
-/// Represents one unique [`Addr`] destination referenced by an instruction operand or external equate.
+/// Represents one unique destination referenced by an instruction operand or external equate.
 /// Also covers `.word` pointers and split [`BlockType::LoHiAddress`] / [`BlockType::HiLoAddress`] pairs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperandJumpTarget {
@@ -1102,6 +1110,10 @@ pub struct OperandJumpTarget {
     /// Points to `sym.base` instead of the raw stored address when a Tier 1 or Tier 2
     /// [`SymbolicOffset`] applies (for example, `handler` rather than `handler - 1`).
     pub target_address: Addr,
+    /// Resolved destination [`Location`], if unambiguous (`None` when unresolved, ambiguous, or a `PreLabel`).
+    pub target_location: Option<Location>,
+    /// Resolved [`RegionId`] when targeting an [`AddressRegion::pre_label`](super::AddressRegion::pre_label).
+    pub target_pre_label: Option<RegionId>,
     /// Verbatim operand expression shown on the source disassembly line
     /// (for example, `"<(state_0_border_red - 1)"`, `"idle"`, or `"$0835"`).
     pub operand_expr: String,
@@ -1121,10 +1133,35 @@ impl OperandJumpTarget {
     ) -> Self {
         Self {
             target_address,
+            target_location: None,
+            target_pre_label: None,
             operand_expr: operand_expr.into(),
             target_preview,
         }
     }
+
+    /// Attaches a resolved [`Location`] to this [`OperandJumpTarget`].
+    #[must_use]
+    pub fn with_location(mut self, location: Option<Location>) -> Self {
+        self.target_location = location;
+        self
+    }
+
+    /// Attaches a resolved [`RegionId`] `PreLabel` destination to this [`OperandJumpTarget`].
+    #[must_use]
+    pub fn with_pre_label(mut self, region_id: Option<RegionId>) -> Self {
+        self.target_pre_label = region_id;
+        self
+    }
+}
+
+/// Canonical base anchor for a [`SymbolicOffset`] expression (`base +/- offset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SymbolicOffsetBase {
+    /// Standard internal byte offset or scoped external address.
+    Location(Location),
+    /// Physical storage `PreLabel` of an [`AddressRegion`](super::AddressRegion) (`physical_addr(file_start)`).
+    PreLabel(RegionId),
 }
 
 /// Relational binding that formats an effective 16-bit MOS 6502 address as `base_symbol +/- offset`.
@@ -1139,7 +1176,7 @@ impl OperandJumpTarget {
 ///
 /// # Invariants
 ///
-/// - **Non-wrapping 16-bit equality**: `i32::from(base.0) + i32::from(offset)` must equal
+/// - **Non-wrapping 16-bit equality**: `i32::from(base_addr.0) + i32::from(offset)` must equal
 ///   `i32::from(effective_address.0)` within `0x0000..=0xFFFF` (wrapping across `$FFFF` / `$0000`
 ///   is rejected).
 /// - **Non-zero displacement**: `offset` is always non-zero (`offset == 0` normalizes to `None`).
@@ -1147,16 +1184,22 @@ impl OperandJumpTarget {
 /// # Examples
 ///
 /// ```
-/// use regenerator2000_core::state::{Addr, OffsetParentheses, OffsetRadix, SymbolicOffset};
+/// use regenerator2000_core::state::{
+///     Addr, AddressMap, Location, OffsetParentheses, OffsetRadix, SymbolicOffset,
+///     SymbolicOffsetBase,
+/// };
+///
+/// let map = AddressMap::new(Addr(0x0800));
 ///
 /// // 16-bit zero-page pointer high byte ($00FC -> zp_ptr + 1)
 /// let zp_hi = SymbolicOffset::from_base_and_effective(
-///     Addr(0x00FB),
+///     SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
 ///     Addr(0x00FC),
 ///     OffsetRadix::Decimal,
+///     &map,
 /// )
 /// .expect("valid symbolic offset expression");
-/// assert!(zp_hi.matches_target(Addr(0x00FC)));
+/// assert!(zp_hi.matches_target(Addr(0x00FC), &map));
 /// assert_eq!(
 ///     zp_hi.format_expression("zp_ptr", OffsetParentheses::Bare),
 ///     "zp_ptr + 1"
@@ -1164,12 +1207,13 @@ impl OperandJumpTarget {
 ///
 /// // RTS dispatch vector ($C0FF -> (sub_C100 - 1) inside #< / #> or < / > byte extractors)
 /// let rts_vec = SymbolicOffset::from_base_and_effective(
-///     Addr(0xC100),
+///     SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
 ///     Addr(0xC0FF),
 ///     OffsetRadix::Decimal,
+///     &map,
 /// )
 /// .expect("valid symbolic offset expression");
-/// assert_eq!(rts_vec.effective_address(), Some(Addr(0xC0FF)));
+/// assert_eq!(rts_vec.effective_address(&map), Some(Addr(0xC0FF)));
 /// assert_eq!(
 ///     rts_vec.format_expression("sub_C100", OffsetParentheses::Parenthesized),
 ///     "(sub_C100 - 1)"
@@ -1177,9 +1221,9 @@ impl OperandJumpTarget {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolicOffset {
-    /// Canonical base address whose resolved symbol name anchors the expression.
-    pub base: Addr,
-    /// Non-zero signed byte displacement (`effective_address - base`).
+    /// Canonical base location or region `PreLabel` whose symbol anchors the expression.
+    pub base: SymbolicOffsetBase,
+    /// Non-zero signed byte displacement (`effective_address - base_addr`).
     pub offset: i16,
     /// Display radix (`Decimal` or `Hex`) used when formatting [`Self::offset`].
     #[serde(default)]
@@ -1187,35 +1231,60 @@ pub struct SymbolicOffset {
 }
 
 impl SymbolicOffset {
-    /// Computes the effective 16-bit address `base + offset` if the non-wrapping sum lies within `0x0000..=0xFFFF`.
+    /// Resolves the 16-bit 6502 address of [`Self::base`] against `map`, returning `None` if
+    /// the base sits in a [`RegionKind::NonAddressable`](super::RegionKind::NonAddressable) region
+    /// or references a missing/cleared `PreLabel`.
     #[must_use]
-    pub const fn effective_address(self) -> Option<Addr> {
-        let sum = (self.base.0 as i32) + (self.offset as i32);
-        if sum >= 0 && sum <= 0xFFFF {
+    pub fn base_addr(self, map: &AddressMap) -> Option<Addr> {
+        match self.base {
+            SymbolicOffsetBase::Location(Location::Offset(off)) => map.offset_to_addr(off),
+            SymbolicOffsetBase::Location(Location::External { addr, .. }) => Some(addr),
+            SymbolicOffsetBase::PreLabel(rid) => map
+                .region_by_id(rid)
+                .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
+                .map(|r| map.physical_addr(r.file_start)),
+        }
+    }
+
+    /// Computes the effective 16-bit address `base_addr + offset` if `base_addr` resolves and the
+    /// non-wrapping sum lies within `0x0000..=0xFFFF`.
+    #[must_use]
+    pub fn effective_address(self, map: &AddressMap) -> Option<Addr> {
+        let base = self.base_addr(map)?;
+        let sum = i32::from(base.0) + i32::from(self.offset);
+        if (0..=0xFFFF).contains(&sum) {
             Some(Addr(sum as u16))
         } else {
             None
         }
     }
 
-    /// Returns `true` if `self.offset != 0` and `base + offset == raw_target` (non-wrapping 16-bit).
+    /// Returns `true` if `self.offset != 0` and `base_addr + offset == raw_target` (non-wrapping 16-bit).
     #[must_use]
-    pub const fn matches_target(self, raw_target: Addr) -> bool {
+    pub fn matches_target(self, raw_target: Addr, map: &AddressMap) -> bool {
         if self.offset == 0 {
             return false;
         }
-        matches!(self.effective_address(), Some(addr) if addr.0 == raw_target.0)
+        matches!(self.effective_address(map), Some(addr) if addr.0 == raw_target.0)
     }
 
     /// Constructs a [`SymbolicOffset`] from `base` and `effective`, returning `None` if
-    /// `base == effective` (`offset == 0`) or if `effective - base` overflows `i16`.
+    /// `base` has no 16-bit address, `base_addr == effective` (`offset == 0`), or
+    /// `effective - base_addr` overflows `i16`.
     #[must_use]
     pub fn from_base_and_effective(
-        base: Addr,
+        base: SymbolicOffsetBase,
         effective: Addr,
         radix: OffsetRadix,
+        map: &AddressMap,
     ) -> Option<Self> {
-        let diff = i32::from(effective.0) - i32::from(base.0);
+        let probe = Self {
+            base,
+            offset: 1,
+            radix,
+        };
+        let base_addr = probe.base_addr(map)?;
+        let diff = i32::from(effective.0) - i32::from(base_addr.0);
         if diff == 0 {
             return None;
         }
@@ -1266,6 +1335,9 @@ pub struct CachedArrow {
     pub end: usize,
     /// Target memory address of the branch or jump.
     pub target_addr: Option<Addr>,
+    /// Target file byte offset in `raw_data`, when resolved to a specific internal offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_offset: Option<usize>,
 }
 
 impl Rem<u16> for Addr {
@@ -1352,20 +1424,24 @@ impl Display for XRefKind {
     }
 }
 
-/// A typed cross-reference edge from a source address (`from`) to a target address.
+/// A typed cross-reference edge from a source address (`from`) to a target location.
 ///
-/// The derived [`Ord`] implementation sorts first by `from` in ascending order
-/// and then by [`XRefKind`] declaration order.
+/// The derived [`Ord`] implementation sorts first by `from` in ascending order,
+/// then by `from_offset` (keeping references from different overlays at identical runtime
+/// `PC` distinct), and finally by [`XRefKind`] declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct XRef {
-    /// Source address of the instruction or data item that references the target.
+    /// Display 16-bit address of the referencing instruction or data item.
     pub from: Addr,
+    /// Exact byte offset in `raw_data` of the referencing site (`None` only for synthetic refs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_offset: Option<usize>,
     /// Access or control-flow category of this reference.
     pub kind: XRefKind,
 }
 
 impl XRef {
-    /// Creates a typed cross-reference from `from` with category `kind`.
+    /// Creates a typed cross-reference from `from` with category `kind` and no byte offset.
     ///
     /// # Examples
     /// ```
@@ -1373,11 +1449,36 @@ impl XRef {
     ///
     /// let xref = XRef::new(Addr(0xC000), XRefKind::Call);
     /// assert_eq!(xref.from, Addr(0xC000));
+    /// assert_eq!(xref.from_offset, None);
     /// assert_eq!(xref.kind, XRefKind::Call);
     /// ```
     #[must_use]
     pub const fn new(from: Addr, kind: XRefKind) -> Self {
-        Self { from, kind }
+        Self {
+            from,
+            from_offset: None,
+            kind,
+        }
+    }
+
+    /// Creates a typed cross-reference anchored at exact file byte offset `from_offset`.
+    ///
+    /// # Examples
+    /// ```
+    /// use regenerator2000_core::state::{Addr, XRef, XRefKind};
+    ///
+    /// let xref = XRef::new_with_offset(Addr(0x0340), 0x100B, XRefKind::Call);
+    /// assert_eq!(xref.from, Addr(0x0340));
+    /// assert_eq!(xref.from_offset, Some(0x100B));
+    /// assert_eq!(xref.kind, XRefKind::Call);
+    /// ```
+    #[must_use]
+    pub const fn new_with_offset(from: Addr, from_offset: usize, kind: XRefKind) -> Self {
+        Self {
+            from,
+            from_offset: Some(from_offset),
+            kind,
+        }
     }
 }
 
@@ -1594,6 +1695,15 @@ pub struct AddrSpan {
     pub end: Addr,
 }
 
+/// Inclusive zero-based byte offset span or 6502 `usize` address span (`start..=end`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OffsetSpan {
+    /// Inclusive lower bound.
+    pub start: usize,
+    /// Inclusive upper bound.
+    pub end: usize,
+}
+
 /// Effective operand target resolved at a single disassembly address or byte site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectiveTarget {
@@ -1612,6 +1722,15 @@ pub struct SymbolicOffsetSuggestion {
     pub expression: String,
     /// Whether the UI defaults to a global Tier 2 `address_offset` rather than Tier 1 `operand_offset`.
     pub default_is_global: bool,
+}
+
+/// Pending Tier 1 or Tier 2 [`SymbolicOffset`] update (or `None` to clear) targeting a [`Location`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymbolicOffsetUpdate {
+    /// Destination site (Tier 1) or target (Tier 2) [`Location`].
+    pub location: Location,
+    /// Replacement [`SymbolicOffset`], or `None` to clear the existing binding.
+    pub offset: Option<SymbolicOffset>,
 }
 
 #[cfg(test)]
@@ -2006,110 +2125,202 @@ mod tests {
         );
     }
 
+    use super::super::address_map::{AddressRegion, RegionKind};
+
+    fn ext_base(addr: u16) -> SymbolicOffsetBase {
+        SymbolicOffsetBase::Location(Location::external_base(Addr(addr)))
+    }
+
     #[test]
-    fn test_symbolic_offset_effective_address_and_non_wrapping_bounds() {
-        // 1. Strict non-wrapping lower bound ($0000 - 1)
-        let underflow = SymbolicOffset {
-            base: Addr(0x0000),
+    fn test_xref_ordering_across_overlays_at_same_pc() {
+        let mut refs = vec![
+            XRef::new_with_offset(Addr(0x0340), 0x108B, XRefKind::Call),
+            XRef::new_with_offset(Addr(0x0340), 0x100B, XRefKind::Call),
+            // Duplicate offset/from/kind should dedup, while distinct offsets must remain distinct
+            XRef::new_with_offset(Addr(0x0340), 0x100B, XRefKind::Call),
+        ];
+
+        refs.sort_unstable();
+        refs.dedup();
+
+        assert_eq!(
+            refs,
+            vec![
+                XRef::new_with_offset(Addr(0x0340), 0x100B, XRefKind::Call),
+                XRef::new_with_offset(Addr(0x0340), 0x108B, XRefKind::Call),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_symbolic_offset_base_resolution_and_staleness() {
+        let mut r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x0100,
+            file_end: 0x0120,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("stub".to_string()),
+            pre_label: Some("stub_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let map = AddressMap::try_new(Addr(0x0800), vec![r1.clone()], 0x0200)
+            .expect("valid map for symbolic offset test");
+
+        // Offset inside R1: file_start + 0x10 -> runtime $0344
+        let sym_loc = SymbolicOffset {
+            base: SymbolicOffsetBase::Location(Location::Offset(0x0110)),
+            offset: 2,
+            radix: OffsetRadix::Decimal,
+        };
+        assert_eq!(sym_loc.base_addr(&map), Some(Addr(0x0344)));
+        assert_eq!(sym_loc.effective_address(&map), Some(Addr(0x0346)));
+        assert!(sym_loc.matches_target(Addr(0x0346), &map));
+
+        // PreLabel of R1: physical_addr(0x0100) = $0900
+        let sym_pre = SymbolicOffset {
+            base: SymbolicOffsetBase::PreLabel(RegionId(1)),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(underflow.effective_address(), None);
-        assert!(!underflow.matches_target(Addr(0xFFFF)));
-        assert!(!underflow.matches_target(Addr(0x0000)));
+        assert_eq!(sym_pre.base_addr(&map), Some(Addr(0x0900)));
+        assert_eq!(sym_pre.effective_address(&map), Some(Addr(0x08FF)));
+        assert!(sym_pre.matches_target(Addr(0x08FF), &map));
+
+        // Move R1's runtime_origin: sym_loc no longer matches $0346
+        r1.kind = RegionKind::Relocated {
+            runtime_origin: Addr(0x0400),
+        };
+        let moved_map =
+            AddressMap::try_new(Addr(0x0800), vec![r1.clone()], 0x0200).expect("valid moved map");
+        assert_eq!(sym_loc.effective_address(&moved_map), Some(Addr(0x0412)));
+        assert!(!sym_loc.matches_target(Addr(0x0346), &moved_map));
+
+        // Convert R1 to NonAddressable: base_addr returns None and matches_target returns false
+        r1.kind = RegionKind::NonAddressable;
+        let na_map =
+            AddressMap::try_new(Addr(0x0800), vec![r1], 0x0200).expect("valid non-addressable map");
+        assert_eq!(sym_loc.base_addr(&na_map), None);
+        assert_eq!(sym_loc.effective_address(&na_map), None);
+        assert!(!sym_loc.matches_target(Addr(0x0346), &na_map));
+    }
+
+    #[test]
+    fn test_symbolic_offset_effective_address_and_non_wrapping_bounds() {
+        let map = AddressMap::new(Addr::ZERO);
+
+        // 1. Strict non-wrapping lower bound ($0000 - 1)
+        let underflow = SymbolicOffset {
+            base: ext_base(0x0000),
+            offset: -1,
+            radix: OffsetRadix::Decimal,
+        };
+        assert_eq!(underflow.effective_address(&map), None);
+        assert!(!underflow.matches_target(Addr(0xFFFF), &map));
+        assert!(!underflow.matches_target(Addr(0x0000), &map));
 
         // 2. Strict non-wrapping upper bound ($FFFF + 1)
         let overflow = SymbolicOffset {
-            base: Addr(0xFFFF),
+            base: ext_base(0xFFFF),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(overflow.effective_address(), None);
-        assert!(!overflow.matches_target(Addr(0x0000)));
-        assert!(!overflow.matches_target(Addr(0xFFFF)));
+        assert_eq!(overflow.effective_address(&map), None);
+        assert!(!overflow.matches_target(Addr(0x0000), &map));
+        assert!(!overflow.matches_target(Addr(0xFFFF), &map));
 
         // 3. Exact boundary hits
         let exact_zero = SymbolicOffset {
-            base: Addr(0x0001),
+            base: ext_base(0x0001),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(exact_zero.effective_address(), Some(Addr(0x0000)));
-        assert!(exact_zero.matches_target(Addr(0x0000)));
+        assert_eq!(exact_zero.effective_address(&map), Some(Addr(0x0000)));
+        assert!(exact_zero.matches_target(Addr(0x0000), &map));
 
         let exact_ffff = SymbolicOffset {
-            base: Addr(0xFFFE),
+            base: ext_base(0xFFFE),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(exact_ffff.effective_address(), Some(Addr(0xFFFF)));
-        assert!(exact_ffff.matches_target(Addr(0xFFFF)));
+        assert_eq!(exact_ffff.effective_address(&map), Some(Addr(0xFFFF)));
+        assert!(exact_ffff.matches_target(Addr(0xFFFF), &map));
 
         // 4. i16::MIN (-32768) and i16::MAX (32767) extremes
         let min_ok = SymbolicOffset {
-            base: Addr(0x8000),
+            base: ext_base(0x8000),
             offset: i16::MIN,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(min_ok.effective_address(), Some(Addr(0x0000)));
-        assert!(min_ok.matches_target(Addr(0x0000)));
+        assert_eq!(min_ok.effective_address(&map), Some(Addr(0x0000)));
+        assert!(min_ok.matches_target(Addr(0x0000), &map));
 
         let min_underflow = SymbolicOffset {
-            base: Addr(0x7FFF),
+            base: ext_base(0x7FFF),
             offset: i16::MIN,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(min_underflow.effective_address(), None);
+        assert_eq!(min_underflow.effective_address(&map), None);
 
         let max_ok = SymbolicOffset {
-            base: Addr(0x8000),
+            base: ext_base(0x8000),
             offset: i16::MAX,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(max_ok.effective_address(), Some(Addr(0xFFFF)));
-        assert!(max_ok.matches_target(Addr(0xFFFF)));
+        assert_eq!(max_ok.effective_address(&map), Some(Addr(0xFFFF)));
+        assert!(max_ok.matches_target(Addr(0xFFFF), &map));
 
         let max_overflow = SymbolicOffset {
-            base: Addr(0x8001),
+            base: ext_base(0x8001),
             offset: i16::MAX,
             radix: OffsetRadix::Decimal,
         };
-        assert_eq!(max_overflow.effective_address(), None);
+        assert_eq!(max_overflow.effective_address(&map), None);
     }
 
     #[test]
     fn test_symbolic_offset_zero_displacement_rejected_and_from_base_and_effective() {
+        let map = AddressMap::new(Addr::ZERO);
         let zero_sym = SymbolicOffset {
-            base: Addr(0x1000),
+            base: ext_base(0x1000),
             offset: 0,
             radix: OffsetRadix::Decimal,
         };
-        assert!(!zero_sym.matches_target(Addr(0x1000)));
+        assert!(!zero_sym.matches_target(Addr(0x1000), &map));
 
         assert_eq!(
             SymbolicOffset::from_base_and_effective(
-                Addr(0x1000),
+                ext_base(0x1000),
                 Addr(0x1000),
                 OffsetRadix::Decimal,
+                &map,
             ),
             None
         );
         assert_eq!(
             SymbolicOffset::from_base_and_effective(
-                Addr(0x00FB),
+                ext_base(0x00FB),
                 Addr(0x00FC),
                 OffsetRadix::Decimal,
+                &map,
             ),
             Some(SymbolicOffset {
-                base: Addr(0x00FB),
+                base: ext_base(0x00FB),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
         );
         assert_eq!(
-            SymbolicOffset::from_base_and_effective(Addr(0xC100), Addr(0xC0FF), OffsetRadix::Hex),
+            SymbolicOffset::from_base_and_effective(
+                ext_base(0xC100),
+                Addr(0xC0FF),
+                OffsetRadix::Hex,
+                &map,
+            ),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -1,
                 radix: OffsetRadix::Hex,
             })
@@ -2117,17 +2328,19 @@ mod tests {
         // +65535 and -65535 exceed i16 range
         assert_eq!(
             SymbolicOffset::from_base_and_effective(
-                Addr(0x0000),
+                ext_base(0x0000),
                 Addr(0xFFFF),
                 OffsetRadix::Decimal,
+                &map,
             ),
             None
         );
         assert_eq!(
             SymbolicOffset::from_base_and_effective(
-                Addr(0xFFFF),
+                ext_base(0xFFFF),
                 Addr(0x0000),
                 OffsetRadix::Decimal,
+                &map,
             ),
             None
         );
@@ -2137,7 +2350,7 @@ mod tests {
     fn test_symbolic_offset_format_displacement_and_expression() {
         // 1. Decimal positive and negative
         let zp_hi = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: ext_base(0x00FB),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
@@ -2152,7 +2365,7 @@ mod tests {
         );
 
         let rts_sub = SymbolicOffset {
-            base: Addr(0xC100),
+            base: ext_base(0xC100),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
@@ -2167,7 +2380,7 @@ mod tests {
         );
 
         let screen_row = SymbolicOffset {
-            base: Addr(0x0400),
+            base: ext_base(0x0400),
             offset: 40,
             radix: OffsetRadix::Decimal,
         };
@@ -2178,7 +2391,7 @@ mod tests {
 
         // 2. Hex positive, negative, and i16::MIN (-32768 -> $8000 without overflow panic)
         let screen_hex = SymbolicOffset {
-            base: Addr(0x0400),
+            base: ext_base(0x0400),
             offset: 0x28,
             radix: OffsetRadix::Hex,
         };
@@ -2192,7 +2405,7 @@ mod tests {
         );
 
         let table_neg_hex = SymbolicOffset {
-            base: Addr(0x2000),
+            base: ext_base(0x2000),
             offset: -0x10,
             radix: OffsetRadix::Hex,
         };
@@ -2206,7 +2419,7 @@ mod tests {
         );
 
         let min_hex = SymbolicOffset {
-            base: Addr(0x8000),
+            base: ext_base(0x8000),
             offset: i16::MIN,
             radix: OffsetRadix::Hex,
         };
@@ -2217,7 +2430,7 @@ mod tests {
 
         // 3. Defensive offset == 0 never wraps in redundant parentheses
         let zero = SymbolicOffset {
-            base: Addr(0xC100),
+            base: ext_base(0xC100),
             offset: 0,
             radix: OffsetRadix::Decimal,
         };

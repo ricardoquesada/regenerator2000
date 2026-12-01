@@ -1,6 +1,6 @@
 //! Transient TUI-only view state, layout hit-test rectangles, and graphics caches.
 
-use crate::state::{AppState, BlockItem, EntryAnalysisMode, LoadedProjectData};
+use crate::state::{Addr, AppState, BlockItem, EntryAnalysisMode, LoadedProjectData};
 use crate::terminal_graphics::{self, TerminalImageProtocol};
 use crate::theme::Theme;
 use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
@@ -351,8 +351,14 @@ impl UIState {
         self.charset_multicolor_mode = loaded_data.charset_multicolor_mode;
         self.bitmap_multicolor_mode = loaded_data.bitmap_multicolor_mode.unwrap_or(false);
         self.hexdump_view_mode = loaded_data.hexdump_view_mode;
-        let initial_addr = loaded_cursor.unwrap_or(app_state.origin);
-        if let Some(idx) = app_state.line_index_for_address(initial_addr) {
+        let cursor_idx = loaded_data
+            .cursor_offset
+            .and_then(|off| app_state.line_index_containing_offset(off))
+            .or_else(|| {
+                let initial_addr = loaded_cursor.unwrap_or_else(|| app_state.origin());
+                app_state.line_index_for_address(initial_addr)
+            });
+        if let Some(idx) = cursor_idx {
             self.cursor_index = idx;
             // Also reset scroll and sub-cursor so it's visible at top
             self.scroll_index = idx;
@@ -408,30 +414,38 @@ impl UIState {
         }
 
         if !app_state.raw_data.is_empty() {
-            if let Some(hex_addr) = loaded_hex_cursor
-                && let Some(row) = AlignedGridRange::hex_dump(app_state, self.right_pane)
-                    .index_for_addr(hex_addr.0 as usize)
+            let resolve_phys_cursor =
+                |offset: Option<usize>, addr: Option<Addr>| -> Option<usize> {
+                    offset
+                        .map(|off| usize::from(app_state.address_map.physical_addr(off).0))
+                        .or_else(|| addr.map(|a| usize::from(a.0)))
+                };
+            if let Some(hex_raw) =
+                resolve_phys_cursor(loaded_data.hex_dump_cursor_offset, loaded_hex_cursor)
+                && let Some(row) =
+                    AlignedGridRange::hex_dump(app_state, self.right_pane).index_for_addr(hex_raw)
             {
                 self.hex_cursor_index = row;
             }
 
-            if let Some(sprites_addr) = loaded_sprites_cursor
-                && let Some(idx) =
-                    AlignedGridRange::sprites(app_state).index_for_addr(sprites_addr.0 as usize)
+            if let Some(sprites_raw) =
+                resolve_phys_cursor(loaded_data.sprites_cursor_offset, loaded_sprites_cursor)
+                && let Some(idx) = AlignedGridRange::sprites(app_state).index_for_addr(sprites_raw)
             {
                 self.sprites_cursor_index = idx;
             }
 
-            if let Some(charset_addr) = loaded_charset_cursor
-                && let Some(idx) =
-                    AlignedGridRange::charset(app_state).index_for_addr(charset_addr.0 as usize)
+            if let Some(charset_raw) =
+                resolve_phys_cursor(loaded_data.charset_cursor_offset, loaded_charset_cursor)
+                && let Some(idx) = AlignedGridRange::charset(app_state).index_for_addr(charset_raw)
             {
                 self.charset_cursor_index = idx;
             }
 
-            if let Some(bitmap_addr) = loaded_data.bitmap_cursor_address
-                && let Some(idx) =
-                    AlignedGridRange::bitmap(app_state).index_for_addr(bitmap_addr.0 as usize)
+            if let Some(bitmap_raw) = resolve_phys_cursor(
+                loaded_data.bitmap_cursor_offset,
+                loaded_data.bitmap_cursor_address,
+            ) && let Some(idx) = AlignedGridRange::bitmap(app_state).index_for_addr(bitmap_raw)
             {
                 self.bitmap_cursor_index = idx;
             }
@@ -455,7 +469,7 @@ impl UIState {
             self.push_dialog(Box::new(ImportContextDialog::new(
                 ImportContextDialogParams {
                     current_system: app_state.settings.system.as_str(),
-                    current_origin: app_state.origin,
+                    current_origin: app_state.origin(),
                     suggested_entry: loaded_data.suggested_entry_point,
                     suggested_system: loaded_data.suggested_system.as_ref(),
                     entropy: loaded_data.entropy_warning,
@@ -477,7 +491,7 @@ mod tests {
     #[test]
     fn restore_session_resets_stale_selections_active_pane_and_out_of_bounds_cursors() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0800);
+        app_state.set_origin(Addr(0x0800));
         app_state.raw_data = vec![0xEA; 128];
         app_state.block_types = vec![BlockType::Code; 128];
         app_state.file_path = Some(PathBuf::from("test.regen2000proj"));
@@ -504,11 +518,16 @@ mod tests {
 
         let loaded = LoadedProjectData {
             cursor_address: Some(Addr(0x0800)),
+            cursor_offset: None,
             hex_dump_cursor_address: Some(Addr(0x0810)),
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: Some(Addr(0x9000)), // out of bounds for 128-byte binary at $0800
+            sprites_cursor_offset: None,
             right_pane_visible: Some("Debugger".to_string()),
             charset_cursor_address: Some(Addr(0x0808)),
+            charset_cursor_offset: None,
             bitmap_cursor_address: Some(Addr(0x6000)), // out of bounds
+            bitmap_cursor_offset: None,
             sprite_multicolor_mode: true,
             charset_multicolor_mode: false,
             bitmap_multicolor_mode: Some(true),

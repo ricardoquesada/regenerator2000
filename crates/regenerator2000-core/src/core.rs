@@ -54,7 +54,11 @@ impl Core {
             return events;
         }
 
-        if action == AppAction::FindReferences && self.view.active_pane != ActivePane::Disassembly {
+        if matches!(
+            action,
+            AppAction::FindReferences | AppAction::OpenAddressRegionDialog
+        ) && self.view.active_pane != ActivePane::Disassembly
+        {
             events.push(CoreEvent::StatusMessage(
                 "Action only available in Disassembly View".to_string(),
             ));
@@ -126,7 +130,7 @@ impl Default for Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Addr, BlockType, Label, LabelKind, LabelType};
+    use crate::state::{Addr, BlockType, Label, LabelKind, LabelType, Location};
     use crate::view_state::ActivePane;
     use std::collections::BTreeMap;
 
@@ -150,7 +154,7 @@ mod tests {
         let label = core
             .state
             .labels
-            .get(&origin)
+            .get(&Location::Offset(0))
             .expect("Expected label at start of scope");
         let first_label = label.first().expect("Expected at least one label");
 
@@ -171,7 +175,7 @@ mod tests {
 
         core.state
             .annotations
-            .update(Addr(0x1001), |e| e.scope = Some(Addr(0x1002)));
+            .update(Location::Offset(1), |e| e.scope = Some(2));
 
         core.view.active_pane = ActivePane::Disassembly;
         core.view.is_visual_mode = true;
@@ -191,9 +195,9 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1001))
+                .get(Location::Offset(1))
                 .and_then(|e| e.scope),
-            Some(Addr(0x1002))
+            Some(2)
         );
         assert!(
             events
@@ -236,9 +240,9 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1003))
+                .get(Location::Offset(3))
                 .and_then(|e| e.scope),
-            Some(Addr(0x1004))
+            Some(4)
         );
         assert!(
             !events
@@ -302,11 +306,12 @@ mod tests {
         core.view.active_pane = ActivePane::Disassembly;
         core.view.cursor_index = 0; // Pointing to the LDA instruction
 
+        let origin_loc = Location::Offset(0);
         // Initial state: None (effectively Hex)
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             None
         );
@@ -316,7 +321,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::InvertedHex)
         );
@@ -325,7 +330,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::Decimal)
         );
@@ -334,7 +339,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::NegativeDecimal)
         );
@@ -343,7 +348,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::Binary)
         );
@@ -352,7 +357,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::InvertedBinary)
         );
@@ -361,7 +366,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::Hex)
         );
@@ -371,7 +376,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::InvertedHex)
         );
@@ -381,7 +386,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::Hex)
         );
@@ -390,7 +395,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(origin)
+                .get(origin_loc)
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::InvertedBinary)
         );
@@ -476,7 +481,7 @@ mod tests {
 
         // External label outside the loaded range
         core.state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "VIC_BORDER".to_string(),
                 kind: LabelKind::User,
@@ -583,7 +588,7 @@ mod tests {
 
         // Add an external label so the header/separator lines are generated
         core.state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "VIC_BORDER".to_string(),
                 kind: LabelKind::User,
@@ -663,6 +668,7 @@ mod tests {
         // 3. Apply Enum Usage
         core.apply_action(AppAction::ApplyEnumUsage {
             address: addr_1002,
+            location: Location::Offset(2),
             enum_name: Some("MyEnum".to_string()),
         });
         assert_eq!(
@@ -685,7 +691,7 @@ mod tests {
         core.state.settings.all_labels = true;
         // Need an external label to see effect
         core.state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "VIC_BORDER".to_string(),
                 kind: LabelKind::User,
@@ -714,7 +720,7 @@ mod tests {
     #[test]
     fn test_byte_action_from_hex_selection_converts_range_and_clears_selection() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         core.state.raw_data = vec![0xEA; 5];
         core.state.block_types = vec![BlockType::Code; 5];
         core.state.disassemble();
@@ -821,9 +827,9 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.scope),
-            Some(Addr(0x1002))
+            Some(2)
         );
         assert_eq!(core.view.selection_start, None);
         assert!(!core.view.is_visual_mode);

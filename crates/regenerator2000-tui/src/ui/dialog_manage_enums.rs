@@ -511,7 +511,7 @@ impl ManageEnumsDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use regenerator2000_core::state::{Addr, EnumDefinition};
+    use regenerator2000_core::state::{Addr, EnumDefinition, Location};
 
     #[test]
     fn test_manage_enums_dialog_precomputes_usage_counts() {
@@ -527,10 +527,14 @@ mod tests {
         );
         app_state
             .annotations
-            .update(Addr(0x1000), |e| e.enum_usage = Some("Colors".to_string()));
+            .update(Location::external_base(Addr(0x1000)), |e| {
+                e.enum_usage = Some("Colors".to_string());
+            });
         app_state
             .annotations
-            .update(Addr(0x1002), |e| e.enum_usage = Some("Colors".to_string()));
+            .update(Location::external_base(Addr(0x1002)), |e| {
+                e.enum_usage = Some("Colors".to_string());
+            });
 
         let dialog = ManageEnumsDialog::new(&app_state);
         assert_eq!(dialog.usage_counts.get("Colors").copied(), Some(2));

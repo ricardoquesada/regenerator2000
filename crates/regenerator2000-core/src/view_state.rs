@@ -1,6 +1,6 @@
 //! Frontend-agnostic view, pane, and cursor state.
 
-use crate::state::{HexdumpViewMode, SearchFilters};
+use crate::state::{HexdumpViewMode, Location, RegionId, SearchFilters};
 
 /// Currently focused UI pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,10 @@ pub enum NavigationTarget {
     Index(usize),
     /// 16-bit 6502 memory address.
     Address(u16),
+    /// Region-aware canonical location.
+    Location(Location),
+    /// Region entry `PreLabel` (`P{id}`) line.
+    PreLabel(RegionId),
 }
 
 /// Active display mode for the right-hand auxiliary pane.

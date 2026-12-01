@@ -1,7 +1,7 @@
 //! Modal dialog (`Ctrl+P`) for searching and jumping to defined symbols.
 
 use crate::state::actions::AppAction;
-use crate::state::{Addr, AppState, LabelKind};
+use crate::state::{AppState, ExternalSpace, LabelKind, Location, RegionId};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
@@ -11,13 +11,31 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
-/// Address and display name pair for a non-auto symbol listed in [`GoToSymbolDialog`].
+/// Navigation target behind a symbol row in [`GoToSymbolDialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolJumpTarget {
+    /// Jump to an exact [`Location`] (`Offset` or `External`).
+    Location(Location),
+    /// Jump to a region's pre-label row (`PreLabel(rid)`).
+    PreLabel(RegionId),
+}
+
+/// Address, display name, jump target, and optional region badge for a non-auto symbol listed in [`GoToSymbolDialog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolEntry {
     /// Target 6502 address associated with the label.
     pub address: u16,
     /// User or system label name.
     pub name: String,
+    /// Exact navigation destination for this symbol.
+    pub target: SymbolJumpTarget,
+    /// Optional region badge (`"R1"`, `"R1 ext"`, `"R1 pre"`) when the symbol belongs to an explicit region.
+    pub badge: Option<String>,
+}
+
+struct RawSymbolEntry {
+    entry: SymbolEntry,
+    lower_name: String,
 }
 
 /// Modal quick-jump dialog filtering all non-auto labels in [`AppState`].
@@ -34,24 +52,65 @@ pub struct GoToSymbolDialog {
 }
 
 impl GoToSymbolDialog {
-    /// Creates a new [`GoToSymbolDialog`] populated with all non-auto labels in `app_state`.
+    /// Creates a new [`GoToSymbolDialog`] populated with all non-auto labels and region pre-labels
+    /// in `app_state`.
     #[must_use]
     pub fn new(app_state: &AppState) -> Self {
-        let mut entries: Vec<(u16, String, String)> = Vec::new();
-        for (addr, labels) in &app_state.labels {
+        let mut entries: Vec<RawSymbolEntry> = Vec::new();
+        for (loc, labels) in &app_state.labels {
+            let Some(addr) = app_state.location_to_addr(*loc) else {
+                continue;
+            };
+            let badge = match loc {
+                Location::Offset(off) => app_state
+                    .address_map
+                    .region_at_offset(*off)
+                    .map(|r| format!("R{}", r.id.0)),
+                Location::External {
+                    space: ExternalSpace::Isolated(rid),
+                    ..
+                } => Some(format!("R{} ext", rid.0)),
+                Location::External { .. } => None,
+            };
             for label in labels {
                 if label.kind != LabelKind::Auto {
-                    entries.push((addr.0, label.name.clone(), label.name.to_lowercase()));
+                    entries.push(RawSymbolEntry {
+                        entry: SymbolEntry {
+                            address: addr.0,
+                            name: label.name.clone(),
+                            target: SymbolJumpTarget::Location(*loc),
+                            badge: badge.clone(),
+                        },
+                        lower_name: label.name.to_lowercase(),
+                    });
                 }
             }
         }
-        entries.sort_by(|a, b| a.2.cmp(&b.2));
+        for region in app_state.address_map.regions() {
+            if let Some(pre) = &region.pre_label {
+                let phys = app_state.address_map.physical_addr(region.file_start);
+                entries.push(RawSymbolEntry {
+                    entry: SymbolEntry {
+                        address: phys.0,
+                        name: pre.clone(),
+                        target: SymbolJumpTarget::PreLabel(region.id),
+                        badge: Some(format!("R{} pre", region.id.0)),
+                    },
+                    lower_name: pre.to_lowercase(),
+                });
+            }
+        }
+        entries.sort_by(|a, b| {
+            a.lower_name
+                .cmp(&b.lower_name)
+                .then_with(|| a.entry.address.cmp(&b.entry.address))
+        });
 
         let mut all_symbols = Vec::with_capacity(entries.len());
         let mut all_symbols_lower = Vec::with_capacity(entries.len());
-        for (address, name, lower) in entries {
-            all_symbols.push(SymbolEntry { address, name });
-            all_symbols_lower.push(lower);
+        for raw in entries {
+            all_symbols.push(raw.entry);
+            all_symbols_lower.push(raw.lower_name);
         }
 
         Self {
@@ -159,7 +218,12 @@ impl Widget for GoToSymbolDialog {
                     } else {
                         Style::default().fg(theme.foreground)
                     };
-                    ListItem::new(format!("${:04X}  {}", entry.address, entry.name)).style(style)
+                    let line = if let Some(ref badge) = entry.badge {
+                        format!("${:04X}  {}  [{badge}]", entry.address, entry.name)
+                    } else {
+                        format!("${:04X}  {}", entry.address, entry.name)
+                    };
+                    ListItem::new(line).style(style)
                 })
                 .collect();
 
@@ -188,7 +252,11 @@ impl Widget for GoToSymbolDialog {
             KeyCode::Esc => WidgetResult::Close,
             KeyCode::Enter => {
                 if let Some(entry) = self.filtered_symbols.get(self.selected_index) {
-                    WidgetResult::Action(AppAction::NavigateToAddress(Addr(entry.address)))
+                    let action = match entry.target {
+                        SymbolJumpTarget::Location(loc) => AppAction::JumpToLocation(loc),
+                        SymbolJumpTarget::PreLabel(rid) => AppAction::JumpToPreLabel(rid),
+                    };
+                    WidgetResult::Action(action)
                 } else {
                     WidgetResult::Close
                 }
@@ -231,7 +299,7 @@ impl Widget for GoToSymbolDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{AppState, Label, LabelType};
+    use crate::state::{Addr, AppState, Label, LabelType, Location};
     use crate::theme::Theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -242,7 +310,7 @@ mod tests {
         let mut app = AppState::new();
         let mut labels = BTreeMap::new();
         labels.insert(
-            Addr(0x1000),
+            Location::external_base(Addr(0x1000)),
             vec![Label {
                 name: "MainLoop".to_string(),
                 kind: LabelKind::User,
@@ -250,7 +318,7 @@ mod tests {
             }],
         );
         labels.insert(
-            Addr(0x2000),
+            Location::external_base(Addr(0x2000)),
             vec![Label {
                 name: "DataStart".to_string(),
                 kind: LabelKind::User,
@@ -258,7 +326,7 @@ mod tests {
             }],
         );
         labels.insert(
-            Addr(0xfffe),
+            Location::external_base(Addr(0xfffe)),
             vec![Label {
                 name: "IRQVector".to_string(),
                 kind: LabelKind::System,
@@ -330,7 +398,7 @@ mod tests {
         let mut app = AppState::new();
         for i in 0..30u16 {
             app.labels.insert(
-                Addr(0x1000 + i),
+                Location::external_base(Addr(0x1000 + i)),
                 vec![Label {
                     name: format!("Sym_{i:02}"),
                     kind: LabelKind::User,

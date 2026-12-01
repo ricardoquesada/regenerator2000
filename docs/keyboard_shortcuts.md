@@ -73,7 +73,8 @@ Regenerator 2000 is keyboard-first: mouse drags and clicks select or scroll, whi
 | **Increment/Decrement Symbolic Offset** | ++plus++ / ++minus++ |
 | **Add Side Comment** | ++semicolon++ |
 | **Add Line Comment** | ++colon++ |
-| **Create Scope** | ++r++ |
+| **Routine (Scope)** | ++r++ |
+| **Relocate (Pseudo-PC)** | ++shift+r++ |
 | **Nudge Scope Boundary** | ++alt+up++ / ++alt+down++ |
 | **Remove Scope / Exclude External Address** | ++delete++ |
 | **Toggle Splitter** | ++pipe++ |

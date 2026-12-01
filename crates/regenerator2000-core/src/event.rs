@@ -1,9 +1,8 @@
 //! Frontend-agnostic events and dialog requests.
 
-use crate::state::Addr;
-use crate::state::SearchFilters;
 use crate::state::actions::AppAction;
 pub use crate::state::types::{CommentKind, OperandJumpTarget};
+use crate::state::{Addr, AddressRegion, Location, OffsetSpan, RegionId, SearchFilters};
 use regenerator2000_unpacker::UnpackConfig;
 
 /// Events emitted by [`Core::apply_action`](crate::Core::apply_action) for the active frontend.
@@ -47,20 +46,40 @@ pub enum ExportFormat {
     Html,
 }
 
+/// Target of a [`DialogType::FindReferences`] query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindReferencesTarget {
+    /// Standard [`Location`] (`Location::Offset` or `Location::External`).
+    Location(Location),
+    /// Physical storage `PreLabel` of an [`AddressRegion`].
+    PreLabel(RegionId),
+}
+
 /// Modal dialog variants that the core engine can request from a frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogType {
     /// Application about dialog.
     About,
+    /// Address region creation/edit modal dialog (`Shift+R`).
+    AddressRegion {
+        /// Existing region when editing, or `None` when creating a new region.
+        existing: Option<AddressRegion>,
+        /// Initial inclusive start byte offset in `raw_data`.
+        file_start: usize,
+        /// Initial exclusive end byte offset in `raw_data`.
+        file_end: usize,
+    },
     /// Project bookmarks list dialog.
     Bookmarks,
     /// Debugger breakpoint address input dialog with an optional initial address.
     BreakpointAddress(Option<u16>),
     /// Side or line comment editor dialog.
     Comment {
-        /// Target memory address.
+        /// Display memory address.
         address: Addr,
-        /// Existing comment text at `address`, if any.
+        /// Canonical target [`Location`].
+        location: Location,
+        /// Existing comment text at `location`, if any.
         current: Option<String>,
         /// Comment placement kind (side or line).
         kind: CommentKind,
@@ -90,8 +109,13 @@ pub enum DialogType {
         /// Suggested filename stem or path, if available.
         initial_filename: Option<String>,
     },
-    /// Cross-reference list dialog for the given target address.
-    FindReferences(Addr),
+    /// Cross-reference list dialog for the given target address and location/pre-label.
+    FindReferences {
+        /// Display [`Addr`] for the modal title.
+        address: Addr,
+        /// Exact [`FindReferencesTarget`] (`Location` or `PreLabel(RegionId)`).
+        target: FindReferencesTarget,
+    },
     /// Symbol search and jump dialog.
     GoToSymbol,
     /// VICE label file import dialog.
@@ -112,14 +136,25 @@ pub enum DialogType {
     KeyboardShortcuts,
     /// User label editor dialog.
     Label {
-        /// Target memory address.
+        /// Display memory address.
         address: Addr,
+        /// Canonical target [`Location`].
+        location: Location,
         /// Pre-filled label name.
         initial_name: String,
-        /// `true` when the existing label at `address` is a local (`LocalUserDefined`) label.
+        /// `true` when the existing label at `location` is a local (`LocalUserDefined`) label.
         is_local: bool,
         /// `true` when editing an external equate line outside the binary range.
         is_external: bool,
+    },
+    /// Physical storage `pre_label` editor dialog for an [`AddressRegion`].
+    RegionPreLabel {
+        /// Identifier of the target [`AddressRegion`].
+        region_id: RegionId,
+        /// Physical storage [`Addr`] emitted before the pseudo-PC directive.
+        physical_address: Addr,
+        /// Pre-filled `pre_label` text (empty if none is set).
+        initial_name: String,
     },
     /// File browser dialog for opening binaries or projects.
     Open,
@@ -137,6 +172,17 @@ pub enum DialogType {
         /// Active search domain and encoding filters.
         filters: SearchFilters,
     },
+    /// Lexical routine scope editor modal dialog (`r` inside or on an existing scope).
+    Scope {
+        /// Current inclusive start byte offset of the scope.
+        start_offset: usize,
+        /// Resolved runtime start [`Addr`] of the scope.
+        start_addr: Addr,
+        /// Resolved runtime end [`Addr`] of the scope.
+        end_addr: Addr,
+        /// Current user or auto label at `start_offset`, if any.
+        initial_label: String,
+    },
     /// Global application settings dialog.
     Settings,
     /// Disassembly origin address dialog.
@@ -153,8 +199,10 @@ pub enum DialogType {
         known_byte: u8,
         /// `true` if `known_byte` is the low byte, `false` if it is the high byte.
         lo_first: bool,
-        /// Address of the immediate instruction being paired.
+        /// Display address of the immediate instruction being paired.
         address: Addr,
+        /// Canonical [`Location`] of the immediate instruction being paired.
+        location: Location,
     },
     /// Initial import context dialog for newly loaded or unpacked binaries.
     ImportContext {
@@ -165,8 +213,10 @@ pub enum DialogType {
     },
     /// Immediate operand enum selector dialog.
     ApplyEnum {
-        /// Instruction address to annotate.
+        /// Display instruction address.
         address: Addr,
+        /// Canonical instruction [`Location`] to annotate.
+        location: Location,
         /// Operand value to match against enum variants.
         value: u16,
     },
@@ -178,12 +228,19 @@ pub enum DialogType {
         /// Referencing instruction or table entry address when editing a site operand, or `None`
         /// for external equates, mid-instruction byte rows, and global struct/data addresses.
         site_address: Option<Addr>,
+        /// Canonical referencing site [`Location`], when editing an operand site.
+        site_location: Option<Location>,
         /// Primary effective target address being annotated (for example, `$00FC` on `STA $FC` or
         /// `$C0FF` on `.byte <$C0FF`).
         target_address: Addr,
+        /// Canonical effective target [`Location`], when unambiguous.
+        target_location: Option<Location>,
         /// Optional inclusive `(start, end)` address range when invoked across a multi-entry
         /// visual selection (such as an `RTS` dispatch table or contiguous struct fields).
         address_range: Option<(Addr, Addr)>,
+        /// Optional inclusive [`OffsetSpan`] byte offset range when invoked across
+        /// an in-binary visual selection.
+        offset_range: Option<OffsetSpan>,
         /// Pre-populated symbolic offset expression (for example, `"zp_ptr + 1"`, `"sub_C100 - 1"`,
         /// `"-1"`, or a struct base name).
         initial_input: String,

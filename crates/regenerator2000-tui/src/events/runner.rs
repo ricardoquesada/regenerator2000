@@ -14,7 +14,7 @@ use crate::ui::view_blocks::BlocksView;
 use crate::ui::view_charset::CharsetView;
 use crate::ui::view_debugger::DebuggerView;
 use crate::ui::view_disassembly::DisassemblyView;
-use crate::ui::view_hexdump::HexDumpView;
+use crate::ui::view_hexdump::{HexDumpView, disassembly_line_sync_addr};
 use crate::ui::view_sprites::SpritesView;
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::{ActivePane, RightPane, UIState};
@@ -617,9 +617,9 @@ fn sync_views_before_render(app_state: &AppState, ui_state: &mut UIState) {
     // Skip cursor sync on external equates (`$D020`), but still sync active selections and
     // clear stale companion anchors.
     let allow_cursor_sync = line.external_label_address.is_none();
-    let target_addr = line.address;
+    let cursor_offset = app_state.line_offset(line);
     let is_splitter = line.is_splitter();
-    let sync_target_addr = allow_cursor_sync.then_some(target_addr);
+    let sync_target_addr = disassembly_line_sync_addr(app_state, line);
     let disassembly_selection = ui_state.selection_start;
     let disassembly_cursor = ui_state.cursor_index;
 
@@ -633,7 +633,12 @@ fn sync_views_before_render(app_state: &AppState, ui_state: &mut UIState) {
                 } else {
                     BlockItemTarget::BlockOrScope
                 };
-                AppState::find_block_index_in_items(&items, target_addr, target)
+                if let Some(off) = cursor_offset {
+                    AppState::find_block_index_for_offset(&items, off, target)
+                } else {
+                    sync_target_addr
+                        .and_then(|addr| AppState::find_block_index_in_items(&items, addr, target))
+                }
             }
         {
             ui_state.blocks_list_state.select(Some(index));
@@ -711,7 +716,9 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use regenerator2000_core::state::types::OperandJumpTarget;
-    use regenerator2000_core::state::{Addr, Assembler, BlockType, Label, LabelKind, LabelType};
+    use regenerator2000_core::state::{
+        Addr, Assembler, BlockType, Label, LabelKind, LabelType, Location,
+    };
     use regenerator2000_core::vice::{ViceConnectionId, ViceEvent};
     use regenerator2000_unpacker::{
         BoundSource, ExitReason, UnpackError, UnpackReport, UnpackResult,
@@ -949,11 +956,11 @@ mod tests {
     #[test]
     fn sync_views_before_render_mirrors_cursor_and_selection_across_panes() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x2000);
+        app_state.set_origin(Addr(0x2000));
         app_state.raw_data = vec![0xEA; 0x2040];
         app_state.block_types = vec![BlockType::Code; app_state.raw_data.len()];
         app_state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "VIC_BORDER".to_string(),
                 kind: LabelKind::User,
@@ -1109,7 +1116,7 @@ mod tests {
     fn test_sync_views_before_render_direction_collapsed_wrapped_equates_and_hex() {
         // 1. Backward direction preservation across Tab (Sprites, Charset, Bitmap) + 1-item round-trip
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x2000);
+        app_state.set_origin(Addr(0x2000));
         app_state.raw_data = vec![0xEA; 0x4200];
         app_state.block_types = vec![BlockType::Code; 0x4200];
         app_state.system_config.sync_sprites_view = true;
@@ -1188,7 +1195,7 @@ mod tests {
 
         // 2. Collapsed block mirroring: (0, 127) ($2000..=$207F) maps to 2 sprites (0..=1)
         let mut collapsed_state = AppState::new();
-        collapsed_state.origin = Addr(0x2000);
+        collapsed_state.set_origin(Addr(0x2000));
         collapsed_state.raw_data = vec![0xEA; 256];
         collapsed_state.block_types = vec![BlockType::Code; 256];
         collapsed_state.collapsed_blocks.push((0, 127));
@@ -1208,7 +1215,7 @@ mod tests {
 
         // 3. Wrapped binary $FFFE..=$0001 collapsed block
         let mut wrapped_state = AppState::new();
-        wrapped_state.origin = Addr(0xFFFE);
+        wrapped_state.set_origin(Addr(0xFFFE));
         wrapped_state.raw_data = vec![0xEA; 4];
         wrapped_state.block_types = vec![BlockType::Undefined; 4];
         wrapped_state.collapsed_blocks.push((0, 3));
@@ -1230,21 +1237,21 @@ mod tests {
 
         // 4. External equates $D020, $0000 preamble, and closing `}` exclusion + allow_cursor_sync
         let mut equate_state = AppState::new();
-        equate_state.origin = Addr(0x2000);
+        equate_state.set_origin(Addr(0x2000));
         equate_state.raw_data = vec![0xEA; 0x200];
         equate_state.block_types = vec![BlockType::Code; 0x200];
         equate_state.settings.assembler = Assembler::Kick;
         equate_state.settings.all_labels = true;
         equate_state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "VIC_BORDER".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::ExternalJump,
             }],
         );
-        equate_state.annotations.update(Addr(0x2000), |e| {
-            e.scope = Some(Addr(0x203F));
+        equate_state.annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(0x3F);
         });
         equate_state.system_config.sync_blocks_view = true;
         equate_state.system_config.sync_hex_dump = true;
@@ -1368,7 +1375,7 @@ mod tests {
 
         // 5. HexDump across Tab (sync_hex_dump = true)
         let mut hex_state = AppState::new();
-        hex_state.origin = Addr(0x0800);
+        hex_state.set_origin(Addr(0x0800));
         // $0800..$0803: 4 NOPs, $0804..$0806: JSR $0810, $0807: RTS.
         hex_state.raw_data = vec![0xEA, 0xEA, 0xEA, 0xEA, 0x20, 0x10, 0x08, 0x60];
         hex_state.block_types = vec![BlockType::Code; 8];
@@ -1908,6 +1915,70 @@ mod tests {
         assert_eq!(
             ui_state.status_message.as_deref(),
             Some("Connected to VICE Monitor")
+        );
+    }
+
+    #[test]
+    fn test_sync_right_pane_uses_physical_address_and_offset_blocks_for_relocated_line() {
+        use regenerator2000_core::state::{AddressRegion, BlockItem, RegionId, RegionKind};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 32])
+            .expect("load 32-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 32];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 16,
+                file_end: 24,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let r1_idx = app_state
+            .line_index_containing_offset(16)
+            .expect("R1 line at offset 16");
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.cursor_index = r1_idx;
+        app_state.system_config.sync_hex_dump = true;
+        app_state.system_config.sync_blocks_view = true;
+
+        // HexDump sync must map R1 offset 16 to physical $0810 (row 1, col 0), not runtime $0334.
+        ui_state.right_pane = RightPane::HexDump16;
+        sync_views_before_render(&app_state, &mut ui_state);
+        assert_eq!(ui_state.hex_cursor_index, 1);
+        assert_eq!(ui_state.hex_col_cursor, 0);
+
+        // Blocks view sync must match block containing offset 16.
+        ui_state.right_pane = RightPane::Blocks;
+        sync_views_before_render(&app_state, &mut ui_state);
+        let selected = ui_state
+            .blocks_list_state
+            .selected()
+            .expect("Blocks view selection must be set");
+        let items = ui_state
+            .cached_blocks_items
+            .as_ref()
+            .expect("cached_blocks_items populated");
+        assert_eq!(
+            items[selected],
+            BlockItem::Block {
+                start: Addr(0x0334),
+                end: Addr(0x033B),
+                file_start: 16,
+                file_end: 23,
+                type_: BlockType::Code,
+                collapsed: false,
+            }
         );
     }
 }

@@ -10,12 +10,13 @@
 //! label rows and main opcode rows across all four assemblers.
 
 use crate::disassembler::context::DisassemblyContext;
-use crate::disassembler::{Disassembler, DisassemblyLine};
-use crate::state::{Addr, AppState};
+use crate::disassembler::{Disassembler, DisassemblyLine, DisassemblyLineKind};
+use crate::state::{Addr, AppState, RegionId};
 #[cfg(test)]
-use crate::state::{BlockType, Label, LabelKind, LabelType};
+use crate::state::{AddressRegion, BlockType, Label, LabelKind, LabelType, RegionKind};
 use crate::utils::{PetsciiCharset, petscii_to_unicode, screencode_to_petscii};
 use regex::Regex;
+use std::ops::Range;
 
 // ---------------------------------------------------------------------------
 // SearchFilters
@@ -109,6 +110,10 @@ impl SearchFilters {
 pub struct SearchResult {
     /// Address of the matching disassembly line.
     pub address: Addr,
+    /// Binary file byte offset of the matching line, if backed by storage.
+    pub file_offset: Option<usize>,
+    /// Region owning the matching line or isolated external equate, if any.
+    pub region_id: Option<RegionId>,
     /// Label at this address, if any.
     pub label: Option<String>,
     /// Mnemonic text (e.g. `"LDA"`).
@@ -117,6 +122,8 @@ pub struct SearchResult {
     pub operand: String,
     /// Side comment text, if any.
     pub comment: String,
+    /// Semantic kind of the matched disassembly row.
+    pub kind: DisassemblyLineKind,
 }
 // ---------------------------------------------------------------------------
 // Hex pattern helpers
@@ -175,22 +182,15 @@ pub fn compile_regex(query: &str) -> Result<Regex, regex::Error> {
     Regex::new(&pattern)
 }
 
-/// Returns `true` if `pattern` matches `app_state.raw_data` starting at `address`.
+/// Returns `true` if `pattern` matches `app_state.raw_data` starting at file byte `start_offset`.
 #[must_use]
-pub fn check_hex_pattern(address: Addr, pattern: &[Option<u8>], app_state: &AppState) -> bool {
+pub fn check_hex_pattern_at_offset(
+    start_offset: usize,
+    pattern: &[Option<u8>],
+    app_state: &AppState,
+) -> bool {
     let raw_len = app_state.raw_data.len();
-    if raw_len == 0 {
-        return false;
-    }
-
-    let start_offset = address.offset_from(app_state.origin);
-
-    if start_offset >= raw_len {
-        return false;
-    }
-
-    // Check if the pattern fits in the remaining data
-    if start_offset + pattern.len() > raw_len {
+    if raw_len == 0 || start_offset >= raw_len || start_offset + pattern.len() > raw_len {
         return false;
     }
 
@@ -206,24 +206,35 @@ pub fn check_hex_pattern(address: Addr, pattern: &[Option<u8>], app_state: &AppS
     true
 }
 
+/// Returns `true` if `pattern` matches `app_state.raw_data` starting at `address`.
+#[must_use]
+pub fn check_hex_pattern(address: Addr, pattern: &[Option<u8>], app_state: &AppState) -> bool {
+    let raw_len = app_state.raw_data.len();
+    if raw_len == 0 {
+        return false;
+    }
+
+    let start_offset = address.offset_from(app_state.origin());
+    check_hex_pattern_at_offset(start_offset, pattern, app_state)
+}
+
 // ---------------------------------------------------------------------------
 // String pattern helpers (PETSCII / Screencode)
 // ---------------------------------------------------------------------------
 
-/// Checks if `query` matches the raw bytes at `address` in PETSCII or Screencode encoding.
+/// Checks if `query` matches the raw bytes at file byte `start_offset` in PETSCII or Screencode encoding.
 #[must_use]
-pub fn check_string_pattern(
-    address: Addr,
+pub fn check_string_pattern_at_offset(
+    start_offset: usize,
     query: &str,
     app_state: &AppState,
     filters: &SearchFilters,
 ) -> bool {
     let raw_len = app_state.raw_data.len();
-    if raw_len == 0 || query.is_empty() {
+    if raw_len == 0 || query.is_empty() || !filters.text {
         return false;
     }
 
-    let start_offset = address.offset_from(app_state.origin);
     if start_offset >= raw_len {
         return false;
     }
@@ -231,12 +242,7 @@ pub fn check_string_pattern(
     let query_chars: Vec<char> = query.chars().collect();
     let query_len = query_chars.len();
 
-    // Check if the pattern fits in the remaining data
     if start_offset + query_len > raw_len {
-        return false;
-    }
-
-    if !filters.text {
         return false;
     }
 
@@ -276,6 +282,23 @@ pub fn check_string_pattern(
                 sc_char.eq_ignore_ascii_case(&query_char)
             })
         })
+}
+
+/// Checks if `query` matches the raw bytes at `address` in PETSCII or Screencode encoding.
+#[must_use]
+pub fn check_string_pattern(
+    address: Addr,
+    query: &str,
+    app_state: &AppState,
+    filters: &SearchFilters,
+) -> bool {
+    let raw_len = app_state.raw_data.len();
+    if raw_len == 0 || query.is_empty() {
+        return false;
+    }
+
+    let start_offset = address.offset_from(app_state.origin());
+    check_string_pattern_at_offset(start_offset, query, app_state, filters)
 }
 
 // ---------------------------------------------------------------------------
@@ -430,18 +453,26 @@ pub fn line_matches(
 
     let check_raw_byte_or_string_patterns = || {
         for offset in 0..line.bytes.len() {
-            let addr = line.address.wrapping_add(offset as u16);
-
-            // Hex pattern search
-            if let Some(pattern) = hex_pattern
-                && check_hex_pattern(addr, pattern, app_state)
-            {
-                return true;
-            }
-
-            // String pattern search (PETSCII / Screencode)
-            if check_string_pattern(addr, query_lower, app_state, filters) {
-                return true;
+            if let Some(line_off) = line.file_offset {
+                let byte_off = line_off + offset;
+                if let Some(pattern) = hex_pattern
+                    && check_hex_pattern_at_offset(byte_off, pattern, app_state)
+                {
+                    return true;
+                }
+                if check_string_pattern_at_offset(byte_off, query_lower, app_state, filters) {
+                    return true;
+                }
+            } else {
+                let addr = line.address.wrapping_add(offset as u16);
+                if let Some(pattern) = hex_pattern
+                    && check_hex_pattern(addr, pattern, app_state)
+                {
+                    return true;
+                }
+                if check_string_pattern(addr, query_lower, app_state, filters) {
+                    return true;
+                }
             }
         }
         false
@@ -503,37 +534,46 @@ pub fn search_collapsed_content(
     regex: Option<&Regex>,
     filters: &SearchFilters,
 ) -> bool {
-    if start >= app_state.raw_data.len() || end >= app_state.raw_data.len() {
+    if start >= app_state.raw_data.len()
+        || end >= app_state.raw_data.len()
+        || start > end
+        || end >= app_state.block_types.len()
+    {
         return false;
     }
 
-    let origin = app_state.origin.wrapping_add(start as u16);
-    let data_slice = &app_state.raw_data[start..=end];
-
-    if start >= app_state.block_types.len() || end >= app_state.block_types.len() {
-        return false;
-    }
-    let block_slice = &app_state.block_types[start..=end];
-
+    let other_collapsed: Vec<(usize, usize)> = app_state
+        .collapsed_blocks
+        .iter()
+        .copied()
+        .filter(|&b| b != (start, end))
+        .collect();
     let ctx = DisassemblyContext {
-        data: data_slice,
-        block_types: block_slice,
+        data: &app_state.raw_data,
+        block_types: &app_state.block_types,
         labels: &app_state.labels,
-        origin,
+        address_map: &app_state.address_map,
         settings: &app_state.settings,
         annotations: &app_state.annotations,
         cross_refs: &app_state.cross_refs,
-        collapsed_blocks: &[],
+        pre_label_xrefs: &app_state.pre_label_xrefs,
+        collapsed_blocks: &other_collapsed,
         splitters: &app_state.splitters,
         scope_ends: app_state.annotations.scope_ends_set(),
         enums: &app_state.enums,
         user_global_enums: &app_state.user_global_enums,
         builtin_enums: &app_state.builtin_enums,
     };
-    let expanded_lines = app_state.disassembler.disassemble_ctx(&ctx);
+    let expanded_lines = app_state
+        .disassembler
+        .disassemble_range_ctx(&ctx, start, end + 1);
 
     for line in expanded_lines {
-        if !line_matches(&line, app_state, query_lower, hex_pattern, regex, filters).is_empty() {
+        if line
+            .file_offset
+            .is_some_and(|off| (start..=end).contains(&off))
+            && !line_matches(&line, app_state, query_lower, hex_pattern, regex, filters).is_empty()
+        {
             return true;
         }
     }
@@ -544,18 +584,19 @@ pub fn search_collapsed_content(
 // Raw-memory byte scan (used by MCP r2000_search_memory)
 // ---------------------------------------------------------------------------
 
-/// Searches raw binary data for a hex or text pattern.
+/// Searches raw binary data for a hex or text pattern, optionally restricted to `offset_range`.
 ///
-/// Returns up to `max_results` matching 16-bit addresses in ascending order.
+/// Returns up to `max_results` matching 0-based byte offsets in ascending order.
 ///
 /// # Errors
 /// Returns an error if `encoding` is unknown or if `"hex"` mode receives an invalid hex pattern.
-pub fn search_memory_raw(
+pub fn search_memory_offsets(
     app_state: &AppState,
     query: &str,
     encoding: Option<&str>,
+    offset_range: Option<Range<usize>>,
     max_results: usize,
-) -> Result<Vec<u16>, String> {
+) -> Result<Vec<usize>, String> {
     if query.trim().is_empty() || max_results == 0 || app_state.raw_data.is_empty() {
         return Ok(Vec::new());
     }
@@ -581,7 +622,14 @@ pub fn search_memory_raw(
     };
 
     let data_len = app_state.raw_data.len();
-    let origin = app_state.origin;
+    let (range_start, range_end) = match offset_range {
+        Some(r) => (r.start.min(data_len), r.end.min(data_len)),
+        None => (0, data_len),
+    };
+    if range_start >= range_end {
+        return Ok(Vec::new());
+    }
+    let span_len = range_end - range_start;
     let mut matches = Vec::new();
 
     match mode {
@@ -593,13 +641,12 @@ pub fn search_memory_raw(
                 .join(" ");
             let pattern = parse_hex_pattern(&normalized)
                 .ok_or_else(|| format!("Invalid hex pattern: {query}"))?;
-            if pattern.len() > data_len {
+            if pattern.len() > span_len {
                 return Ok(Vec::new());
             }
-            for i in 0..=data_len - pattern.len() {
-                let addr = origin.wrapping_add(i as u16);
-                if check_hex_pattern(addr, &pattern, app_state) {
-                    matches.push(addr.0);
+            for i in range_start..=range_end - pattern.len() {
+                if check_hex_pattern_at_offset(i, &pattern, app_state) {
+                    matches.push(i);
                     if matches.len() >= max_results {
                         break;
                     }
@@ -609,13 +656,12 @@ pub fn search_memory_raw(
         "text" => {
             let filters = SearchFilters::default();
             let query_len = query.chars().count();
-            if query_len == 0 || query_len > data_len {
+            if query_len == 0 || query_len > span_len {
                 return Ok(Vec::new());
             }
-            for i in 0..=data_len - query_len {
-                let addr = origin.wrapping_add(i as u16);
-                if check_string_pattern(addr, query, app_state, &filters) {
-                    matches.push(addr.0);
+            for i in range_start..=range_end - query_len {
+                if check_string_pattern_at_offset(i, query, app_state, &filters) {
+                    matches.push(i);
                     if matches.len() >= max_results {
                         break;
                     }
@@ -634,7 +680,8 @@ pub fn search_memory_raw(
 // search_disassembly
 // ---------------------------------------------------------------------------
 
-/// Searches all disassembly lines for `query` and returns up to `max_results` structured matches.
+/// Searches disassembly lines (optionally restricted to `region_filter`) for `query` and returns
+/// up to `max_results` structured matches.
 ///
 /// When `filters.use_regex` is `true`, compiles `query` as a case-insensitive regular expression
 /// via [`compile_regex`]. When `filters.use_regex` is `false`, matches `query` as a case-insensitive
@@ -647,6 +694,7 @@ pub fn search_disassembly(
     app_state: &AppState,
     query: &str,
     filters: &SearchFilters,
+    region_filter: Option<RegionId>,
     max_results: usize,
 ) -> Result<Vec<SearchResult>, String> {
     let regex = if filters.use_regex {
@@ -658,6 +706,9 @@ pub fn search_disassembly(
         None
     };
 
+    let hex_pattern = (!filters.use_regex && filters.hex_bytes)
+        .then(|| parse_hex_pattern(query))
+        .flatten();
     let query_lower = query.to_lowercase();
     let mut results = Vec::new();
 
@@ -665,14 +716,27 @@ pub fn search_disassembly(
         if results.len() >= max_results {
             break;
         }
-        let matches = line_matches(line, app_state, &query_lower, None, regex.as_ref(), filters);
+        if region_filter.is_some_and(|rid| line.region_id != Some(rid)) {
+            continue;
+        }
+        let matches = line_matches(
+            line,
+            app_state,
+            &query_lower,
+            hex_pattern.as_deref(),
+            regex.as_ref(),
+            filters,
+        );
         if !matches.is_empty() {
             results.push(SearchResult {
                 address: line.address,
+                file_offset: line.file_offset,
+                region_id: line.region_id,
                 label: line.label.clone(),
                 mnemonic: line.mnemonic.clone(),
                 operand: line.operand.clone(),
                 comment: line.comment.clone(),
+                kind: line.kind,
             });
         }
     }
@@ -687,7 +751,8 @@ pub fn search_disassembly(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disassembler::DisassemblyLine;
+    use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
+    use crate::state::Location;
 
     #[test]
     fn test_match_instruction_content_bytes_alignment() {
@@ -704,6 +769,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
 
         // "d020" is in "8d0208" starting at index 1 -> Should FAIL
@@ -726,9 +794,11 @@ mod tests {
     #[test]
     fn test_get_line_matches_sub_indices() {
         let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x1000));
+        app_state.raw_data = vec![0xA9, 0x00];
         // Mid-address label at 0x1001
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "mid_label".to_string(),
                 label_type: LabelType::AbsoluteAddress,
@@ -749,6 +819,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
 
         // Sub-indices mapping:
@@ -799,9 +872,11 @@ mod tests {
         use crate::state::{Addr, Assembler, Label, LabelKind, LabelType};
 
         let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x1000));
+        app_state.raw_data = vec![0xA9, 0x00];
         app_state.settings.assembler = Assembler::Ca65;
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "mid_lbl".to_string(),
                 label_type: LabelType::UserDefined,
@@ -822,6 +897,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
 
         // Visual layout in Ca65:
@@ -907,8 +985,10 @@ mod tests {
         use crate::state::{Addr, Label, LabelKind, LabelType};
 
         let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x1000));
+        app_state.raw_data = vec![0xA9, 0x00];
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![
                 Label {
                     name: "a1001".to_string(),
@@ -936,6 +1016,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
 
         let filters = SearchFilters::default();
@@ -953,7 +1036,7 @@ mod tests {
 #[cfg(test)]
 mod tests_regex {
     use super::*;
-    use crate::disassembler::DisassemblyLine;
+    use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
     fn make_line(
         mnemonic: &str,
@@ -974,6 +1057,9 @@ mod tests_regex {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         }
     }
 
@@ -1079,7 +1165,7 @@ mod tests_hex {
 #[cfg(test)]
 mod tests_string {
     use super::*;
-    use crate::state::AppState;
+    use crate::state::{AppState, Location};
 
     #[test]
     fn test_check_string_pattern() {
@@ -1088,7 +1174,7 @@ mod tests_string {
             0x48, 0x45, 0x4C, 0x4C, 0x4F, // "HELLO" in PETSCII (unshifted)
             0x08, 0x05, 0x0C, 0x0C, 0x0F, // "hello" in Screencodes (Shifted/Lowercase)
         ];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
 
         // 1. PETSCII match (unshifted)
         let filters = SearchFilters::default();
@@ -1143,13 +1229,13 @@ mod tests_string {
 
     #[test]
     fn test_string_search_at_offset() {
-        use crate::disassembler::DisassemblyLine;
+        use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
         let mut app_state = AppState::new();
         // Screencode for "LANDING": 0C 01 0E 04 09 0E 07
         // Let's put a dummy byte at the start to force an offset
         app_state.raw_data = vec![0x00, 0x0C, 0x01, 0x0E, 0x04, 0x09, 0x0E, 0x07];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
 
         let line = DisassemblyLine {
             address: Addr(0x1000),
@@ -1164,6 +1250,9 @@ mod tests_string {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
 
         // This is what line_matches CURRENTLY does (simplified)
@@ -1195,7 +1284,7 @@ mod tests_string {
     fn test_check_string_pattern_dot_does_not_match_control_bytes() {
         let mut app_state = AppState::new();
         app_state.raw_data = vec![0x00, 0x0D, 0x80, b'.'];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         let filters = SearchFilters::default();
 
         assert!(!check_string_pattern(
@@ -1225,7 +1314,7 @@ mod tests_string {
     }
 
     #[test]
-    fn test_search_memory_raw_hex_and_text() {
+    fn test_search_memory_offsets_hex_and_text() {
         let mut app_state = AppState::new();
         // $1000: A9 00 8D 20 D0
         // $1005: 48 45 4C 4C 4F ("HELLO" PETSCII)
@@ -1234,40 +1323,40 @@ mod tests_string {
             0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x48, 0x45, 0x4C, 0x4C, 0x4F, 0x08, 0x05, 0x0C, 0x0C,
             0x0F,
         ];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
 
         // Hex search (spaced, prefixed, unspaced, wildcard)
         assert_eq!(
-            search_memory_raw(&app_state, "A9 00", Some("hex"), 10)
+            search_memory_offsets(&app_state, "A9 00", Some("hex"), None, 10)
                 .expect("valid hex search should succeed"),
-            vec![0x1000]
+            vec![0]
         );
         assert_eq!(
-            search_memory_raw(&app_state, "0x8D $20", Some("hex"), 10)
+            search_memory_offsets(&app_state, "0x8D $20", Some("hex"), None, 10)
                 .expect("valid hex search should succeed"),
-            vec![0x1002]
+            vec![2]
         );
         assert_eq!(
-            search_memory_raw(&app_state, "8D20D0", Some("hex"), 10)
+            search_memory_offsets(&app_state, "8D20D0", Some("hex"), None, 10)
                 .expect("valid unspaced hex search should succeed"),
-            vec![0x1002]
+            vec![2]
         );
         assert_eq!(
-            search_memory_raw(&app_state, "A9 ?? 8D", Some("hex"), 10)
+            search_memory_offsets(&app_state, "A9 ?? 8D", Some("hex"), None, 10)
                 .expect("valid wildcard hex search should succeed"),
-            vec![0x1000]
+            vec![0]
         );
 
         // Invalid hex returns Err
-        assert!(search_memory_raw(&app_state, "A9 ZZ", Some("hex"), 10).is_err());
+        assert!(search_memory_offsets(&app_state, "A9 ZZ", Some("hex"), None, 10).is_err());
 
         // Text search matches both PETSCII and Screencode case-insensitively
-        let text_hits = search_memory_raw(&app_state, "hello", Some("text"), 10)
+        let text_hits = search_memory_offsets(&app_state, "hello", Some("text"), None, 10)
             .expect("valid text search should succeed");
-        assert_eq!(text_hits, vec![0x1005, 0x100A]);
+        assert_eq!(text_hits, vec![5, 10]);
 
         // Unknown encoding returns Err
-        assert!(search_memory_raw(&app_state, "hello", Some("octal"), 10).is_err());
+        assert!(search_memory_offsets(&app_state, "hello", Some("octal"), None, 10).is_err());
     }
 
     #[test]
@@ -1277,16 +1366,16 @@ mod tests_string {
         // $1002: STA $D020 (8D 20 D0)
         // $1005: RTS (60)
         app_state.raw_data = vec![0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x60];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.block_types = vec![BlockType::Code; 6];
-        app_state.annotations.update(Addr(0x1002), |e| {
+        app_state.annotations.update(Location::Offset(2), |e| {
             e.user_side_comment = Some("border_color_write".to_string());
         });
         app_state.disassemble();
 
         // Plain-text disassembly search
         let default_filters = SearchFilters::default();
-        let hits = search_disassembly(&app_state, "border_color_write", &default_filters, 10)
+        let hits = search_disassembly(&app_state, "border_color_write", &default_filters, None, 10)
             .expect("label search should succeed");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].address, Addr(0x1002));
@@ -1296,13 +1385,13 @@ mod tests_string {
             use_regex: true,
             ..SearchFilters::default()
         };
-        let regex_hits = search_disassembly(&app_state, r"^\$d020$", &regex_filters, 10)
+        let regex_hits = search_disassembly(&app_state, r"^\$d020$", &regex_filters, None, 10)
             .expect("regex operand search should succeed");
         assert_eq!(regex_hits.len(), 1);
         assert_eq!(regex_hits[0].address, Addr(0x1002));
 
         // Invalid regex returns Err
-        assert!(search_disassembly(&app_state, "[unclosed", &regex_filters, 10).is_err());
+        assert!(search_disassembly(&app_state, "[unclosed", &regex_filters, None, 10).is_err());
 
         // Collapse bytes 0..=4 ($1000..=$1004) and verify search_collapsed_content finds the inner comment
         app_state.collapsed_blocks.push((0, 4));
@@ -1325,5 +1414,151 @@ mod tests_string {
             None,
             &default_filters,
         ));
+    }
+
+    #[test]
+    fn test_search_inside_relocated_and_non_addressable_regions() {
+        let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x0800));
+        // 0x00..0x0F: Base Space ($0800..$080E)
+        // 0x10..0x17: R1 Relocated ($0334) containing DE AD BE EF + NOPs
+        // 0x18..0x1F: R2 Relocated ($0334) containing PETSCII "TEST" + NOPs
+        // 0x20..0x27: NonAddressable containing CA FE BA BE
+        let mut raw = vec![0xEA; 0x28];
+        raw[0x10..0x14].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        raw[0x18..0x1C].copy_from_slice(b"TEST");
+        raw[0x20..0x24].copy_from_slice(&[0xCA, 0xFE, 0xBA, 0xBE]);
+        app_state.raw_data = raw;
+        app_state.block_types = vec![BlockType::DataByte; 0x28];
+        app_state.block_types[0x18..0x1C].fill(BlockType::PetsciiText);
+
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x10,
+            file_end: 0x18,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r1".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let r2 = AddressRegion {
+            id: RegionId(2),
+            file_start: 0x18,
+            file_end: 0x20,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r2".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let na = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x20,
+            file_end: 0x28,
+            kind: RegionKind::NonAddressable,
+            name: Some("na".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let add_r1 = app_state
+            .create_add_region_command(r1)
+            .expect("R1 validates");
+        add_r1.apply(&mut app_state);
+        let add_r2 = app_state
+            .create_add_region_command(r2)
+            .expect("R2 validates");
+        add_r2.apply(&mut app_state);
+        let add_na = app_state
+            .create_add_region_command(na)
+            .expect("NA validates");
+        add_na.apply(&mut app_state);
+        app_state.annotations.update(Location::Offset(0x10), |e| {
+            e.user_side_comment = Some("reloc_marker".to_string());
+        });
+        app_state.disassemble();
+
+        let hex_r1 = parse_hex_pattern("DE AD BE EF").expect("valid hex pattern");
+        let hex_na = parse_hex_pattern("CA FE BA BE").expect("valid hex pattern");
+        assert!(check_hex_pattern_at_offset(0x10, &hex_r1, &app_state));
+        assert!(check_hex_pattern_at_offset(0x20, &hex_na, &app_state));
+
+        let filters = SearchFilters::default();
+        assert!(check_string_pattern_at_offset(
+            0x18, "TEST", &app_state, &filters
+        ));
+
+        let hex_hits: Vec<usize> = app_state
+            .disassembly
+            .iter()
+            .filter(|line| {
+                !line_matches(line, &app_state, "deadbeef", Some(&hex_r1), None, &filters)
+                    .is_empty()
+            })
+            .filter_map(|line| line.file_offset)
+            .collect();
+        assert_eq!(hex_hits, vec![0x10]);
+
+        let na_hits: Vec<usize> = app_state
+            .disassembly
+            .iter()
+            .filter(|line| {
+                !line_matches(line, &app_state, "cafebabe", Some(&hex_na), None, &filters)
+                    .is_empty()
+            })
+            .filter_map(|line| line.file_offset)
+            .collect();
+        assert_eq!(na_hits, vec![0x20]);
+
+        let text_results = search_disassembly(&app_state, "TEST", &filters, None, 10)
+            .expect("text search succeeds");
+        assert_eq!(text_results.len(), 1);
+        assert_eq!(text_results[0].file_offset, Some(0x18));
+        assert_eq!(text_results[0].region_id, Some(RegionId(2)));
+
+        // Collapse R1 (0x10..=0x17) and verify search_collapsed_content finds comment & hex inside R1
+        app_state.collapsed_blocks.push((0x10, 0x17));
+        app_state.disassemble();
+        assert!(search_collapsed_content(
+            &app_state,
+            0x10,
+            0x17,
+            "reloc_marker",
+            None,
+            None,
+            &filters,
+        ));
+        assert!(search_collapsed_content(
+            &app_state,
+            0x10,
+            0x17,
+            "de ad be ef",
+            Some(&hex_r1),
+            None,
+            &filters,
+        ));
+    }
+
+    #[test]
+    fn test_search_disassembly_matches_hex_wildcards() {
+        let mut app_state = AppState::new();
+        // $0800: LDA #$42 (A9 42), STA $D020 (8D 20 D0)
+        app_state
+            .load_binary(Addr(0x0800), vec![0xA9, 0x42, 0x8D, 0x20, 0xD0])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 5];
+        app_state.disassemble();
+
+        let filters = SearchFilters::default();
+        let results = search_disassembly(&app_state, "A9 ?? 8D", &filters, None, 10)
+            .expect("wildcard hex search succeeds");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].file_offset, Some(0));
+        assert_eq!(results[0].address, Addr(0x0800));
     }
 }

@@ -1,6 +1,6 @@
 //! Shared cursor, scrolling, and 2D grid selection helpers for navigable TUI panes.
 
-use crate::state::{Addr, AppState};
+use crate::state::{Addr, AppState, Location};
 use crate::ui::view_disassembly::DisassemblyView;
 use crate::ui::widget::WidgetResult;
 use crate::ui_state::{ActivePane, AppAction, NavigationTarget, UIState};
@@ -128,16 +128,34 @@ pub fn sync_pane_to_disassembly(
         return;
     };
 
-    let containing = app_state.line_index_containing_address(cursor_addr);
+    let cursor_off = cursor_addr.offset_from(app_state.origin());
+    let containing = if cursor_off < app_state.raw_data.len() {
+        app_state.line_index_containing_offset(cursor_off)
+    } else {
+        app_state.line_index_containing_address(cursor_addr)
+    };
     let inst_idx = if let Some(row_raw) = row_floor_raw_addr
         && let Some(row_addr) = grid.clamped_addr(row_raw)
     {
+        let row_off = row_addr.offset_from(app_state.origin());
         containing
-            .filter(|&idx| app_state.disassembly[idx].address >= row_addr.0)
+            .filter(|&idx| {
+                app_state.disassembly[idx]
+                    .file_offset
+                    .map_or(app_state.disassembly[idx].address >= row_addr.0, |off| {
+                        off >= row_off
+                    })
+            })
             .or_else(|| {
                 app_state
-                    .line_index_for_address(row_addr)
-                    .filter(|&idx| !app_state.disassembly[idx].bytes.is_empty())
+                    .disassembly
+                    .iter()
+                    .position(|line| {
+                        !line.bytes.is_empty()
+                            && line
+                                .file_offset
+                                .map_or(line.address >= row_addr.0, |off| off >= row_off)
+                    })
                     .or(containing)
             })
     } else {
@@ -152,7 +170,14 @@ pub fn sync_pane_to_disassembly(
 
         ui_state.selection_start = selection_raw_addr
             .and_then(|raw| grid.clamped_addr(raw))
-            .and_then(|anchor_addr| app_state.line_index_containing_address(anchor_addr));
+            .and_then(|anchor_addr| {
+                let anchor_off = anchor_addr.offset_from(app_state.origin());
+                if anchor_off < app_state.raw_data.len() {
+                    app_state.line_index_containing_offset(anchor_off)
+                } else {
+                    app_state.line_index_containing_address(anchor_addr)
+                }
+            });
     }
 }
 
@@ -538,11 +563,13 @@ pub fn handle_grid_selection_input(
             }
             WidgetResult::Action(AppAction::Byte)
         }
-        KeyCode::Enter if key.modifiers.is_empty() => grid
-            .clamped_item_addr(cursor)
-            .map_or(WidgetResult::Ignored, |addr| {
-                jump_to_disassembly_at_address(app_state, ui_state, addr)
-            }),
+        KeyCode::Enter if key.modifiers.is_empty() => {
+            grid.clamped_item_addr(cursor)
+                .map_or(WidgetResult::Ignored, |addr| {
+                    let offset = usize::from(addr.0).saturating_sub(grid.origin);
+                    jump_to_disassembly_at_location(app_state, ui_state, Location::Offset(offset))
+                })
+        }
         _ => WidgetResult::Ignored,
     }
 }
@@ -651,14 +678,14 @@ pub fn handle_nav_input<T: Navigable>(
     }
 }
 
-/// Switches focus to [`ActivePane::Disassembly`] at the line containing `target_addr` and
-/// records the caller pane and index in `navigation_history`.
-pub fn jump_to_disassembly_at_address(
+/// Switches focus to [`ActivePane::Disassembly`] at the line matching `target_location` and records
+/// navigation history.
+pub fn jump_to_disassembly_at_location(
     app_state: &AppState,
     ui_state: &mut UIState,
-    target_addr: Addr,
+    target_location: Location,
 ) -> WidgetResult {
-    navigation::perform_jump_to_address(app_state, &mut ui_state.core, target_addr);
+    navigation::perform_jump_to_location(app_state, &mut ui_state.core, target_location);
     ui_state.sync_status_message();
     WidgetResult::Handled
 }
@@ -709,7 +736,7 @@ pub fn jump_to_disassembly_at_line_idx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Addr, BlockType};
+    use crate::state::{Addr, BlockType, Location};
     use crate::theme::Theme;
     use crate::ui_state::ActivePane;
     use regenerator2000_core::navigation::OffsetSpan;
@@ -717,11 +744,11 @@ mod tests {
     #[test]
     fn test_jump_to_disassembly_at_address_skips_splitter_and_sets_sub_cursor() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 8];
         app_state.block_types = vec![BlockType::Code; 8];
-        app_state.splitters.insert(Addr(0x1004));
-        app_state.annotations.update(Addr(0x1004), |e| {
+        app_state.splitters.insert(Location::Offset(4));
+        app_state.annotations.update(Location::Offset(4), |e| {
             e.user_line_comment = Some("line1\nline2".to_string());
         });
         app_state.disassemble();
@@ -730,7 +757,7 @@ mod tests {
         ui_state.active_pane = ActivePane::HexDump;
         ui_state.hex_cursor_index = 3;
 
-        let res = jump_to_disassembly_at_address(&app_state, &mut ui_state, Addr(0x1004));
+        let res = jump_to_disassembly_at_location(&app_state, &mut ui_state, Location::Offset(4));
         assert_eq!(res, WidgetResult::Handled);
         assert_eq!(ui_state.active_pane, ActivePane::Disassembly);
 
@@ -753,7 +780,7 @@ mod tests {
     #[test]
     fn test_aligned_grid_range_clamping_and_item_offsets() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         app_state.raw_data = vec![0xEA; 128];
 
         let grid = AlignedGridRange::uniform(&app_state, 64);
@@ -788,7 +815,7 @@ mod tests {
     #[test]
     fn test_sync_grid_item_to_disassembly_updates_cursor_and_selection() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 24];
         app_state.block_types = vec![BlockType::Code; 24];
         app_state.disassemble();
@@ -820,7 +847,7 @@ mod tests {
     fn test_sync_grid_item_to_disassembly_tier1_tier2_and_padding() {
         // Setup A1: 256 bytes at $0900 for Sprites (64B) and Charset (8B).
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0900);
+        app_state.set_origin(Addr(0x0900));
         app_state.raw_data = vec![0xEA; 256];
         app_state.block_types = vec![BlockType::Code; 256];
         app_state.disassemble();
@@ -903,7 +930,7 @@ mod tests {
 
         // Setup A2: 3-byte JSR $0920 straddling item 0 / item 1 boundary at $093E..=$0940.
         let mut straddle_state = AppState::new();
-        straddle_state.origin = Addr(0x0900);
+        straddle_state.set_origin(Addr(0x0900));
         let mut data = vec![0xEA; 256];
         data[0x3E] = 0x20;
         data[0x3F] = 0x20;
@@ -927,7 +954,7 @@ mod tests {
 
         // Setup B: Bitmap at $0000 (16,384 bytes) maps (0, Some(0)) to $0000..=$1F3F.
         let mut bitmap_state = AppState::new();
-        bitmap_state.origin = Addr(0x0000);
+        bitmap_state.set_origin(Addr(0x0000));
         bitmap_state.raw_data = vec![0xEA; 16384];
         bitmap_state.block_types = vec![BlockType::Undefined; 16384];
         bitmap_state.disassemble();
@@ -947,7 +974,7 @@ mod tests {
 
         // Setup C: Pre-origin alignment padding only (origin = $0809, Charset slot 0 = $0800..=$0807).
         let mut padding_state = AppState::new();
-        padding_state.origin = Addr(0x0809);
+        padding_state.set_origin(Addr(0x0809));
         padding_state.raw_data = vec![0xEA; 32];
         padding_state.block_types = vec![BlockType::Code; 32];
         padding_state.disassemble();
@@ -1000,7 +1027,7 @@ mod tests {
 
         // 2. Shift+Cursor clamping at 0 and len - 1 (1-slot bitmap, total = 1).
         let mut bitmap_state = AppState::new();
-        bitmap_state.origin = Addr(0x2000);
+        bitmap_state.set_origin(Addr(0x2000));
         bitmap_state.raw_data = vec![0xEA; 8000];
         bitmap_state.block_types = vec![BlockType::Undefined; 8000];
         bitmap_state.disassemble();
@@ -1069,7 +1096,7 @@ mod tests {
 
         // 3. 2D grid partial last row (Charset8Col, grid_cols = 8, total = 10).
         let mut charset_state = AppState::new();
-        charset_state.origin = Addr(0x0800);
+        charset_state.set_origin(Addr(0x0800));
         charset_state.raw_data = vec![0xEA; 80];
         charset_state.block_types = vec![BlockType::Undefined; 80];
         charset_state.disassemble();
@@ -1118,7 +1145,7 @@ mod tests {
 
         // 4. 'b' on pure pre-origin alignment padding preserves active selection & returns Ignored.
         let mut padding_state = AppState::new();
-        padding_state.origin = Addr(0x0809);
+        padding_state.set_origin(Addr(0x0809));
         padding_state.raw_data = vec![0xEA; 32];
         padding_state.block_types = vec![BlockType::Code; 32];
         padding_state.disassemble();

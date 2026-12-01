@@ -124,7 +124,7 @@ pub fn handle_mouse_events(
 mod tests {
     use super::*;
     use crate::theme::Theme;
-    use regenerator2000_core::disassembler::DisassemblyLine;
+    use regenerator2000_core::disassembler::{DisassemblyLine, DisassemblyLineKind};
     use regenerator2000_core::state::Addr;
 
     #[test]
@@ -143,6 +143,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         });
 
         let mut ui_state = UIState::new(Theme::default());
@@ -181,6 +184,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         });
 
         let mut ui_state = UIState::new(Theme::default());

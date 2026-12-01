@@ -1105,7 +1105,7 @@ mod tests {
 
         FileBrowserDialog::open_file_or_container(frogger_path, &mut app_state, &mut ui_state)
             .expect("opening c64_frogger.crt should succeed");
-        assert_eq!(app_state.origin, Addr(0x8000));
+        assert_eq!(app_state.origin(), Addr(0x8000));
         assert_eq!(app_state.raw_data.len(), 0x4000);
         assert_eq!(app_state.import_profile, ImportProfile::C64GenericCbm80);
         assert_eq!(app_state.entry_point, Some(Addr(0x8906)));
@@ -1152,7 +1152,7 @@ mod tests {
         let mut ui_kcs = UIState::new(Theme::default());
         FileBrowserDialog::open_file_or_container(kcs_path, &mut app_kcs, &mut ui_kcs)
             .expect("opening merged 2-CHIP KCS Power CRT should succeed");
-        assert_eq!(app_kcs.origin, Addr(0x8000));
+        assert_eq!(app_kcs.origin(), Addr(0x8000));
         assert_eq!(app_kcs.raw_data.len(), 0x4000);
         assert_eq!(app_kcs.import_profile, ImportProfile::C64GenericCbm80);
         assert_eq!(app_kcs.entry_point, Some(Addr(0x8010)));
@@ -1253,7 +1253,7 @@ mod tests {
 
         FileBrowserDialog::open_file_or_container(omega_path, &mut app_state, &mut ui_state)
             .expect("opening PRG-headed VIC-20 CRT should succeed");
-        assert_eq!(app_state.origin, Addr(0xA000));
+        assert_eq!(app_state.origin(), Addr(0xA000));
         assert_eq!(app_state.settings.system, System::Vic20);
         assert_eq!(app_state.import_profile, ImportProfile::Vic20A0Cbm);
         assert_eq!(app_state.entry_point, Some(Addr(0xA009)));
@@ -1356,7 +1356,7 @@ mod tests {
         let mut c128_ui = UIState::new(Theme::default());
         FileBrowserDialog::open_file_or_container(c128_path, &mut c128_app, &mut c128_ui)
             .expect("opening merged 32K C128 CRT should succeed");
-        assert_eq!(c128_app.origin, Addr(0x8000));
+        assert_eq!(c128_app.origin(), Addr(0x8000));
         assert_eq!(c128_app.raw_data.len(), 0x8000);
         assert_eq!(c128_app.settings.system, System::C128);
         assert_eq!(c128_app.import_profile, ImportProfile::C128FunctionRom);

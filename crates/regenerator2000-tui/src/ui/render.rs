@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn ui_populates_layout_rects_and_splits_right_pane() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0800);
+        app_state.set_origin(Addr(0x0800));
         app_state.raw_data = vec![0xEA; 32];
         app_state.block_types = vec![BlockType::Code; 32];
         app_state.disassemble();
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn ui_renders_symbolic_offset_dialog_modal_overlay() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0800);
+        app_state.set_origin(Addr(0x0800));
         app_state.raw_data = vec![0x85, 0xFC, 0x60];
         app_state.block_types = vec![BlockType::Code; 3];
         app_state.disassemble();
@@ -176,8 +176,11 @@ mod tests {
         ui_state.active_dialog = Some(Box::new(SymbolicOffsetDialog::new(
             SymbolicOffsetDialogParams {
                 site_address: Some(Addr(0x0800)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 initial_input: "zp_ptr + 1",
                 is_global: false,
                 lock_global: false,

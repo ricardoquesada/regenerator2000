@@ -1,6 +1,6 @@
 //! Modal dialog (`[` / `]`) for completing a split low/high immediate address.
 
-use crate::state::{Addr, AppState, ImmediateFormat};
+use crate::state::{Addr, AppState, ImmediateFormat, Location};
 use crate::ui::view_disassembly::DisassemblyView;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
@@ -30,17 +30,25 @@ pub struct CompleteAddressDialog {
     pub known_byte_position: KnownBytePosition,
     /// Address of the instruction being formatted.
     pub address: Addr,
+    /// Canonical [`Location`] of the instruction being formatted.
+    pub location: Location,
 }
 
 impl CompleteAddressDialog {
-    /// Creates a new [`CompleteAddressDialog`] for completing `known_byte` at `address`.
+    /// Creates a new [`CompleteAddressDialog`] for completing `known_byte` at `(address, location)`.
     #[must_use]
-    pub fn new(known_byte: u8, known_byte_position: KnownBytePosition, address: Addr) -> Self {
+    pub fn new(
+        known_byte: u8,
+        known_byte_position: KnownBytePosition,
+        address: Addr,
+        location: Location,
+    ) -> Self {
         Self {
             input: String::new(),
             known_byte,
             known_byte_position,
             address,
+            location,
         }
     }
 
@@ -151,10 +159,10 @@ impl Widget for CompleteAddressDialog {
             }
             KeyCode::Enter => {
                 if let Some(target_address) = self.complete_address() {
-                    let restore_addr = app_state
+                    let restore_loc = app_state
                         .disassembly
                         .get(ui_state.cursor_index)
-                        .map(|l| l.address);
+                        .map(|l| app_state.line_location(l));
                     let old_sub_cursor = ui_state.sub_cursor_index;
 
                     let fmt = match self.known_byte_position {
@@ -162,10 +170,10 @@ impl Widget for CompleteAddressDialog {
                         KnownBytePosition::High => ImmediateFormat::HighByte(Addr(target_address)),
                     };
 
-                    app_state.apply_immediate_format(self.address, Some(fmt));
+                    app_state.apply_immediate_format_at(self.location, Some(fmt));
 
-                    if let Some(addr) = restore_addr
-                        && let Some(new_idx) = app_state.line_index_for_address(addr)
+                    if let Some(loc) = restore_loc
+                        && let Some(new_idx) = app_state.line_index_for_location(loc)
                     {
                         ui_state.cursor_index = new_idx;
                         if let Some(line) = app_state.disassembly.get(new_idx) {
@@ -178,7 +186,10 @@ impl Widget for CompleteAddressDialog {
                         }
                     }
 
-                    ui_state.set_status_message(format!("Set address: ${target_address:04X}"));
+                    ui_state.set_status_message(format!(
+                        "Set address: ${target_address:04X} at ${:04X}",
+                        self.address
+                    ));
                     WidgetResult::Close
                 } else {
                     ui_state.set_status_message("Invalid input - need 2 hex digits");
@@ -203,21 +214,26 @@ impl Widget for CompleteAddressDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::BlockType;
+    use crate::state::{BlockType, Location};
     use crate::theme::Theme;
     use crossterm::event::KeyModifiers;
 
     #[test]
     fn test_complete_address_batches_format_and_analysis_for_undo() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         // LDA #$02; NOP
         app_state.raw_data = vec![0xA9, 0x02, 0xEA];
         app_state.block_types = vec![BlockType::Code; 3];
         app_state.disassemble();
 
         let mut ui_state = UIState::new(Theme::default());
-        let mut dialog = CompleteAddressDialog::new(0x02, KnownBytePosition::Low, Addr(0x1000));
+        let mut dialog = CompleteAddressDialog::new(
+            0x02,
+            KnownBytePosition::Low,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
         dialog.input = "10".to_string();
 
         let res = dialog.handle_input(
@@ -229,21 +245,21 @@ mod tests {
         assert_eq!(
             app_state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0x1002)))
         );
-        assert!(app_state.labels.contains_key(&Addr(0x1002)));
+        assert!(app_state.labels.contains_key(&Location::Offset(2)));
 
         let undo_msg = app_state.undo_last_command();
         assert_eq!(undo_msg, "Undone");
         assert_eq!(
             app_state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             None
         );
-        assert!(!app_state.labels.contains_key(&Addr(0x1002)));
+        assert!(!app_state.labels.contains_key(&Location::Offset(2)));
     }
 }

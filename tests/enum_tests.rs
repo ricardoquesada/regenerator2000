@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use regenerator2000_core::parser::cartridge::ImportProfile;
-use regenerator2000_core::state::{Addr, AppState, EnumDefinition, ProjectState};
+use regenerator2000_core::state::{Addr, AppState, EnumDefinition, Location, ProjectState};
 use std::collections::BTreeMap;
 
 #[test]
@@ -52,7 +52,9 @@ fn test_enum_resolution_and_precedence() {
     // Apply enum "Colors" to address $1000
     app_state
         .annotations
-        .update(Addr(0x1000), |e| e.enum_usage = Some("Colors".to_string()));
+        .update(Location::external_base(Addr(0x1000)), |e| {
+            e.enum_usage = Some("Colors".to_string());
+        });
 
     // Should resolve using Built-in definition
     assert_eq!(
@@ -135,7 +137,7 @@ fn test_enum_embedding_on_command_apply() {
 
     // Dispatch Command to use "VicIIColors"
     let cmd = regenerator2000_core::commands::Command::SetEnumUsage {
-        address: Addr(0x1000),
+        location: Location::external_base(Addr(0x1000)),
         new_enum: Some("VicIIColors".to_string()),
         old_enum: None,
     };
@@ -174,11 +176,12 @@ fn test_enum_project_roundtrip_serialization() {
     enums.insert("Colors".to_string(), enum_def);
 
     let mut enum_usages = BTreeMap::new();
-    enum_usages.insert(Addr(0x1000), "Colors".to_string());
+    enum_usages.insert(Location::Offset(0), "Colors".to_string());
 
     let project = ProjectState {
-        version: 1,
+        version: 2,
         origin: Addr(0x1000),
+        address_regions: Vec::new(),
         raw_data: raw_data_base64,
         blocks: vec![Block {
             start: 0,
@@ -189,17 +192,22 @@ fn test_enum_project_roundtrip_serialization() {
         labels: BTreeMap::new(),
         annotations: {
             let mut ann = regenerator2000_core::state::AnnotationManager::default();
-            for (a, u) in enum_usages {
-                ann.update(a, |e| e.enum_usage = Some(u));
+            for (loc, u) in enum_usages {
+                ann.update(loc, |e| e.enum_usage = Some(u));
             }
             ann
         },
         settings: DocumentSettings::default(),
         cursor_address: None,
+        cursor_offset: None,
         hex_dump_cursor_address: None,
+        hex_dump_cursor_offset: None,
         sprites_cursor_address: None,
+        sprites_cursor_offset: None,
         charset_cursor_address: None,
+        charset_cursor_offset: None,
         bitmap_cursor_address: None,
+        bitmap_cursor_offset: None,
         right_pane_visible: None,
         sprite_multicolor_mode: false,
         charset_multicolor_mode: false,
@@ -231,7 +239,7 @@ fn test_enum_project_roundtrip_serialization() {
     assert_eq!(
         deserialized
             .annotations
-            .get(Addr(0x1000))
+            .get(Location::Offset(0))
             .and_then(|e| e.enum_usage.as_deref())
             .unwrap(),
         "Colors"
@@ -304,7 +312,7 @@ fn test_disassembly_enum_operand_formatting() {
     use regenerator2000_core::state::{Assembler, BlockType};
 
     let mut app_state = AppState::new();
-    app_state.origin = Addr(0x1000);
+    app_state.set_origin(Addr(0x1000));
     app_state.raw_data = vec![0xA9, 0x00]; // LDA #$00
     app_state.block_types = vec![BlockType::Code; 2];
 
@@ -320,9 +328,9 @@ fn test_disassembly_enum_operand_formatting() {
     app_state.enums.insert("Colors".to_string(), enum_def);
 
     // Apply enum to address $1000
-    app_state
-        .annotations
-        .update(Addr(0x1000), |e| e.enum_usage = Some("Colors".to_string()));
+    app_state.annotations.update(Location::Offset(0), |e| {
+        e.enum_usage = Some("Colors".to_string());
+    });
 
     // --- 1. 64tass ---
     app_state.settings.assembler = Assembler::Tass64;
@@ -342,7 +350,7 @@ fn test_disassembly_data_enum_formatting() {
     use regenerator2000_core::state::{Assembler, BlockType};
 
     let mut app_state = AppState::new();
-    app_state.origin = Addr(0x1000);
+    app_state.set_origin(Addr(0x1000));
     app_state.raw_data = vec![0x00, 0x00, 0x01]; // .byte $00, $00 (word low), $01 (word high)
     app_state.block_types = vec![
         BlockType::DataByte,
@@ -362,12 +370,12 @@ fn test_disassembly_data_enum_formatting() {
     app_state.enums.insert("Colors".to_string(), enum_def);
 
     // Apply enum to data byte at $1000 and word at $1001
-    app_state
-        .annotations
-        .update(Addr(0x1000), |e| e.enum_usage = Some("Colors".to_string()));
-    app_state
-        .annotations
-        .update(Addr(0x1001), |e| e.enum_usage = Some("Colors".to_string()));
+    app_state.annotations.update(Location::Offset(0), |e| {
+        e.enum_usage = Some("Colors".to_string());
+    });
+    app_state.annotations.update(Location::Offset(1), |e| {
+        e.enum_usage = Some("Colors".to_string());
+    });
 
     // --- Test ca65 ---
     app_state.settings.assembler = Assembler::Ca65;

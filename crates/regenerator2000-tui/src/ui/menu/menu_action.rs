@@ -3,6 +3,7 @@
 
 use crate::events::AppEvent;
 use crate::ui::dialog_about::AboutDialog;
+use crate::ui::dialog_address_region::AddressRegionDialog;
 use crate::ui::dialog_apply_enum::ApplyEnumDialog;
 use crate::ui::dialog_bookmarks::BookmarksDialog;
 use crate::ui::dialog_comment::{CommentDialog, CommentType};
@@ -20,6 +21,7 @@ use crate::ui::dialog_label::LabelDialog;
 use crate::ui::dialog_manage_enums::ManageEnumsDialog;
 use crate::ui::dialog_open_recent::OpenRecentDialog;
 use crate::ui::dialog_prompt::PromptDialog;
+use crate::ui::dialog_scope::ScopeDialog;
 use crate::ui::dialog_search::SearchDialog;
 use crate::ui::dialog_settings::SettingsDialog;
 use crate::ui::dialog_symbolic_offset::{SymbolicOffsetDialog, SymbolicOffsetDialogParams};
@@ -149,6 +151,19 @@ fn apply_core_event(
                 DialogType::Search { query, filters } => {
                     ui_state.active_dialog = Some(Box::new(SearchDialog::new(query, filters)));
                 }
+                DialogType::Scope {
+                    start_offset,
+                    start_addr,
+                    end_addr,
+                    initial_label,
+                } => {
+                    ui_state.active_dialog = Some(Box::new(ScopeDialog::new(
+                        start_offset,
+                        start_addr,
+                        end_addr,
+                        initial_label,
+                    )));
+                }
                 DialogType::GoToSymbol => {
                     ui_state.active_dialog = Some(Box::new(GoToSymbolDialog::new(&core.state)));
                 }
@@ -162,8 +177,21 @@ fn apply_core_event(
                 DialogType::ViceConnect => {
                     ui_state.active_dialog = Some(Box::new(ViceConnectDialog::new()));
                 }
+                DialogType::AddressRegion {
+                    existing,
+                    file_start,
+                    file_end,
+                } => {
+                    ui_state.active_dialog = Some(Box::new(AddressRegionDialog::new(
+                        existing,
+                        file_start,
+                        file_end,
+                        core.state.origin(),
+                    )));
+                }
                 DialogType::Label {
                     address,
+                    location,
                     initial_name,
                     is_local,
                     ..
@@ -176,11 +204,25 @@ fn apply_core_event(
                     ui_state.active_dialog = Some(Box::new(LabelDialog::new(
                         Some(&initial_name),
                         address,
+                        location,
                         locality,
                     )));
                 }
+                DialogType::RegionPreLabel {
+                    region_id,
+                    physical_address,
+                    initial_name,
+                } => {
+                    ui_state.active_dialog =
+                        Some(Box::new(LabelDialog::new_with_region_pre_label(
+                            Some(&initial_name),
+                            region_id,
+                            physical_address,
+                        )));
+                }
                 DialogType::Comment {
                     address,
+                    location,
                     current,
                     kind,
                 } => {
@@ -192,6 +234,7 @@ fn apply_core_event(
                         current.as_deref(),
                         dialog_kind,
                         address,
+                        location,
                     )));
                 }
                 DialogType::Confirmation {
@@ -205,9 +248,12 @@ fn apply_core_event(
                 DialogType::Bookmarks => {
                     ui_state.active_dialog = Some(Box::new(BookmarksDialog::new()));
                 }
-                DialogType::FindReferences(addr) => {
-                    ui_state.active_dialog =
-                        Some(Box::new(FindReferencesDialog::new(&core.state, addr)));
+                DialogType::FindReferences { address, target } => {
+                    ui_state.active_dialog = Some(Box::new(FindReferencesDialog::new(
+                        &core.state,
+                        address,
+                        target,
+                    )));
                 }
                 DialogType::BreakpointAddress(addr) => {
                     ui_state.active_dialog =
@@ -227,6 +273,7 @@ fn apply_core_event(
                     known_byte,
                     lo_first,
                     address,
+                    location,
                 } => {
                     let position = if lo_first {
                         KnownBytePosition::Low
@@ -234,7 +281,7 @@ fn apply_core_event(
                         KnownBytePosition::High
                     };
                     ui_state.active_dialog = Some(Box::new(CompleteAddressDialog::new(
-                        known_byte, position, address,
+                        known_byte, position, address, location,
                     )));
                 }
                 DialogType::ImportContext {
@@ -271,19 +318,30 @@ fn apply_core_event(
                 }
                 DialogType::Origin => {
                     ui_state.active_dialog =
-                        Some(Box::new(PromptDialog::new_origin(core.state.origin)));
+                        Some(Box::new(PromptDialog::new_origin(core.state.origin())));
                 }
-                DialogType::ApplyEnum { address, value } => {
-                    ui_state.active_dialog =
-                        Some(Box::new(ApplyEnumDialog::new(address, value, &core.state)));
+                DialogType::ApplyEnum {
+                    address,
+                    location,
+                    value,
+                } => {
+                    ui_state.active_dialog = Some(Box::new(ApplyEnumDialog::new(
+                        address,
+                        location,
+                        value,
+                        &core.state,
+                    )));
                 }
                 DialogType::ManageEnums => {
                     ui_state.active_dialog = Some(Box::new(ManageEnumsDialog::new(&core.state)));
                 }
                 DialogType::SymbolicOffset {
                     site_address,
+                    site_location,
                     target_address,
+                    target_location,
                     address_range,
+                    offset_range,
                     initial_input,
                     is_global,
                     lock_global,
@@ -292,9 +350,12 @@ fn apply_core_event(
                     ui_state.active_dialog = Some(Box::new(SymbolicOffsetDialog::new(
                         SymbolicOffsetDialogParams {
                             site_address,
+                            site_location,
                             target_address,
+                            target_location,
                             address_range: address_range
                                 .map(|(start, end)| AddrSpan { start, end }),
+                            offset_range,
                             initial_input: &initial_input,
                             is_global,
                             lock_global,
@@ -367,7 +428,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Cell as BufferCell;
-    use regenerator2000_core::state::{Addr, BlockType, Label, LabelKind, LabelType};
+    use regenerator2000_core::state::{Addr, BlockType, Label, LabelKind, LabelType, Location};
     use std::iter;
     use std::sync::mpsc;
 
@@ -378,7 +439,7 @@ mod tests {
             .load_binary(Addr(0x1000), vec![0xEA])
             .expect("load 1-byte NOP fixture");
         core.state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![
                 Label {
                     name: "j1000".to_string(),
@@ -411,6 +472,7 @@ mod tests {
             result,
             WidgetResult::Action(AppAction::ApplyLabel {
                 address: Addr(0x1000),
+                location: Location::Offset(0),
                 name: "local_loop".to_string(),
                 is_local: true,
             })
@@ -420,7 +482,7 @@ mod tests {
     #[test]
     fn handle_menu_action_jump_to_operand_pushes_dialog_and_renders_targets() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x0830);
+        core.state.set_origin(Addr(0x0830));
         // 2-entry LoHiAddress table at $0830 targeting $0836 and $0839.
         // $0830..$0834: <$0836, <$0839, >$0836, >$0839; $0834..$083C: NOPs + RTS.
         let mut raw = vec![0x36, 0x39, 0x08, 0x08];
@@ -431,7 +493,7 @@ mod tests {
             *bt = BlockType::LoHiAddress;
         }
         core.state.labels.insert(
-            Addr(0x0836),
+            Location::Offset(6),
             vec![Label {
                 name: "state_0_border_red".to_string(),
                 kind: LabelKind::User,
@@ -439,7 +501,7 @@ mod tests {
             }],
         );
         core.state.labels.insert(
-            Addr(0x0839),
+            Location::Offset(9),
             vec![Label {
                 name: "state_1_border_green".to_string(),
                 kind: LabelKind::User,
@@ -513,7 +575,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         apply_core_event(
             CoreEvent::DialogRequested(DialogType::ImportContext {
-                origin: core.state.origin,
+                origin: core.state.origin(),
                 entry_point: Addr(0x8009),
             }),
             &core,
@@ -565,7 +627,7 @@ mod tests {
         ui_state_ult.dismiss_logo = true;
         apply_core_event(
             CoreEvent::DialogRequested(DialogType::ImportContext {
-                origin: core_ult.state.origin,
+                origin: core_ult.state.origin(),
                 entry_point: Addr(0xE100),
             }),
             &core_ult,
@@ -617,7 +679,7 @@ mod tests {
             EntryAnalysisMode::AnalyzeAndLabel,
             ImportProfile::C128FunctionRom,
         );
-        assert_eq!(core_c128.state.origin, Addr(0xC000));
+        assert_eq!(core_c128.state.origin(), Addr(0xC000));
         assert_eq!(
             core_c128.state.import_profile,
             ImportProfile::C128FunctionRom
@@ -627,7 +689,7 @@ mod tests {
         ui_c128.dismiss_logo = true;
         apply_core_event(
             CoreEvent::DialogRequested(DialogType::ImportContext {
-                origin: core_c128.state.origin,
+                origin: core_c128.state.origin(),
                 entry_point: Addr(0xC000),
             }),
             &core_c128,
@@ -690,7 +752,7 @@ mod tests {
         ui_c16.dismiss_logo = true;
         apply_core_event(
             CoreEvent::DialogRequested(DialogType::ImportContext {
-                origin: core_c16.state.origin,
+                origin: core_c16.state.origin(),
                 entry_point: Addr(0x8000),
             }),
             &core_c16,

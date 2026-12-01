@@ -3,25 +3,25 @@
 mod tests {
     use regenerator2000_core::mcp::handler::handle_request;
     use regenerator2000_core::mcp::types::McpRequest;
-    use regenerator2000_core::state::{Addr, AppState};
+    use regenerator2000_core::state::{Addr, AppState, Location, RegionId, TargetSpace};
     use regenerator2000_tui::theme::Theme;
     use regenerator2000_tui::ui_state::UIState;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tokio::sync::oneshot;
 
     #[test]
     fn test_batch_execute() {
         let mut app_state = AppState::default();
-        let origin = regenerator2000_core::state::Addr(0x1000);
+        let origin = Addr(0x1000);
         let data = vec![0xEA; 10]; // NOPs
         app_state.load_binary(origin, data).unwrap();
 
         // Initial state check
-        assert!(!app_state.labels.contains_key(&Addr(0x1000)));
+        assert!(!app_state.labels.contains_key(&Location::Offset(0)));
         assert!(
             app_state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.user_side_comment.as_ref())
                 .is_none()
         );
@@ -71,7 +71,7 @@ mod tests {
         println!("Batch Result JSON:\n{text_result}");
 
         // Parse the inner JSON result
-        let batch_results: serde_json::Value = serde_json::from_str(text_result).unwrap();
+        let batch_results: Value = serde_json::from_str(text_result).unwrap();
         let batch_array = batch_results.as_array().unwrap();
 
         assert_eq!(batch_array.len(), 2);
@@ -90,12 +90,15 @@ mod tests {
             };
         */
         // So `app_state.labels.get(&address)` likely returns `&Vec<Label>`.
-        let labels = app_state.labels.get(&0x1000).unwrap();
+        let labels = app_state
+            .labels
+            .get(&Location::Offset(0))
+            .expect("label at offset 0");
         assert_eq!(labels[0].name, "start_loop");
 
         let comment = app_state
             .annotations
-            .get(Addr(0x1000))
+            .get(Location::Offset(0))
             .and_then(|e| e.user_side_comment.as_deref())
             .unwrap();
         assert_eq!(comment, "Loop Entry");
@@ -222,11 +225,7 @@ mod tests {
         );
 
         // Auto-generated labels should have been placed at $1005 (jump target)
-        assert!(
-            app_state
-                .labels
-                .contains_key(&regenerator2000_core::state::Addr(0x1005))
-        );
+        assert!(app_state.labels.contains_key(&Location::Offset(5)));
     }
 
     #[test]
@@ -389,5 +388,111 @@ mod tests {
         assert_eq!(find_op(0x1004), "#>(sub_C100 - 1)");
         assert_eq!(find_op(0x1006), "<(sub_C100 - 1), <(sub_C100 - 1)");
         assert_eq!(find_op(0x1008), ">(sub_C100 - 1), >(sub_C100 - 1)");
+    }
+
+    #[test]
+    fn test_mcp_batch_execute_atomic_region_workflow() {
+        let mut app_state = AppState::default();
+        app_state.system_config.default_is_unexplored = false;
+        // Base ($0801..$0805): JSR $0334; RTS
+        // R1 (file 4..8 -> $0334): LDA #$01; RTS; NOP
+        let data = vec![0x20, 0x34, 0x03, 0x60, 0xA9, 0x01, 0x60, 0xEA];
+        app_state
+            .load_binary(Addr(0x0801), data)
+            .expect("load binary");
+        let mut ui_state = UIState::new(Theme::default());
+
+        let calls = vec![
+            json!({
+                "name": "r2000_set_region",
+                "arguments": {
+                    "start_offset": 4,
+                    "end_offset": 8,
+                    "runtime_origin": 0x0334,
+                    "name": "Batch Reloc",
+                    "pre_label": "batch_stub"
+                }
+            }),
+            json!({
+                "name": "r2000_set_target_region",
+                "arguments": {
+                    "address": 0x0801,
+                    "target_region": 1
+                }
+            }),
+            json!({
+                "name": "r2000_set_label_name",
+                "arguments": {
+                    "address": 0x0334,
+                    "region_id": 1,
+                    "name": "reloc_entry"
+                }
+            }),
+        ];
+
+        let (tx, _) = oneshot::channel();
+        let req = McpRequest {
+            method: "tools/call".to_string(),
+            params: json!({
+                "name": "r2000_batch_execute",
+                "arguments": { "calls": calls }
+            }),
+            response_sender: tx,
+        };
+        let response = handle_request(&req, &mut app_state, &mut ui_state);
+        assert!(
+            response.error.is_none(),
+            "batch execute failed: {:?}",
+            response.error
+        );
+        let text_result = response.result.expect("result")["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .to_string();
+        let batch_items: Vec<Value> =
+            serde_json::from_str(&text_result).expect("parse batch items");
+        assert_eq!(batch_items.len(), 3);
+        for (idx, item) in batch_items.iter().enumerate() {
+            assert_eq!(
+                item["status"], "success",
+                "batch item {idx} failed: {item:?}"
+            );
+        }
+
+        // Verify region exists, JSR $0334 pins to R1, and label exists inside R1.
+        assert_eq!(app_state.address_map.regions().len(), 1);
+        assert_eq!(
+            app_state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.target_region),
+            Some(TargetSpace::Region(RegionId(1)))
+        );
+        let r1_labels = app_state
+            .labels
+            .get(&Location::Offset(4))
+            .expect("R1 label");
+        assert!(r1_labels.iter().any(|l| l.name == "reloc_entry"));
+
+        // Batch execute wraps or undoes cleanly step-by-step via r2000_undo
+        for step in 0..3 {
+            let (tx, _) = oneshot::channel();
+            let undo_req = McpRequest {
+                method: "tools/call".to_string(),
+                params: json!({
+                    "name": "r2000_undo",
+                    "arguments": {}
+                }),
+                response_sender: tx,
+            };
+            let undo_resp = handle_request(&undo_req, &mut app_state, &mut ui_state);
+            assert!(
+                undo_resp.error.is_none(),
+                "undo step {step} failed: {:?}",
+                undo_resp.error
+            );
+        }
+        assert!(app_state.address_map.regions().is_empty());
+        assert!(!app_state.labels.contains_key(&Location::Offset(4)));
     }
 }

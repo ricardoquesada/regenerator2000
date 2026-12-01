@@ -65,7 +65,7 @@ fn request_export_dialog(ctx: &mut ActionContext<'_>, format: ExportFormat) {
 
 /// Emits a [`CoreEvent::UnpackStarted`] event with `config`.
 fn start_unpack(ctx: &mut ActionContext<'_>, config: UnpackConfig) {
-    let load_addr = ctx.state.origin.0;
+    let load_addr = ctx.state.origin().0;
     let raw_data = ctx.state.raw_data.clone();
     ctx.events.push(CoreEvent::UnpackStarted {
         raw_data,

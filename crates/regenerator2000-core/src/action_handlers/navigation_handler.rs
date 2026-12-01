@@ -3,11 +3,11 @@
 
 use super::{ActionContext, CoreError, DomainActionHandler};
 use crate::commands::Command;
-use crate::disassembler::symbols;
-use crate::event::{CoreEvent, DialogType};
+use crate::disassembler::{DisassemblyLineKind, symbols};
+use crate::event::{CoreEvent, DialogType, FindReferencesTarget};
 use crate::navigation;
 use crate::state::actions::AppAction;
-use crate::state::{Addr, BlockItem, BlockItemTarget};
+use crate::state::{Addr, BlockItem, BlockItemTarget, Location, RegionId, SymbolicOffsetBase};
 use crate::view_state::{ActivePane, CoreViewState, NavigationTarget, RightPane};
 
 /// Handler for navigation, search, and view management actions.
@@ -33,9 +33,31 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
         return;
     };
     let allow_cursor_sync = line.external_label_address.is_none();
-    let target_addr = line.address;
     let is_splitter = line.is_splitter();
-    let sync_target_addr = allow_cursor_sync.then_some(target_addr);
+    let sync_target_addr = if allow_cursor_sync {
+        if let Some(off) = line.file_offset {
+            Some(ctx.state.address_map.physical_addr(off))
+        } else {
+            match line.kind {
+                DisassemblyLineKind::RegionStart(rid) | DisassemblyLineKind::PreLabel(rid) => ctx
+                    .state
+                    .address_map
+                    .region_by_id(rid)
+                    .map(|r| ctx.state.address_map.physical_addr(r.file_start)),
+                DisassemblyLineKind::RegionEnd(rid) => {
+                    ctx.state.address_map.region_by_id(rid).map(|r| {
+                        ctx.state
+                            .address_map
+                            .physical_addr(r.file_end.saturating_sub(1))
+                    })
+                }
+                DisassemblyLineKind::HeaderComment | DisassemblyLineKind::ExternalEquate(_) => None,
+                _ => Some(line.address),
+            }
+        }
+    } else {
+        None
+    };
     let disassembly_selection = ctx.view.selection_start;
     let disassembly_cursor = ctx.view.cursor_index;
 
@@ -79,17 +101,32 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
                 &mut ctx.view.bitmap_selection_start,
             );
         }
-        ActivePane::Blocks if ctx.state.system_config.sync_blocks_view => {
-            if allow_cursor_sync
-                && let Some(pos) = {
-                    let target = if is_splitter {
-                        BlockItemTarget::Splitter
-                    } else {
-                        BlockItemTarget::BlockOrScope
-                    };
-                    ctx.state.block_index_for_address(target_addr, target)
+        ActivePane::Blocks if ctx.state.system_config.sync_blocks_view && allow_cursor_sync => {
+            let target = if is_splitter {
+                BlockItemTarget::Splitter
+            } else {
+                BlockItemTarget::BlockOrScope
+            };
+            let pos = if let Some(off) = line.file_offset {
+                ctx.state.block_index_for_offset(off, target)
+            } else {
+                match line.kind {
+                    DisassemblyLineKind::RegionStart(rid) | DisassemblyLineKind::PreLabel(rid) => {
+                        ctx.state
+                            .address_map
+                            .region_by_id(rid)
+                            .and_then(|r| ctx.state.block_index_for_offset(r.file_start, target))
+                    }
+                    DisassemblyLineKind::RegionEnd(rid) => {
+                        ctx.state.address_map.region_by_id(rid).and_then(|r| {
+                            ctx.state
+                                .block_index_for_offset(r.file_end.saturating_sub(1), target)
+                        })
+                    }
+                    _ => ctx.state.block_index_for_address(line.address, target),
                 }
-            {
+            };
+            if let Some(pos) = pos {
                 ctx.view.blocks_selected_index = Some(pos);
             }
         }
@@ -222,14 +259,39 @@ fn handle_navigate_to_address(ctx: &mut ActionContext<'_>, target_addr: Addr) {
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Resolves the single jump target address for right-hand panes (`HexDump`, `Sprites`, `Charset`,
-/// `Blocks`, and `Bitmap`).
+/// Jumps the disassembly cursor to `location` and records navigation history.
+fn handle_jump_to_location(ctx: &mut ActionContext<'_>, location: Location) {
+    navigation::perform_jump_to_location(ctx.state, ctx.view, location);
+    if let Some(msg) = &ctx.view.status_message {
+        ctx.events.push(CoreEvent::StatusMessage(msg.clone()));
+    }
+    ctx.events.push(CoreEvent::ViewChanged);
+}
+
+/// Jumps the disassembly cursor to `region_id`'s `PreLabel` row and records navigation history.
+fn handle_jump_to_pre_label(ctx: &mut ActionContext<'_>, region_id: RegionId) {
+    navigation::perform_jump_to_pre_label(ctx.state, ctx.view, region_id);
+    if let Some(msg) = &ctx.view.status_message {
+        ctx.events.push(CoreEvent::StatusMessage(msg.clone()));
+    }
+    ctx.events.push(CoreEvent::ViewChanged);
+}
+
+/// Resolves the single jump target [`Location`] for right-hand panes (`HexDump`, `Sprites`,
+/// `Charset`, `Blocks`, and `Bitmap`).
 ///
-/// Right-hand panes always map a cursor slot to one disassembly address directly instead of
-/// opening the multi-target operand picker.
+/// Right-hand panes always map a physical cursor slot to one disassembly [`Location`] directly
+/// instead of opening the multi-target operand picker.
 #[must_use]
-fn resolve_non_disassembly_jump_target(ctx: &ActionContext<'_>) -> Option<Addr> {
+fn resolve_non_disassembly_jump_target(ctx: &ActionContext<'_>) -> Option<Location> {
     use crate::navigation::AlignedGridRange;
+
+    let origin = ctx.state.origin();
+    let data_len = ctx.state.raw_data.len();
+    let addr_to_loc = |addr: Addr| -> Option<Location> {
+        let off = addr.offset_from(origin);
+        (off < data_len).then_some(Location::Offset(off))
+    };
 
     match ctx.view.active_pane {
         ActivePane::HexDump => {
@@ -238,24 +300,28 @@ fn resolve_non_disassembly_jump_target(ctx: &ActionContext<'_>) -> Option<Addr> 
                 grid.item_addr(ctx.view.hex_cursor_index)
                     + ctx.view.hex_col_cursor.min(grid.stride - 1),
             )
+            .and_then(addr_to_loc)
         }
-        ActivePane::Sprites => {
-            AlignedGridRange::sprites(ctx.state).clamped_item_addr(ctx.view.sprites_cursor_index)
-        }
-        ActivePane::Charset => {
-            AlignedGridRange::charset(ctx.state).clamped_item_addr(ctx.view.charset_cursor_index)
-        }
+        ActivePane::Sprites => AlignedGridRange::sprites(ctx.state)
+            .clamped_item_addr(ctx.view.sprites_cursor_index)
+            .and_then(addr_to_loc),
+        ActivePane::Charset => AlignedGridRange::charset(ctx.state)
+            .clamped_item_addr(ctx.view.charset_cursor_index)
+            .and_then(addr_to_loc),
         ActivePane::Blocks => {
             let blocks = ctx.state.blocks_view_items();
             let idx = ctx.view.blocks_selected_index.unwrap_or(0);
-            blocks.get(idx).map(|item| match *item {
-                BlockItem::Block { start, .. } | BlockItem::Scope { start, .. } => start,
-                BlockItem::Splitter(addr) => addr,
+            blocks.get(idx).map(|item| match item {
+                BlockItem::RegionHeader(region) => Location::Offset(region.file_start),
+                BlockItem::Block { file_start, .. } | BlockItem::Scope { file_start, .. } => {
+                    Location::Offset(*file_start)
+                }
+                BlockItem::Splitter { location, .. } => *location,
             })
         }
-        ActivePane::Bitmap => {
-            AlignedGridRange::bitmap(ctx.state).clamped_item_addr(ctx.view.bitmap_cursor_index)
-        }
+        ActivePane::Bitmap => AlignedGridRange::bitmap(ctx.state)
+            .clamped_item_addr(ctx.view.bitmap_cursor_index)
+            .and_then(addr_to_loc),
         ActivePane::Disassembly | ActivePane::Debugger => None,
     }
 }
@@ -275,8 +341,28 @@ fn handle_jump_unexplored(ctx: &mut ActionContext<'_>, forward: bool) {
         .state
         .disassembly
         .get(ctx.view.cursor_index)
-        .map(|line| line.address.offset_from(ctx.state.origin))
-        .unwrap_or(0);
+        .and_then(|line| {
+            line.file_offset.or_else(|| match line.kind {
+                DisassemblyLineKind::RegionStart(rid) | DisassemblyLineKind::PreLabel(rid) => ctx
+                    .state
+                    .address_map
+                    .region_by_id(rid)
+                    .map(|r| r.file_start),
+                DisassemblyLineKind::RegionEnd(rid) => ctx
+                    .state
+                    .address_map
+                    .region_by_id(rid)
+                    .map(|r| r.file_end.saturating_sub(1)),
+                DisassemblyLineKind::HeaderComment => line
+                    .region_id
+                    .and_then(|rid| ctx.state.address_map.region_by_id(rid))
+                    .map_or(Some(0), |r| Some(r.file_start)),
+                DisassemblyLineKind::ExternalEquate(_) => Some(0),
+                _ => Some(line.address.offset_from(ctx.state.origin())),
+            })
+        })
+        .unwrap_or(0)
+        .min(block_types.len().saturating_sub(1));
 
     let found = if forward {
         let mut i = current_offset;
@@ -332,11 +418,14 @@ fn handle_jump_unexplored(ctx: &mut ActionContext<'_>, forward: bool) {
     };
 
     if let Some(offset) = found {
-        let target_addr = ctx.state.origin.wrapping_add(offset as u16);
-        navigation::perform_jump_to_address(ctx.state, ctx.view, target_addr);
+        navigation::perform_jump_to_location(ctx.state, ctx.view, Location::Offset(offset));
         let direction = if forward { "next" } else { "previous" };
+        let label = match ctx.state.address_map.offset_to_addr(offset) {
+            Some(addr) => format!("${addr:04X}"),
+            None => format!("+${offset:04X}"),
+        };
         ctx.events.push(CoreEvent::StatusMessage(format!(
-            "Jumped to {direction} unexplored block at ${target_addr:04X}"
+            "Jumped to {direction} unexplored block at {label}"
         )));
         ctx.events.push(CoreEvent::ViewChanged);
     } else {
@@ -457,24 +546,18 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
 
             // Collapsed blocks appear as a single summary line at their starting offset (`pc`).
             // Inspect `collapsed_blocks` via `search_collapsed_content` to match hidden lines.
-            let pc = line.address.offset_from(ctx.state.origin);
-            if ctx
-                .state
-                .collapsed_blocks
-                .iter()
-                .find(|(s, _)| *s == pc)
-                .copied()
-                .is_some_and(|(start, end)| {
-                    search::search_collapsed_content(
-                        ctx.state,
-                        start,
-                        end,
-                        &query_lower,
-                        hex_pattern.as_deref(),
-                        regex.as_ref(),
-                        filters,
-                    )
-                })
+            if let Some(pc) = line.file_offset
+                && let Some(&(start, end)) =
+                    ctx.state.collapsed_blocks.iter().find(|(s, _)| *s == pc)
+                && search::search_collapsed_content(
+                    ctx.state,
+                    start,
+                    end,
+                    &query_lower,
+                    hex_pattern.as_deref(),
+                    regex.as_ref(),
+                    filters,
+                )
             {
                 ctx.view.navigation_history.push((
                     ActivePane::Disassembly,
@@ -665,7 +748,36 @@ impl DomainActionHandler for NavigationActionHandler {
                 Ok(true)
             }
             AppAction::NavigateToAddress(target_addr) => {
-                handle_navigate_to_address(ctx, *target_addr);
+                let mut targets = ctx.state.jump_targets_for_address(*target_addr);
+                match targets.len() {
+                    0 => handle_navigate_to_address(ctx, *target_addr),
+                    1 => {
+                        if let Some(target) = targets.pop() {
+                            if let Some(rid) = target.target_pre_label {
+                                handle_jump_to_pre_label(ctx, rid);
+                            } else if let Some(loc) = target.target_location {
+                                handle_jump_to_location(ctx, loc);
+                            } else {
+                                handle_navigate_to_address(ctx, target.target_address);
+                            }
+                        }
+                    }
+                    _ => {
+                        ctx.events
+                            .push(CoreEvent::DialogRequested(DialogType::JumpToOperand {
+                                source_address: *target_addr,
+                                targets,
+                            }));
+                    }
+                }
+                Ok(true)
+            }
+            AppAction::JumpToLocation(location) => {
+                handle_jump_to_location(ctx, *location);
+                Ok(true)
+            }
+            AppAction::JumpToPreLabel(region_id) => {
+                handle_jump_to_pre_label(ctx, *region_id);
                 Ok(true)
             }
             AppAction::ToggleSplitter => {
@@ -673,9 +785,9 @@ impl DomainActionHandler for NavigationActionHandler {
                     let blocks = ctx.state.blocks_view_items();
                     if let Some(idx) = ctx.view.blocks_selected_index
                         && idx < blocks.len()
-                        && let BlockItem::Splitter(addr) = blocks[idx]
+                        && let BlockItem::Splitter { addr, location } = blocks[idx]
                     {
-                        let command = Command::ToggleSplitter { address: addr };
+                        let command = Command::ToggleSplitter { location };
                         command.apply(ctx.state);
                         ctx.state.push_command(command);
                         ctx.events.push(CoreEvent::StatusMessage(format!(
@@ -685,13 +797,26 @@ impl DomainActionHandler for NavigationActionHandler {
                     }
                 } else if ctx.view.active_pane == ActivePane::Disassembly
                     && let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index)
+                    && let Some(off) = line.file_offset
                 {
-                    let addr = line.address;
-                    let command = Command::ToggleSplitter { address: addr };
-                    command.apply(ctx.state);
-                    ctx.state.push_command(command);
+                    if ctx.state.is_line_non_addressable(line) {
+                        ctx.events.push(CoreEvent::StatusMessage(
+                            "Cannot toggle splitter inside a non-addressable region".to_string(),
+                        ));
+                        return Ok(true);
+                    }
+                    let location = Location::Offset(off);
+                    let addr_label = match ctx.state.address_map.offset_to_addr(off) {
+                        Some(addr) => format!("${addr:04X}"),
+                        None => format!("+${off:04X}"),
+                    };
+                    let command = Command::ToggleSplitter { location };
+                    ctx.preserve_cursor(|c| {
+                        command.apply(c.state);
+                        c.state.push_command(command);
+                    });
                     ctx.events.push(CoreEvent::StatusMessage(format!(
-                        "Toggled splitter at ${addr:04X}"
+                        "Toggled splitter at {addr_label}"
                     )));
                     ctx.events.push(CoreEvent::StateChanged);
                 }
@@ -707,28 +832,72 @@ impl DomainActionHandler for NavigationActionHandler {
             }
             AppAction::FindReferences => {
                 if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    // Resolve `sub_cursor_index` via `address_at_sub_index`.
-                    // Mid-instruction label rows and external equate rows inspect that target address.
-                    let raw_addr = line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
-                    // When `raw_addr` carries an active Tier 2 `address_offset` (such as an
-                    // internal struct field `struct_base + 1`), `analyzer::analyze` routes all
-                    // incoming `XRef`s to `sym.base`, so redirect `Ctrl+x` to `sym.base`.
-                    let addr = if symbols::has_active_address_offset(
-                        raw_addr,
-                        &ctx.state.labels,
-                        &ctx.state.annotations,
-                    ) {
-                        ctx.state
-                            .annotations
-                            .get(raw_addr)
-                            .and_then(|e| e.address_offset)
-                            .filter(|sym| sym.matches_target(raw_addr))
-                            .map_or(raw_addr, |sym| sym.base)
-                    } else {
-                        raw_addr
+                    let resolved = match line.kind {
+                        DisassemblyLineKind::PreLabel(rid) => {
+                            let addr = ctx
+                                .state
+                                .address_map
+                                .region_by_id(rid)
+                                .map_or(line.address, |r| {
+                                    ctx.state.address_map.physical_addr(r.file_start)
+                                });
+                            Some((addr, FindReferencesTarget::PreLabel(rid)))
+                        }
+                        DisassemblyLineKind::RegionStart(_)
+                        | DisassemblyLineKind::RegionEnd(_)
+                        | DisassemblyLineKind::HeaderComment => None,
+                        _ if (line.file_offset.is_none()
+                            && line.external_label_address.is_none())
+                            || ctx.state.is_line_non_addressable(line) =>
+                        {
+                            None
+                        }
+                        _ => {
+                            let raw_loc =
+                                line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+                            let raw_addr =
+                                line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+                            if symbols::has_active_address_offset(
+                                raw_loc,
+                                &ctx.state.labels,
+                                &ctx.state.annotations,
+                                &ctx.state.address_map,
+                            ) && let Some(sym) = ctx
+                                .state
+                                .annotations
+                                .get(raw_loc)
+                                .and_then(|e| e.address_offset)
+                                .filter(|sym| sym.matches_target(raw_addr, &ctx.state.address_map))
+                            {
+                                let base_addr =
+                                    sym.base_addr(&ctx.state.address_map).unwrap_or(raw_addr);
+                                Some((
+                                    base_addr,
+                                    match sym.base {
+                                        SymbolicOffsetBase::Location(base_loc) => {
+                                            FindReferencesTarget::Location(base_loc)
+                                        }
+                                        SymbolicOffsetBase::PreLabel(rid) => {
+                                            FindReferencesTarget::PreLabel(rid)
+                                        }
+                                    },
+                                ))
+                            } else {
+                                Some((raw_addr, FindReferencesTarget::Location(raw_loc)))
+                            }
+                        }
                     };
-                    ctx.events
-                        .push(CoreEvent::DialogRequested(DialogType::FindReferences(addr)));
+                    if let Some((address, target)) = resolved {
+                        ctx.events
+                            .push(CoreEvent::DialogRequested(DialogType::FindReferences {
+                                address,
+                                target,
+                            }));
+                    } else {
+                        ctx.events.push(CoreEvent::StatusMessage(
+                            "No address or PreLabel at cursor".to_string(),
+                        ));
+                    }
                 }
                 Ok(true)
             }
@@ -776,6 +945,16 @@ impl DomainActionHandler for NavigationActionHandler {
                                 ctx.state,
                                 ctx.view,
                                 Addr(addr),
+                            );
+                        }
+                        NavigationTarget::Location(loc) => {
+                            navigation::perform_jump_to_location_no_history(
+                                ctx.state, ctx.view, loc,
+                            );
+                        }
+                        NavigationTarget::PreLabel(rid) => {
+                            navigation::perform_jump_to_pre_label_no_history(
+                                ctx.state, ctx.view, rid,
                             );
                         }
                         NavigationTarget::Index(idx) => match pane {
@@ -842,7 +1021,13 @@ impl DomainActionHandler for NavigationActionHandler {
                         }
                         1 => {
                             if let Some(target) = targets.pop() {
-                                handle_navigate_to_address(ctx, target.target_address);
+                                if let Some(rid) = target.target_pre_label {
+                                    handle_jump_to_pre_label(ctx, rid);
+                                } else if let Some(loc) = target.target_location {
+                                    handle_jump_to_location(ctx, loc);
+                                } else {
+                                    handle_navigate_to_address(ctx, target.target_address);
+                                }
                             }
                         }
                         _ => {
@@ -859,8 +1044,8 @@ impl DomainActionHandler for NavigationActionHandler {
                     return Ok(true);
                 }
 
-                if let Some(addr) = resolve_non_disassembly_jump_target(ctx) {
-                    handle_navigate_to_address(ctx, addr);
+                if let Some(loc) = resolve_non_disassembly_jump_target(ctx) {
+                    handle_jump_to_location(ctx, loc);
                 } else {
                     ctx.events.push(CoreEvent::StatusMessage(
                         "No valid operand to jump to".to_string(),
@@ -941,8 +1126,9 @@ impl DomainActionHandler for NavigationActionHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::navigation::AlignedGridRange;
     use crate::state::types::HexdumpViewMode;
-    use crate::state::{AppState, BlockType, ImmediateFormat};
+    use crate::state::{AddressRegion, AppState, BlockType, ImmediateFormat, RegionKind};
     use std::iter;
 
     #[test]
@@ -1023,10 +1209,10 @@ mod tests {
     #[test]
     fn test_jump_to_operand_absolute() {
         use crate::cpu::{AddressingMode, Opcode};
-        use crate::disassembler::DisassemblyLine;
+        use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x4C, 0x34, 0x12, 0xEA];
         state.block_types = vec![BlockType::Code; 4];
 
@@ -1049,6 +1235,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         let line1 = DisassemblyLine {
             address: Addr(0x1234),
@@ -1069,6 +1258,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: None,
+            region_id: None,
         };
         state.disassembly = vec![line0, line1];
 
@@ -1097,10 +1289,10 @@ mod tests {
     #[test]
     fn test_jump_to_operand_relative() {
         use crate::cpu::{AddressingMode, Opcode};
-        use crate::disassembler::DisassemblyLine;
+        use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         let line0 = DisassemblyLine {
             address: Addr(0x1000),
@@ -1121,6 +1313,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         let line1 = DisassemblyLine {
             address: Addr(0x1007),
@@ -1141,6 +1336,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(7),
+            region_id: None,
         };
         state.disassembly = vec![line0, line1];
 
@@ -1169,10 +1367,12 @@ mod tests {
     #[test]
     fn test_jump_to_operand_immediate_formatted() {
         use crate::cpu::{AddressingMode, Opcode};
-        use crate::disassembler::DisassemblyLine;
+        use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0xA9, 0x00];
+        state.block_types = vec![BlockType::Code; 2];
 
         let line0 = DisassemblyLine {
             address: Addr(0x1000),
@@ -1193,6 +1393,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         let line1 = DisassemblyLine {
             address: Addr(0x2000),
@@ -1213,9 +1416,12 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: None,
+            region_id: None,
         };
         state.disassembly = vec![line0, line1];
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x2000)));
         });
 
@@ -1245,10 +1451,10 @@ mod tests {
     #[test]
     fn test_jump_twice_and_navigate_back_twice() {
         use crate::cpu::{AddressingMode, Opcode};
-        use crate::disassembler::DisassemblyLine;
+        use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         let line0 = DisassemblyLine {
             address: Addr(0x1000),
@@ -1269,6 +1475,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         let line1 = DisassemblyLine {
             address: Addr(0x2000),
@@ -1289,6 +1498,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: None,
+            region_id: None,
         };
         let line2 = DisassemblyLine {
             address: Addr(0x3000),
@@ -1309,6 +1521,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: None,
+            region_id: None,
         };
         state.disassembly = vec![line0, line1, line2];
 
@@ -1377,7 +1592,7 @@ mod tests {
     #[test]
     fn test_navigate_back_to_hexdump_pane() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 64];
         state.block_types = vec![BlockType::Code; 64];
         state.disassemble();
@@ -1499,11 +1714,12 @@ mod tests {
     fn test_jump_to_operand_redirects_to_symbolic_offset_base_across_all_line_kinds() {
         use crate::disassembler::DisassemblyLine;
         use crate::state::{
-            BlockType, ImmediateFormat, Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset,
+            BlockType, ImmediateFormat, Label, LabelKind, LabelType, Location, OffsetRadix,
+            SymbolicOffset, SymbolicOffsetBase,
         };
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // Layout ($1000..=$1040, 0x41 bytes):
         // $1000 (3): BD 2F 10          LDA $102F,X (Tier 1 -> sub_base $1030 - 1)
         // $1003 (3): AD 3A 10          LDA $103A   (Tier 2 on $103A -> struct_base $1038 + 2)
@@ -1535,7 +1751,7 @@ mod tests {
         state.block_types = btypes;
 
         state.labels.insert(
-            Addr(0x1030),
+            Location::Offset(0x30),
             vec![Label {
                 name: "sub_base".to_string(),
                 kind: LabelKind::User,
@@ -1543,7 +1759,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x1038),
+            Location::Offset(0x38),
             vec![Label {
                 name: "struct_base".to_string(),
                 kind: LabelKind::User,
@@ -1552,40 +1768,36 @@ mod tests {
         );
 
         let sub_minus_1 = SymbolicOffset {
-            base: Addr(0x1030),
+            base: SymbolicOffsetBase::Location(Location::Offset(0x30)),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
-        for site in [
-            Addr(0x1000),
-            Addr(0x1006),
-            Addr(0x1008),
-            Addr(0x100A),
-            Addr(0x100B),
-        ] {
-            state.annotations.update(site, |e| {
+        for site_off in [0x00, 0x06, 0x08, 0x0A, 0x0B] {
+            state.annotations.update(Location::Offset(site_off), |e| {
                 e.operand_offset = Some(sub_minus_1);
             });
         }
-        state.annotations.update(Addr(0x1006), |e| {
+        state.annotations.update(Location::Offset(0x06), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x102F)));
         });
-        state.annotations.update(Addr(0x103A), |e| {
+        state.annotations.update(Location::Offset(0x3A), |e| {
             e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x1038),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x38)),
                 offset: 2,
                 radix: OffsetRadix::Decimal,
             });
         });
 
         // External equate ($0FFF -> base $1000 - 1)
-        state.annotations.update(Addr(0x0FFF), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x1000),
-                offset: -1,
-                radix: OffsetRadix::Decimal,
+        state
+            .annotations
+            .update(Location::external_base(Addr(0x0FFF)), |e| {
+                e.address_offset = Some(SymbolicOffset {
+                    base: SymbolicOffsetBase::Location(Location::Offset(0)),
+                    offset: -1,
+                    radix: OffsetRadix::Decimal,
+                });
             });
-        });
 
         state.perform_analysis();
 
@@ -1605,6 +1817,9 @@ mod tests {
                 target_address: None,
                 external_label_address: Some(Addr(0x0FFF)),
                 is_collapsed: false,
+                kind: DisassemblyLineKind::ExternalEquate(Addr(0x0FFF)),
+                file_offset: None,
+                region_id: None,
             },
         );
 
@@ -1693,10 +1908,13 @@ mod tests {
     #[test]
     fn test_find_references_on_tier2_struct_field_redirects_to_base() {
         use crate::event::DialogType;
-        use crate::state::{BlockType, Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset};
+        use crate::state::{
+            BlockType, Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset,
+            SymbolicOffsetBase,
+        };
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: AD 39 10 (LDA $1039), $1038..=$1039: struct bytes
         let mut raw = vec![0xEA; 0x40];
         raw[0..3].copy_from_slice(&[0xAD, 0x39, 0x10]);
@@ -1711,16 +1929,16 @@ mod tests {
         state.settings.bytes_per_line = 1;
 
         state.labels.insert(
-            Addr(0x1038),
+            Location::Offset(0x38),
             vec![Label {
                 name: "struct_base".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::Field,
             }],
         );
-        state.annotations.update(Addr(0x1039), |e| {
+        state.annotations.update(Location::Offset(0x39), |e| {
             e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x1038),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x38)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             });
@@ -1751,20 +1969,21 @@ mod tests {
         );
         assert!(
             ctx.events
-                .contains(&CoreEvent::DialogRequested(DialogType::FindReferences(
-                    Addr(0x1038)
-                ))),
-            "FindReferences on Tier 2 struct field $1039 must redirect to base $1038, got: {:?}",
+                .contains(&CoreEvent::DialogRequested(DialogType::FindReferences {
+                    address: Addr(0x1038),
+                    target: FindReferencesTarget::Location(Location::Offset(0x38))
+                })),
+            "FindReferences on Tier 2 struct field $1039 must redirect to base $1038 (Location::Offset(0x38)), got: {:?}",
             ctx.events
         );
     }
 
     #[test]
     fn test_jump_to_operand_ignores_plain_external_equate_and_jumps_from_external_file_equate() {
-        use crate::state::{BlockType, Label, LabelKind, LabelType};
+        use crate::state::{BlockType, Label, LabelKind, LabelType, Location};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.all_labels = true;
         // $1000: JSR $FFD2 (20 D2 FF), $1003: RTS (60), $1004..=$1007: ExternalFile
         state.raw_data = vec![0x20, 0xD2, 0xFF, 0x60, 0xAA, 0xBB, 0xCC, 0xDD];
@@ -1779,7 +1998,7 @@ mod tests {
             BlockType::ExternalFile,
         ];
         state.labels.insert(
-            Addr(0xFFD2),
+            Location::external_base(Addr(0xFFD2)),
             vec![Label {
                 name: "CHROUT".to_string(),
                 kind: LabelKind::System,
@@ -1787,7 +2006,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x1004),
+            Location::Offset(4),
             vec![Label {
                 name: "music_init".to_string(),
                 kind: LabelKind::User,
@@ -1843,7 +2062,7 @@ mod tests {
         use crate::state::BlockType;
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000..$1004: 2-entry LoHiAddress table targeting $100A and $100C.
         // $1004..$100A: 6 NOPs.
         // $100A..$100C: LDA #$01; $100C..$100E: LDA #$02; $100E: RTS.
@@ -1928,7 +2147,7 @@ mod tests {
         use crate::state::BlockType;
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000..$1004: .word $1010, $1014 (2 distinct targets -> dialog)
         // $1004..$1008: .word $1010, $1010 (deduplicates to 1 target -> direct jump)
         let mut raw = vec![0x10, 0x10, 0x14, 0x10, 0x10, 0x10, 0x10, 0x10];
@@ -1938,7 +2157,7 @@ mod tests {
         for bt in &mut state.block_types[0..8] {
             *bt = BlockType::Address;
         }
-        state.splitters.insert(Addr(0x1004));
+        state.splitters.insert(Location::Offset(4));
         state.disassemble();
 
         let multi_idx = state
@@ -2008,7 +2227,7 @@ mod tests {
 
         // 1. Line with zero targets (`NOP`).
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA, 0x60];
         state.block_types = vec![BlockType::Code; 2];
         state.disassemble();
@@ -2068,7 +2287,7 @@ mod tests {
         use crate::state::BlockType;
 
         let mut state = AppState::new();
-        state.origin = Addr(0x2000);
+        state.set_origin(Addr(0x2000));
         state.raw_data = vec![0xEA; 0x2000];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
         state.disassemble();
@@ -2123,7 +2342,7 @@ mod tests {
         use crate::state::BlockType;
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 8];
         state.block_types = vec![BlockType::Code; 8];
         state.disassemble();
@@ -2162,7 +2381,7 @@ mod tests {
         use crate::view_state::RightPane;
 
         let mut state = AppState::new();
-        state.origin = Addr(0x0801);
+        state.set_origin(Addr(0x0801));
         state.raw_data = vec![0xEA; 0x6000 - 0x0801];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
         state.disassemble();
@@ -2443,6 +2662,304 @@ mod tests {
             e,
             CoreEvent::OpenUrl(url)
                 if url == "https://retro.moe/regenerator2000/examples/"
+        )));
+    }
+
+    #[test]
+    fn test_pane_sync_and_jump_with_overlays() {
+        use crate::state::{AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0800));
+        // Reserve enough bytes so file_offset = 0x0FFF sits at physical $17FF (or $0801 + 0x0FFF = $1800)
+        state.set_origin(Addr(0x0801));
+        state.raw_data = vec![0xEA; 0x1010];
+        state.block_types = vec![BlockType::Code; 0x1010];
+        // $0801: JSR $0334 (20 34 03)
+        state.raw_data[0..3].copy_from_slice(&[0x20, 0x34, 0x03]);
+
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x0FFF,
+            file_end: 0x1005,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r1".to_string()),
+            pre_label: Some("r1_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let r2 = AddressRegion {
+            id: RegionId(2),
+            file_start: 0x1005,
+            file_end: 0x100B,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r2".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        state
+            .create_add_region_command(r1)
+            .expect("R1")
+            .apply(&mut state);
+        state
+            .create_add_region_command(r2)
+            .expect("R2")
+            .apply(&mut state);
+        state.perform_analysis();
+
+        let r1_idx = state
+            .line_index_for_location(Location::Offset(0x0FFF))
+            .expect("R1 row");
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::HexDump;
+        view.right_pane = RightPane::HexDump16;
+        view.cursor_index = r1_idx;
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        // Test Plan §3.1: sync_pane_cursor_to_disassembly maps R1 (file_offset=0x0FFF, runtime=$0334)
+        // to physical address $1800 in HexDump, and Enter from HexDump resolves back to Location::Offset(0x0FFF).
+        sync_pane_cursor_to_disassembly(&mut ctx);
+        let grid = AlignedGridRange::hex_dump(ctx.state, ctx.view.right_pane);
+        let synced_addr = grid.item_addr(ctx.view.hex_cursor_index) + ctx.view.hex_col_cursor;
+        assert_eq!(synced_addr, 0x1800);
+        assert_eq!(
+            resolve_non_disassembly_jump_target(&ctx),
+            Some(Location::Offset(0x0FFF))
+        );
+
+        // NavigateToAddress($0334) with two overlays opens JumpToOperand picker
+        let handler = NavigationActionHandler::new();
+        ctx.events.clear();
+        assert!(
+            handler
+                .handle_action(&AppAction::NavigateToAddress(Addr(0x0334)), &mut ctx)
+                .expect("NavigateToAddress succeeds")
+        );
+        assert!(
+            ctx.events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::JumpToOperand { targets, .. })
+                    if targets.len() == 2
+                        && targets[0].target_location == Some(Location::Offset(0x0FFF))
+                        && targets[1].target_location == Some(Location::Offset(0x1005))
+            )),
+            "expected JumpToOperand dialog with 2 overlay targets, events={:?}",
+            ctx.events
+        );
+
+        // FindReferences on PreLabel row opens FindReferencesTarget::PreLabel(RegionId(1))
+        let pre_idx = ctx
+            .state
+            .line_index_for_pre_label(RegionId(1))
+            .expect("PreLabel row");
+        ctx.view.active_pane = ActivePane::Disassembly;
+        ctx.view.cursor_index = pre_idx;
+        ctx.events.clear();
+        assert!(
+            handler
+                .handle_action(&AppAction::FindReferences, &mut ctx)
+                .expect("FindReferences succeeds")
+        );
+        assert!(
+            ctx.events
+                .contains(&CoreEvent::DialogRequested(DialogType::FindReferences {
+                    address: Addr(0x1800),
+                    target: FindReferencesTarget::PreLabel(RegionId(1))
+                })),
+            "expected FindReferences dialog for PreLabel(R1), events={:?}",
+            ctx.events
+        );
+    }
+
+    #[test]
+    fn test_jump_next_prev_unexplored_from_synthetic_region_rows() {
+        use crate::state::{AddressRegion, BlockType, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        // Bytes: 0..2 Undefined, 2..4 Code, 4..8 Code (relocated R1 with PreLabel), 8..10 Undefined.
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 10])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::Undefined,
+            BlockType::Undefined,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Undefined,
+            BlockType::Undefined,
+        ];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("stub".to_string()),
+                pre_label: Some("stub_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state.disassemble();
+
+        let pre_idx = state
+            .line_index_for_pre_label(RegionId(1))
+            .expect("PreLabel row");
+        let start_idx = state
+            .disassembly
+            .iter()
+            .position(
+                |l| matches!(l.kind, DisassemblyLineKind::RegionStart(rid) if rid == RegionId(1)),
+            )
+            .expect("RegionStart row");
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Disassembly;
+        view.cursor_index = pre_idx;
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        // Next unexplored from PreLabel at file_start=4 must jump forward to offset 8.
+        handler
+            .handle_action(&AppAction::JumpNextUnexplored, &mut ctx)
+            .expect("JumpNextUnexplored succeeds");
+        assert_eq!(
+            ctx.state.disassembly[ctx.view.cursor_index].file_offset,
+            Some(8)
+        );
+
+        // Prev unexplored from RegionStart at file_start=4 must jump backward past Code (2..4) to offset 0.
+        ctx.view.cursor_index = start_idx;
+        handler
+            .handle_action(&AppAction::JumpPrevUnexplored, &mut ctx)
+            .expect("JumpPrevUnexplored succeeds");
+        assert_eq!(
+            ctx.state.disassembly[ctx.view.cursor_index].file_offset,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn test_navigate_to_address_jumps_to_pre_label_physical_address() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 16];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 8,
+                file_end: 16,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: Some("r1_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state.disassemble();
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Disassembly;
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::NavigateToAddress(Addr(0x0808)), &mut ctx)
+            .expect("NavigateToAddress succeeds");
+        assert_eq!(
+            ctx.state.disassembly[ctx.view.cursor_index].kind,
+            DisassemblyLineKind::PreLabel(RegionId(1))
+        );
+    }
+
+    #[test]
+    fn test_toggle_splitter_and_find_references_reject_non_addressable_lines() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::DataByte; 8];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 8,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state.disassemble();
+
+        let na_idx = state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(0))
+            .expect("NA byte row");
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Disassembly;
+        view.cursor_index = na_idx;
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::ToggleSplitter, &mut ctx)
+            .expect("ToggleSplitter returns Ok");
+        assert!(ctx.state.splitters.is_empty());
+        assert!(
+            ctx.events
+                .iter()
+                .any(|e| matches!(e, CoreEvent::StatusMessage(m) if m.contains("non-addressable")))
+        );
+
+        ctx.events.clear();
+        handler
+            .handle_action(&AppAction::FindReferences, &mut ctx)
+            .expect("FindReferences returns Ok");
+        assert!(!ctx.events.iter().any(|e| matches!(
+            e,
+            CoreEvent::DialogRequested(DialogType::FindReferences { .. })
         )));
     }
 }

@@ -2,18 +2,33 @@
 //!
 //! This module defines [`Formatter`], [`FormatContext`], [`TextFragment`], and [`FileDirective`].
 //! It provides the default 6502 operand formatting logic shared across `64tass`, `ACME`, `ca65`,
-//! and `KickAssembler`, enforcing context-sensitive [`SymbolicOffset`](crate::state::SymbolicOffset)
+//! and `KickAssembler`, enforcing context-sensitive [`SymbolicOffset`]
 //! parenthesization and zero-page vs. 16-bit width preservation.
 
 use super::context::{self, ResolvedEnumValue};
 use super::symbols::{self, ScopeNameMap};
 use crate::cpu::{AddressingMode, Opcode};
-use crate::disassembler;
 use crate::state::{
-    Addr, AnnotationManager, DocumentSettings, EnumDefinition, ImmediateFormat, Label, LabelType,
-    OffsetParentheses,
+    Addr, AddressMap, AnnotationManager, DocumentSettings, EnumDefinition, ImmediateFormat, Label,
+    Location, OffsetAddressing, OffsetParentheses, ResolutionTarget, SymbolicOffset,
+    SymbolicOffsetBase,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// Describes what immediately follows the end of an explicit
+/// [`AddressRegion`](crate::state::AddressRegion) during linear disassembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionSuccessor {
+    /// The region ends at the end of the binary (`pc >= data.len()`).
+    EndOfFile,
+    /// Implicit Base Space follows immediately after the region.
+    BaseSpace,
+    /// Another [`RegionKind::Relocated`](crate::state::RegionKind::Relocated) region follows immediately.
+    Relocated,
+    /// A [`RegionKind::NonAddressable`](crate::state::RegionKind::NonAddressable) region follows immediately.
+    NonAddressable,
+}
 
 /// A fragment of a PETSCII or screen-code text block.
 pub enum TextFragment {
@@ -21,6 +36,26 @@ pub enum TextFragment {
     Text(String),
     /// Non-printable or non-roundtripping raw byte value.
     Byte(u8),
+}
+
+/// A single assembler directive line rendered for region transitions or base-origin re-anchoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormattedDirective {
+    /// Assembler directive mnemonic (for example, `".org"`, `".reloc"`, or `".pseudopc"`).
+    pub mnemonic: String,
+    /// Formatted operand string (empty when the directive takes no operand).
+    pub operand: String,
+}
+
+impl FormattedDirective {
+    /// Constructs a [`FormattedDirective`] from `mnemonic` and `operand`.
+    #[must_use]
+    pub fn new(mnemonic: impl Into<String>, operand: impl Into<String>) -> Self {
+        Self {
+            mnemonic: mnemonic.into(),
+            operand: operand.into(),
+        }
+    }
 }
 
 /// A top-level assembler directive placed after the header banner and before symbol definitions.
@@ -40,16 +75,22 @@ pub struct FormatContext<'ctx> {
     pub operands: &'ctx [u8],
     /// Memory [`Addr`] of the instruction opcode byte.
     pub address: Addr,
-    /// Optional semantic [`LabelType`] hint for the operand target.
-    pub target_context: Option<LabelType>,
-    /// Address-keyed map of project [`Label`]s.
-    pub labels: &'ctx BTreeMap<Addr, Vec<Label>>,
+    /// Persistent [`Location`] of the instruction site.
+    pub site_location: Location,
+    /// Authoritative [`AddressMap`] for resolving operand targets.
+    pub address_map: &'ctx AddressMap,
+    /// Total length in bytes of the disassembled binary buffer.
+    pub data_len: usize,
+    /// Optional pre-resolved [`ResolutionTarget`] for the instruction's operand or byte extractor.
+    pub resolved_target: Option<ResolutionTarget>,
+    /// Location-keyed map of project [`Label`]s.
+    pub labels: &'ctx BTreeMap<Location, Vec<Label>>,
     /// Document-level disassembly settings.
     pub settings: &'ctx DocumentSettings,
-    /// Sparse per-address annotations.
+    /// Sparse per-location annotations.
     pub annotations: &'ctx AnnotationManager,
     /// Optional local label names within the active lexical scope.
-    pub local_label_names: Option<&'ctx BTreeMap<Addr, String>>,
+    pub local_label_names: Option<&'ctx BTreeMap<Location, String>>,
     /// Optional map from scoped addresses to their enclosing scope names.
     pub label_scope_names: Option<&'ctx ScopeNameMap>,
     /// Name of the lexical scope that encloses [`Self::address`], if any.
@@ -68,18 +109,66 @@ pub struct FormatContext<'ctx> {
 }
 
 impl FormatContext<'_> {
-    /// Resolves the formatted symbol or unparenthesized [`SymbolicOffset`](crate::state::SymbolicOffset)
+    #[must_use]
+    fn target_resolution(&self, target: Addr) -> Cow<'_, ResolutionTarget> {
+        self.resolved_target.as_ref().map_or_else(
+            || {
+                let pinned_space = self
+                    .annotations
+                    .get(self.site_location)
+                    .and_then(|e| e.target_region);
+                Cow::Owned(self.address_map.resolve_target(
+                    self.site_location.offset(),
+                    target,
+                    pinned_space,
+                    self.data_len,
+                ))
+            },
+            Cow::Borrowed,
+        )
+    }
+
+    #[must_use]
+    fn symbolic_offset_target_offset(&self, sym: SymbolicOffset) -> Option<usize> {
+        match sym.base {
+            SymbolicOffsetBase::Location(Location::Offset(base_off))
+                if !symbols::has_active_address_offset(
+                    Location::Offset(base_off),
+                    self.labels,
+                    self.annotations,
+                    self.address_map,
+                ) && self.labels.contains_key(&Location::Offset(base_off)) =>
+            {
+                Some(base_off)
+            }
+            SymbolicOffsetBase::PreLabel(rid) => self
+                .address_map
+                .region_by_id(rid)
+                .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
+                .map(|r| r.file_start),
+            _ => None,
+        }
+    }
+
+    /// Resolves the formatted symbol or unparenthesized [`SymbolicOffset`]
     /// expression for `address` within the current scope context (for example, `"zp_ptr + 1"`).
     ///
     /// Direct and indexed memory operands must remain **unparenthesized**. Outer parentheses
     /// (such as `lda (zp_ptr + 1)`) turn `ZeroPage` or `Absolute` modes into `Indirect` in `64tass` and `ca65`.
     #[must_use]
     pub fn resolve_label(&self, address: Addr) -> Option<String> {
-        let is_zp_mode = self.opcode.mode.is_zero_page();
-        symbols::resolve_symbolic_label_name_for_mode(
-            self.address,
+        let addressing = if self.opcode.mode.is_zero_page() {
+            OffsetAddressing::ZeroPage
+        } else {
+            OffsetAddressing::Absolute
+        };
+        symbols::resolve_target_symbol(
+            self.site_location,
+            None,
+            &self.target_resolution(address),
             address,
-            is_zp_mode,
+            addressing,
+            self.address_map,
             self.labels,
             self.settings,
             self.annotations,
@@ -94,17 +183,18 @@ impl FormatContext<'_> {
                 // explicit force-absolute override, expanding a 2-byte `ZeroPage` opcode (`A5 FC`)
                 // into a 3-byte `Absolute` opcode (`AD FC 00`). Format unlabelled zero-page bases
                 // as 2-digit `$fb + 1` in 2-byte zero-page modes, and 4-digit `$00fb + 1` in 16-bit modes.
-                if is_zp_mode && base.0 <= 0xFF {
+                if addressing.is_zero_page() && base.0 <= 0xFF {
                     format!("${base:02x}")
                 } else {
                     format!("${base:04x}")
                 }
             },
         )
+        .label
     }
 
     /// Resolves the operand expression for `#<` and `#>` unary byte-extractor immediates,
-    /// parenthesizing any non-zero [`SymbolicOffset`](crate::state::SymbolicOffset) displacement
+    /// parenthesizing any non-zero [`SymbolicOffset`] displacement
     /// (for example, `"#<(sub_C100 - 1)"` and `"#>(sub_C100 - 1)"`).
     ///
     /// In `64tass`, `ca65`, and `KickAssembler`, unary `<` and `>` bind tighter than binary `+`
@@ -119,9 +209,13 @@ impl FormatContext<'_> {
                 format!("${addr:04x}")
             }
         };
-        disassembler::resolve_symbolic_label_name(
-            self.address,
+        symbols::resolve_target_symbol(
+            self.site_location,
+            None,
+            &self.target_resolution(target),
             target,
+            OffsetAddressing::Absolute,
+            self.address_map,
             self.labels,
             self.settings,
             self.annotations,
@@ -133,10 +227,95 @@ impl FormatContext<'_> {
             OffsetParentheses::Parenthesized,
             format_hex,
         )
+        .label
         .unwrap_or_else(|| format_hex(target))
     }
 
-    /// Resolves `value` against the enum annotation at [`Self::address`], if any.
+    /// Returns the target byte offset in `raw_data` when a zero-page instruction resolves to an
+    /// internal symbolic label (direct label, [`SymbolicOffset`], or region `PreLabel`).
+    #[must_use]
+    pub fn zero_page_symbolic_target_offset(&self) -> Option<usize> {
+        if !self.opcode.mode.is_zero_page() || self.operands.is_empty() {
+            return None;
+        }
+        let zp_addr = Addr::from(u16::from(self.operands[0]));
+
+        match &*self.target_resolution(zp_addr) {
+            &ResolutionTarget::Location(eff_loc) => {
+                if let Some(sym) = symbols::resolve_effective_symbolic_offset_for_mode(
+                    self.site_location,
+                    eff_loc,
+                    zp_addr,
+                    OffsetAddressing::ZeroPage,
+                    self.labels,
+                    self.annotations,
+                    self.address_map,
+                ) {
+                    self.symbolic_offset_target_offset(sym)
+                } else if let Location::Offset(off) = eff_loc
+                    && self.labels.contains_key(&eff_loc)
+                    && !symbols::has_active_address_offset(
+                        eff_loc,
+                        self.labels,
+                        self.annotations,
+                        self.address_map,
+                    )
+                {
+                    Some(off)
+                } else {
+                    None
+                }
+            }
+            &ResolutionTarget::PreLabel(rid) => {
+                if let Some(sym) = symbols::resolve_tier1_symbolic_offset_for_mode(
+                    self.site_location,
+                    zp_addr,
+                    OffsetAddressing::ZeroPage,
+                    self.annotations,
+                    self.address_map,
+                ) {
+                    self.symbolic_offset_target_offset(sym)
+                } else {
+                    self.address_map
+                        .region_by_id(rid)
+                        .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
+                        .map(|r| r.file_start)
+                }
+            }
+            ResolutionTarget::Ambiguous(_) => symbols::resolve_tier1_symbolic_offset_for_mode(
+                self.site_location,
+                zp_addr,
+                OffsetAddressing::ZeroPage,
+                self.annotations,
+                self.address_map,
+            )
+            .and_then(|sym| self.symbolic_offset_target_offset(sym)),
+        }
+    }
+
+    /// Returns `true` when a zero-page instruction references a symbolic label defined later in
+    /// the binary (`target_offset > site_offset`), requiring explicit zero-page forcing in
+    /// single-pass/forward-sensitive assemblers (`ACME`, `KickAssembler`, `ca65`).
+    #[must_use]
+    pub fn needs_forward_zero_page_force(&self) -> bool {
+        let Some(site_off) = self.site_location.offset() else {
+            return false;
+        };
+        self.zero_page_symbolic_target_offset()
+            .is_some_and(|off| off > site_off)
+    }
+
+    /// Returns `true` when a zero-page instruction references an internal symbolic label.
+    ///
+    /// Used by `ACME`, where any forward reference or byte-extraction (`<zp_lbl`) earlier in the
+    /// file taints the symbol's pass-1 addressing flag as 16-bit and causes even backward
+    /// `lda zp_lbl` references to emit 3-byte absolute opcodes unless `+1` is specified.
+    #[must_use]
+    pub fn targets_internal_zero_page_symbol(&self) -> bool {
+        self.zero_page_symbolic_target_offset().is_some()
+    }
+
+    /// Resolves `value` against the enum annotation at [`Self::site_location`], if any.
     #[must_use]
     pub fn resolve_enum_value(&self, value: u16) -> Option<ResolvedEnumValue> {
         context::resolve_enum_at(
@@ -144,7 +323,7 @@ impl FormatContext<'_> {
             self.enums,
             self.user_global_enums,
             self.builtin_enums,
-            self.address,
+            self.site_location,
             value,
         )
     }
@@ -205,7 +384,7 @@ pub trait Formatter {
     fn format_operand(&self, ctx: &FormatContext) -> String {
         let immediate_format = ctx
             .annotations
-            .get(ctx.address)
+            .get(ctx.site_location)
             .and_then(|e| e.immediate_format);
 
         match ctx.opcode.mode {
@@ -395,11 +574,253 @@ pub trait Formatter {
         (".binary".to_string(), format!("\"{filename}\""))
     }
 
+    /// Formats the opening pseudo-PC directive(s) for a [`RegionKind::Relocated`](crate::state::RegionKind::Relocated)
+    /// region at `runtime_origin`.
+    #[must_use]
+    fn format_region_start(&self, _runtime_origin: Addr) -> Vec<FormattedDirective> {
+        Vec::new()
+    }
+
+    /// Formats the closing pseudo-PC directive(s) at the end of a
+    /// [`RegionKind::Relocated`](crate::state::RegionKind::Relocated) region given `resume_physical_addr`
+    /// and `successor`.
+    #[must_use]
+    fn format_region_end(
+        &self,
+        _resume_physical_addr: Addr,
+        _successor: RegionSuccessor,
+    ) -> Vec<FormattedDirective> {
+        Vec::new()
+    }
+
+    /// Formats an optional origin re-anchoring directive when Base Space resumes after a
+    /// [`RegionKind::NonAddressable`](crate::state::RegionKind::NonAddressable) region following
+    /// a `.reloc` exit (used by `ca65`).
+    #[must_use]
+    fn format_resume_base_origin(&self, _physical_addr: Addr) -> Option<FormattedDirective> {
+        None
+    }
+
     /// Formats the `(mnemonic, operand)` pair for a decoded instruction.
     fn format_instruction(&self, ctx: &FormatContext) -> (String, String) {
         (
             self.format_mnemonic(ctx.opcode.mnemonic),
             self.format_operand(ctx),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu;
+    use crate::disassembler::Disassembler;
+    use crate::state::{
+        AddressRegion, Assembler, LabelKind, LabelType, OffsetRadix, RegionId, RegionKind,
+        SymbolicOffset,
+    };
+
+    #[test]
+    fn test_forward_zero_page_forcing_all_4_formatters() {
+        let opcodes = cpu::opcodes();
+        // Forward target `zp_lbl` sits inside relocated ZP region [0x20..0x24) at runtime $0050.
+        let data_len = 0x24usize;
+        let address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 0x20,
+                file_end: 0x24,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0050),
+                },
+                name: Some("zp_vars".to_string()),
+                pre_label: Some("zp_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            data_len,
+        )
+        .expect("valid ZP region");
+
+        let mut labels = BTreeMap::new();
+        labels.insert(
+            Location::Offset(0x20),
+            vec![Label {
+                name: "zp_lbl".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        let annotations = AnnotationManager::default();
+        let settings = DocumentSettings::default();
+        let empty_enums = BTreeMap::new();
+
+        // Forward reference from Base Space offset 0x0000 ($0801) across all 5 ZP modes:
+        let mode_cases: &[(u8, &[u8], &str, &str)] = &[
+            (0xA5, &[0x50], "lda", "zp_lbl"),     // ZeroPage
+            (0xB5, &[0x50], "lda", "zp_lbl,x"),   // ZeroPageX
+            (0xB6, &[0x50], "ldx", "zp_lbl,y"),   // ZeroPageY
+            (0xA1, &[0x50], "lda", "(zp_lbl,x)"), // IndirectX
+            (0xB1, &[0x50], "lda", "(zp_lbl),y"), // IndirectY
+        ];
+
+        for &(opcode_byte, operands, expected_mnem, expected_op) in mode_cases {
+            let opcode = opcodes[opcode_byte as usize]
+                .as_ref()
+                .expect("valid ZP opcode");
+
+            for assembler in Assembler::all() {
+                let fmt = Disassembler::formatter(*assembler);
+                let ctx = FormatContext {
+                    opcode,
+                    operands,
+                    address: Addr(0x0801),
+                    site_location: Location::Offset(0x0000),
+                    address_map: &address_map,
+                    data_len,
+                    resolved_target: None,
+                    labels: &labels,
+                    settings: &settings,
+                    annotations: &annotations,
+                    local_label_names: None,
+                    label_scope_names: None,
+                    current_scope_name: None,
+                    scope_separator: fmt.scope_resolution_separator(),
+                    local_prefix: fmt.local_label_prefix(),
+                    enums: &empty_enums,
+                    user_global_enums: &empty_enums,
+                    builtin_enums: &empty_enums,
+                };
+                assert!(
+                    ctx.needs_forward_zero_page_force(),
+                    "forward ZP reference ({expected_mnem} {expected_op}, {assembler:?}) must require zero-page force"
+                );
+                let (mnem, op) = fmt.format_instruction(&ctx);
+
+                match assembler {
+                    Assembler::Tass64 => {
+                        assert_eq!(mnem, expected_mnem, "64tass forward ZP mnemonic");
+                        assert_eq!(op, expected_op, "64tass forward ZP operand");
+                    }
+                    Assembler::Acme => {
+                        assert_eq!(
+                            mnem,
+                            format!("{expected_mnem}+1"),
+                            "ACME forward ZP mnemonic"
+                        );
+                        assert_eq!(op, expected_op, "ACME forward ZP operand");
+                    }
+                    Assembler::Kick => {
+                        if opcode.mode == AddressingMode::IndirectY {
+                            assert_eq!(
+                                mnem, expected_mnem,
+                                "KickAssembler IndirectY must not emit .zp"
+                            );
+                        } else {
+                            assert_eq!(
+                                mnem,
+                                format!("{expected_mnem}.zp"),
+                                "KickAssembler forward ZP mnemonic"
+                            );
+                        }
+                        assert_eq!(op, expected_op, "KickAssembler forward ZP operand");
+                    }
+                    Assembler::Ca65 => {
+                        assert_eq!(mnem, expected_mnem, "ca65 forward ZP mnemonic");
+                        if matches!(
+                            opcode.mode,
+                            AddressingMode::ZeroPage
+                                | AddressingMode::ZeroPageX
+                                | AddressingMode::ZeroPageY
+                        ) {
+                            assert_eq!(
+                                op,
+                                format!("z:{expected_op}"),
+                                "ca65 direct/indexed forward ZP operand"
+                            );
+                        } else {
+                            assert_eq!(op, expected_op, "ca65 indirect forward ZP operand");
+                        }
+                    }
+                }
+            }
+        }
+
+        // Backward reference (site_offset 0x22 > target_offset 0x20) must NOT emit forcing prefix/suffix.
+        let lda_zp = opcodes[0xA5].as_ref().expect("LDA zp");
+        for assembler in Assembler::all() {
+            let fmt = Disassembler::formatter(*assembler);
+            let ctx = FormatContext {
+                opcode: lda_zp,
+                operands: &[0x50],
+                address: Addr(0x0052),
+                site_location: Location::Offset(0x22),
+                address_map: &address_map,
+                data_len,
+                resolved_target: None,
+                labels: &labels,
+                settings: &settings,
+                annotations: &annotations,
+                local_label_names: None,
+                label_scope_names: None,
+                current_scope_name: None,
+                scope_separator: fmt.scope_resolution_separator(),
+                local_prefix: fmt.local_label_prefix(),
+                enums: &empty_enums,
+                user_global_enums: &empty_enums,
+                builtin_enums: &empty_enums,
+            };
+            assert!(
+                !ctx.needs_forward_zero_page_force(),
+                "backward ZP reference for {assembler:?} must not require forward zero-page force"
+            );
+            let (mnem, op) = fmt.format_instruction(&ctx);
+            // ACME always forces `+1` on internal ZP symbol refs because any forward ref or `<lbl`
+            // anywhere in the file taints the symbol's pass-1 addressing width in ACME.
+            let expected_mnem = if *assembler == Assembler::Acme {
+                "lda+1"
+            } else {
+                "lda"
+            };
+            assert_eq!(mnem, expected_mnem, "{assembler:?} backward ZP mnemonic");
+            assert_eq!(op, "zp_lbl", "{assembler:?} backward ZP operand");
+        }
+
+        // Forward ZP SymbolicOffset (`zp_lbl + 1` targeting $0051) also triggers forward ZP forcing.
+        let mut sym_annotations = AnnotationManager::default();
+        sym_annotations.update(Location::Offset(0x0000), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::Offset(0x20)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+        let ca65_fmt = Disassembler::formatter(Assembler::Ca65);
+        let sym_ctx = FormatContext {
+            opcode: lda_zp,
+            operands: &[0x51],
+            address: Addr(0x0801),
+            site_location: Location::Offset(0x0000),
+            address_map: &address_map,
+            data_len,
+            resolved_target: None,
+            labels: &labels,
+            settings: &settings,
+            annotations: &sym_annotations,
+            local_label_names: None,
+            label_scope_names: None,
+            current_scope_name: None,
+            scope_separator: ca65_fmt.scope_resolution_separator(),
+            local_prefix: ca65_fmt.local_label_prefix(),
+            enums: &empty_enums,
+            user_global_enums: &empty_enums,
+            builtin_enums: &empty_enums,
+        };
+        assert!(sym_ctx.needs_forward_zero_page_force());
+        assert_eq!(
+            ca65_fmt.format_instruction(&sym_ctx),
+            ("lda".to_string(), "z:zp_lbl + 1".to_string())
+        );
     }
 }

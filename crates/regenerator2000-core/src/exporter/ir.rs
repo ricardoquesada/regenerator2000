@@ -16,13 +16,16 @@ use crate::disassembler::{
 };
 use crate::error::{CoreError, ExportError};
 use crate::state::{
-    Addr, AppState, Assembler, BlockType, DocumentSettings, ExternalXRefs, LabelType, XRef,
+    Addr, AppState, Assembler, BlockType, DocumentSettings, ExternalSpace, ExternalXRefs,
+    LabelType, Location, RegionId, RegionKind, ResolutionTarget, XRef,
 };
+use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fmt::{self, Display};
 use std::fs;
 use std::hash::BuildHasher;
 use std::mem;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Escapes `&`, `<`, and `>` for safe insertion into HTML text nodes.
 #[must_use]
@@ -30,6 +33,12 @@ pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// Escapes `&`, `<`, `>`, `"`, and `'` for safe insertion into HTML attribute values.
+#[must_use]
+pub(crate) fn html_escape_attr(s: &str) -> String {
+    html_escape(s).replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 /// Configuration options that control export lowering and target assembler formatting.
@@ -84,6 +93,25 @@ pub struct ExportSidecar {
     pub bytes: Vec<u8>,
 }
 
+#[must_use]
+fn sanitize_sidecar_filename(raw: &str) -> String {
+    let mut clean = raw
+        .replace(['/', '\\', '\0', '\r', '\n'], "_")
+        .replace("..", "__");
+    let trimmed = clean.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return "sidecar".to_string();
+    }
+    clean = trimmed.to_string();
+    if Path::new(&clean)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        clean = clean.replace(':', "_");
+    }
+    clean
+}
+
 impl ExportSidecar {
     /// Creates an [`ExportSidecar`] in the same directory as `primary_path`.
     #[must_use]
@@ -92,7 +120,7 @@ impl ExportSidecar {
         filename: impl Into<String>,
         bytes: impl Into<Vec<u8>>,
     ) -> Self {
-        let filename = filename.into();
+        let filename = sanitize_sidecar_filename(&filename.into());
         let path = primary_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -167,13 +195,68 @@ pub struct ExportHeader {
     pub build_command_lines: Vec<String>,
 }
 
+/// Canonical HTML anchor identifier for a rendered row, equate, `PreLabel`, or `NonAddressable` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HtmlAnchor {
+    /// Base Space body row or Base External equate (`id="L{:04X}"`).
+    Base(Addr),
+    /// Isolated external equate owned by a `disallow_outward` region (`id="E{}_{:04X}"`).
+    IsolatedEquate(RegionId, Addr),
+    /// Row or `ExternalFile` equate inside a `Relocated` region (`id="R{}_{:04X}"`).
+    Region(RegionId, Addr),
+    /// Physical storage `PreLabel` row of an [`AddressRegion`](crate::state::AddressRegion) (`id="P{}"`).
+    PreLabel(RegionId),
+    /// `NonAddressable` body row keyed by file byte offset (`id="N{:04X}"`).
+    NonAddressable(usize),
+}
+
+impl Display for HtmlAnchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Base(addr) => write!(f, "L{:04X}", addr.0),
+            Self::IsolatedEquate(rid, addr) => write!(f, "E{}_{:04X}", rid.0, addr.0),
+            Self::Region(rid, addr) => write!(f, "R{}_{:04X}", rid.0, addr.0),
+            Self::PreLabel(rid) => write!(f, "P{}", rid.0),
+            Self::NonAddressable(offset) => write!(f, "N{offset:04X}"),
+        }
+    }
+}
+
+/// Resolves the canonical [`HtmlAnchor`] for `location` inside `state`.
+#[must_use]
+fn html_anchor_for_location(state: &AppState, location: Location) -> Option<HtmlAnchor> {
+    match location {
+        Location::Offset(mut offset) => {
+            if state.block_types.get(offset) == Some(&BlockType::ExternalFile)
+                && !state.labels.contains_key(&Location::Offset(offset))
+                && let Some(span) = state.block_range_at_offset(offset)
+            {
+                offset = span.start;
+            }
+            match state.address_map.region_at_offset(offset) {
+                None => Some(HtmlAnchor::Base(state.address_map.physical_addr(offset))),
+                Some(region) => match region.kind {
+                    RegionKind::Relocated { .. } => region
+                        .offset_to_addr(offset)
+                        .map(|addr| HtmlAnchor::Region(region.id, addr)),
+                    RegionKind::NonAddressable => Some(HtmlAnchor::NonAddressable(offset)),
+                },
+            }
+        }
+        Location::External { addr, space } => match space {
+            ExternalSpace::Base => Some(HtmlAnchor::Base(addr)),
+            ExternalSpace::Isolated(rid) => Some(HtmlAnchor::IsolatedEquate(rid, addr)),
+        },
+    }
+}
+
 /// One cross-reference target address in a side comment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XrefTarget {
     /// Referenced memory address.
     pub address: Addr,
-    /// `true` if `address` is outside the loaded binary range `[origin, origin + raw_data.len())`.
-    pub is_external: bool,
+    /// Resolved HTML anchor for internal reference sources (`None` when external/unresolved).
+    pub anchor: Option<HtmlAnchor>,
 }
 
 /// Structured trailing side comment on a directive, equate, mid-label, or instruction.
@@ -189,22 +272,33 @@ pub struct ExportComment {
     pub suffix_text: Option<String>,
 }
 
+#[must_use]
+fn anchor_for_xref(state: &AppState, xref: &XRef) -> Option<HtmlAnchor> {
+    if let Some(off) = xref.from_offset {
+        return html_anchor_for_location(state, Location::Offset(off));
+    }
+    state
+        .address_map
+        .base_addr_to_offset(xref.from, state.raw_data.len())
+        .map(|_| HtmlAnchor::Base(xref.from))
+}
+
 /// Sorts, deduplicates, and truncates `refs` to `max_xref_count` [`XrefTarget`] items.
 fn collect_xref_targets(
     refs: &[XRef],
     state: &AppState,
     max_xref_count: usize,
 ) -> (Vec<XrefTarget>, bool) {
-    let mut all_refs: Vec<Addr> = refs.iter().map(|r| r.from).collect();
-    all_refs.sort_unstable();
-    all_refs.dedup();
+    let mut all_refs: Vec<&XRef> = refs.iter().collect();
+    all_refs.sort_by_key(|r| (r.from, r.from_offset.is_none(), r.from_offset));
+    all_refs.dedup_by_key(|r| r.from);
     let xrefs_truncated = all_refs.len() > max_xref_count;
     let xrefs = all_refs
         .into_iter()
         .take(max_xref_count)
         .map(|r| XrefTarget {
-            address: r,
-            is_external: state.is_external(r),
+            address: r.from,
+            anchor: anchor_for_xref(state, r),
         })
         .collect();
     (xrefs, xrefs_truncated)
@@ -218,7 +312,7 @@ impl ExportComment {
     #[must_use]
     pub fn from_line_comment(
         line_comment: &str,
-        address: Addr,
+        location: Location,
         comment_prefix: &str,
         state: &AppState,
         settings: &DocumentSettings,
@@ -230,7 +324,7 @@ impl ExportComment {
         }
 
         let refs_opt = if settings.max_xref_count > 0 {
-            state.cross_refs.get(&address).filter(|r| !r.is_empty())
+            state.cross_refs.get(&location).filter(|r| !r.is_empty())
         } else {
             None
         };
@@ -271,9 +365,9 @@ impl ExportComment {
         }
 
         // No cross-reference segment exists in `line_comment`.
-        // Check whether `line_comment` starts with the annotation comment at `address`
+        // Check whether `line_comment` starts with the annotation comment at `location`
         // followed by a `"; {suffix}"` target note.
-        let base_comment = state.annotations.get(address).and_then(|entry| {
+        let base_comment = state.annotations.get(location).and_then(|entry| {
             entry
                 .user_side_comment
                 .as_deref()
@@ -303,29 +397,44 @@ impl ExportComment {
         })
     }
 
-    /// Builds an [`ExportComment`] that contains only cross-references for `address`.
     #[must_use]
-    pub fn from_xrefs_only(
+    fn from_xref_slice(
+        refs: &[XRef],
         state: &AppState,
         settings: &DocumentSettings,
-        address: Addr,
     ) -> Option<Self> {
-        if settings.max_xref_count == 0 {
+        if settings.max_xref_count == 0 || refs.is_empty() {
             return None;
         }
-        let refs = state.cross_refs.get(&address)?;
-        if refs.is_empty() {
-            return None;
-        }
-
         let (xrefs, xrefs_truncated) = collect_xref_targets(refs, state, settings.max_xref_count);
-
         Some(Self {
             prefix_text: None,
             xrefs,
             xrefs_truncated,
             suffix_text: None,
         })
+    }
+
+    /// Builds an [`ExportComment`] that contains only cross-references for `location`.
+    #[must_use]
+    pub fn from_xrefs_only(
+        state: &AppState,
+        settings: &DocumentSettings,
+        location: Location,
+    ) -> Option<Self> {
+        let refs = state.cross_refs.get(&location)?;
+        Self::from_xref_slice(refs, state, settings)
+    }
+
+    /// Builds an [`ExportComment`] that contains only physical `PreLabel` cross-references for `region_id`.
+    #[must_use]
+    pub fn from_pre_label_xrefs(
+        state: &AppState,
+        settings: &DocumentSettings,
+        region_id: RegionId,
+    ) -> Option<Self> {
+        let refs = state.pre_label_xrefs.get(&region_id)?;
+        Self::from_xref_slice(refs, state, settings)
     }
 
     /// Formats this comment with custom text-escaping and cross-reference rendering functions.
@@ -366,18 +475,19 @@ impl ExportComment {
         self.format_with(comment_prefix, str::to_string, |x| {
             format!("${:04x}", x.address.0)
         })
+        .replace(['\r', '\n'], " ")
     }
 
     /// Renders this comment as HTML with escaped text and linked internal cross-references.
     #[must_use]
     pub fn format_html(&self, comment_prefix: &str) -> String {
-        // Anchor targets (`#L{:04X}`) use uppercase hex to match `<tr id="L{:04X}">` row IDs.
+        // Anchor targets use uppercase hex to match `<tr id="...">` row IDs.
         // Display text (`${:04x}`) uses lowercase hex to match `format_plain`.
         self.format_with(comment_prefix, html_escape, |x| {
-            if x.is_external {
-                format!("${:04x}", x.address.0)
+            if let Some(anchor) = x.anchor {
+                format!("<a href=\"#{anchor}\">${:04x}</a>", x.address.0)
             } else {
-                format!("<a href=\"#L{:04X}\">${:04x}</a>", x.address.0, x.address.0)
+                format!("${:04x}", x.address.0)
             }
         })
     }
@@ -388,9 +498,11 @@ impl ExportComment {
 pub struct MidLabel {
     /// Exact memory address inside the multi-byte instruction or data item.
     pub address: Addr,
+    /// Canonical HTML anchor for this mid-instruction label row.
+    pub anchor: HtmlAnchor,
     /// Formatter-specific relative label definition text.
     pub definition: String,
-    /// Optional cross-reference side comment for `address`.
+    /// Optional cross-reference side comment for this mid-instruction byte.
     pub side_comment: Option<ExportComment>,
 }
 
@@ -399,12 +511,12 @@ pub struct MidLabel {
 pub enum OperandToken {
     /// Plain text (punctuation, register names, literals, or external symbol names).
     Text(String),
-    /// Reference to an internal label within the loaded binary range.
+    /// Reference to an internal label or region `PreLabel`.
     InternalLink {
         /// Visible symbol text in the operand.
         text: String,
-        /// Target memory address of the internal symbol.
-        target: Addr,
+        /// Target HTML anchor of the internal symbol or `PreLabel`.
+        target: HtmlAnchor,
     },
 }
 
@@ -413,6 +525,14 @@ pub enum OperandToken {
 pub struct InstructionRow {
     /// Memory address of the instruction or directive.
     pub address: Addr,
+    /// Explicit semantic classification of the source [`DisassemblyLine`].
+    pub kind: DisassemblyLineKind,
+    /// Byte offset in `AppState::raw_data` for rows backed by binary bytes.
+    pub file_offset: Option<usize>,
+    /// Enclosing [`RegionId`] when this row belongs to an explicit [`AddressRegion`](crate::state::AddressRegion).
+    pub region_id: Option<RegionId>,
+    /// Canonical HTML anchor for this row (`None` for address-less rows).
+    pub anchor: Option<HtmlAnchor>,
     /// Raw machine bytes for this row.
     pub bytes: Vec<u8>,
     /// `true` when raw hex bytes appear in the bytes column.
@@ -442,7 +562,7 @@ pub struct InstructionRow {
 pub enum ExportRow {
     /// Empty separator line.
     Blank,
-    /// Prefixed section or legend comment line from the preamble (for example, `"; EXTERNAL LABELS"`).
+    /// Prefixed section or legend comment line from the preamble or a region banner.
     SectionComment {
         /// Full comment text including the leading comment prefix.
         text: String,
@@ -458,6 +578,10 @@ pub enum ExportRow {
     Equate {
         /// Target address of the external or `ExternalFile` label.
         address: Addr,
+        /// Canonical location owning this equate (`External` space or `Offset`).
+        location: Location,
+        /// Canonical HTML anchor for this equate row.
+        anchor: HtmlAnchor,
         /// Formatted equate definition (`name = $xxxx` or `.const name = $xxxx`).
         definition: String,
         /// Optional side comment and cross-references.
@@ -476,12 +600,32 @@ pub enum ExportRow {
         /// Formatted origin directive string.
         directive: String,
     },
+    /// Physical storage `PreLabel` emitted immediately before a relocated region's pseudo-PC directive.
+    PreLabel {
+        /// Region ID owning this `PreLabel`.
+        region_id: RegionId,
+        /// Formatted label definition (including trailing `:` when required by the formatter).
+        name: String,
+        /// Physical 16-bit storage address (`physical_addr(region.file_start)`).
+        address: Addr,
+        /// Optional physical cross-reference side comment (`state.pre_label_xrefs`).
+        side_comment: Option<ExportComment>,
+    },
+    /// Pseudo-PC or physical origin transition directive (`RegionStart` / `RegionEnd`).
+    RegionDirective {
+        /// Directive mnemonic (for example, `.logical`, `.endlogical`, `!pseudopc`, `}`, `.org`, `.reloc`).
+        directive: String,
+        /// Directive operand (for example, `$0334`, `$0334 {`, or empty string).
+        operand: String,
+    },
     /// Contiguous [`BlockType::ExternalFile`] region exported as a `.bin` or `.html` sidecar.
     ExternalFile {
         /// Inclusive start address of the external file block.
         start_address: Addr,
         /// Inclusive end address of the external file block.
         end_address: Addr,
+        /// Canonical HTML anchor for the first byte of this external file block.
+        anchor: HtmlAnchor,
         /// Relative `.bin` sidecar filename for ASM export.
         bin_filename: String,
         /// Relative `.html` sidecar filename for HTML export.
@@ -508,30 +652,101 @@ pub struct ExportDocument {
     pub rows: Vec<ExportRow>,
 }
 
-/// Builds a map from label names (including prefixed local names like `_loop`, `.loop`, and
-/// `@loop`) to their [`Addr`].
+/// Builds a map from internal label names (including prefixed local names like `_loop`, `.loop`,
+/// `@loop`, and relocated region `PreLabel`s) to their [`HtmlAnchor`].
 #[must_use]
-pub fn build_label_lookup_map(state: &AppState, assembler: Assembler) -> HashMap<String, Addr> {
+pub fn build_label_lookup_map(
+    state: &AppState,
+    assembler: Assembler,
+) -> HashMap<String, HtmlAnchor> {
     let formatter = Disassembler::formatter(assembler);
     let local_prefix = formatter.local_label_prefix();
-    let mut label_name_to_addr = HashMap::new();
-    for (addr, label_vec) in &state.labels {
+    let mut label_name_to_anchor = HashMap::new();
+    for (&loc, label_vec) in &state.labels {
+        if !matches!(loc, Location::Offset(_)) || state.location_to_addr(loc).is_none() {
+            continue;
+        }
+        let Some(anchor) = html_anchor_for_location(state, loc) else {
+            continue;
+        };
         // Skip labels suppressed by an active Tier 2 `address_offset` so HTML anchors never
         // point to suppressed equate/body label IDs when `settings.auto_analyze` is `false`.
-        if symbols::has_active_address_offset(*addr, &state.labels, &state.annotations) {
+        if symbols::has_active_address_offset(
+            loc,
+            &state.labels,
+            &state.annotations,
+            &state.address_map,
+        ) {
             continue;
         }
         for l in label_vec {
-            label_name_to_addr.insert(l.name.clone(), *addr);
             if l.label_type == LabelType::LocalUserDefined
                 && let Some(p) = local_prefix
-                && !l.name.starts_with(p)
             {
-                label_name_to_addr.insert(format!("{p}{}", l.name), *addr);
+                let key = if l.name.starts_with(p) {
+                    l.name.clone()
+                } else {
+                    format!("{p}{}", l.name)
+                };
+                label_name_to_anchor.insert(key, anchor);
+            } else {
+                label_name_to_anchor.insert(l.name.clone(), anchor);
             }
         }
     }
-    label_name_to_addr
+    for region in state.address_map.regions() {
+        if let Some(pre_label) = region.pre_label.as_deref().filter(|s| !s.is_empty()) {
+            label_name_to_anchor.insert(pre_label.to_string(), HtmlAnchor::PreLabel(region.id));
+        }
+    }
+    label_name_to_anchor
+}
+
+/// Builds per-scope local label maps keyed by scope start byte offset so colliding local names
+/// (for example `_loop` in two scopes) resolve within their enclosing scope first.
+#[must_use]
+fn build_scope_local_label_maps(
+    state: &AppState,
+    assembler: Assembler,
+) -> BTreeMap<usize, HashMap<String, HtmlAnchor>> {
+    let local_prefix = Disassembler::formatter(assembler).local_label_prefix();
+    let mut maps: BTreeMap<usize, HashMap<String, HtmlAnchor>> = BTreeMap::new();
+    for (&loc, label_vec) in &state.labels {
+        let Location::Offset(off) = loc else {
+            continue;
+        };
+        let Some(scope) = state.enclosing_scope_for_offset(off) else {
+            continue;
+        };
+        let Some(anchor) = html_anchor_for_location(state, loc) else {
+            continue;
+        };
+        if symbols::has_active_address_offset(
+            loc,
+            &state.labels,
+            &state.annotations,
+            &state.address_map,
+        ) {
+            continue;
+        }
+        for l in label_vec {
+            if l.label_type != LabelType::LocalUserDefined {
+                continue;
+            }
+            let scope_map = maps.entry(scope.start).or_default();
+            if let Some(p) = local_prefix {
+                let key = if l.name.starts_with(p) {
+                    l.name.clone()
+                } else {
+                    format!("{p}{}", l.name)
+                };
+                scope_map.insert(key, anchor);
+            } else {
+                scope_map.insert(l.name.clone(), anchor);
+            }
+        }
+    }
+    maps
 }
 
 /// Splits an instruction or data operand into plain text and internal label link tokens.
@@ -541,8 +756,8 @@ pub fn build_label_lookup_map(state: &AppState, assembler: Assembler) -> HashMap
 ///   for `64tass` and `ca65`.
 /// - Keeps hexadecimal (`$xxxx`), binary (`%0101`), and decimal literals as
 ///   [`OperandToken::Text`] so hex digits like `$a0` or `$ff` never link to matching label names.
-/// - Keeps 6502 index register suffixes (`,x`, `,y`, `,x)`) and the `ca65` `a:` / `64tass` `@w`
-///   force-absolute prefixes as [`OperandToken::Text`].
+/// - Keeps 6502 index register suffixes (`,x`, `,y`, `,x)`) and the `ca65` `a:` / `z:` and
+///   `64tass` `@w` addressing prefixes as [`OperandToken::Text`].
 /// - Splits [`SymbolicOffset`](crate::state::SymbolicOffset) expressions (`sub_C100 + 3`,
 ///   `#<(sub_C100 - 1)`, `<(sub_C100 - 1)`) so only the base identifier `sub_C100` becomes an
 ///   [`OperandToken::InternalLink`] to `sym.base`, while ` + 3` / ` - 1)` remains plain text.
@@ -550,21 +765,43 @@ pub fn build_label_lookup_map(state: &AppState, assembler: Assembler) -> HashMap
 #[must_use]
 pub fn tokenize_operand<S: BuildHasher>(
     operand: &str,
-    target_address: Option<Addr>,
+    target_anchor: Option<HtmlAnchor>,
     assembler: Assembler,
-    state: &AppState,
-    label_name_to_addr: &HashMap<String, Addr, S>,
+    label_name_to_anchor: &HashMap<String, HtmlAnchor, S>,
+) -> Vec<OperandToken> {
+    tokenize_operand_with_scope_overrides::<S, S>(
+        operand,
+        target_anchor,
+        assembler,
+        label_name_to_anchor,
+        None,
+    )
+}
+
+#[must_use]
+fn tokenize_operand_with_scope_overrides<S: BuildHasher, S2: BuildHasher>(
+    operand: &str,
+    target_anchor: Option<HtmlAnchor>,
+    assembler: Assembler,
+    label_name_to_anchor: &HashMap<String, HtmlAnchor, S>,
+    scope_locals: Option<&HashMap<String, HtmlAnchor, S2>>,
 ) -> Vec<OperandToken> {
     if operand.is_empty() {
         return Vec::new();
     }
 
-    // Fast path for branches and jumps whose entire operand resolves to one internal address.
+    let lookup_anchor = |key: &str| -> Option<HtmlAnchor> {
+        scope_locals
+            .and_then(|m| m.get(key))
+            .or_else(|| label_name_to_anchor.get(key))
+            .copied()
+    };
+
+    // Fast path for branches and jumps whose entire operand resolves to one internal anchor.
     // Symbolic offset expressions (`sub_C100 + 3`, `sub_C100 - 1`) fall through to the
     // identifier scanner so only the base symbol links to `sym.base`, while PC-relative
     // `*+$nn` / `*-$nn` branch targets remain whole-operand links.
-    if let Some(target) = target_address
-        && !state.is_external(target)
+    if let Some(target) = target_anchor
         && (!operand.contains(['+', '-']) || operand.starts_with('*'))
     {
         return vec![OperandToken::InternalLink {
@@ -630,35 +867,38 @@ pub fn tokenize_operand<S: BuildHasher>(
                 }
             }
             let prefixed = format!("{c}{ident}");
+            if c == '@'
+                && assembler == Assembler::Tass64
+                && matches!(ident.as_str(), "b" | "w" | "l" | "B" | "W" | "L")
+            {
+                text_buf.push_str(&prefixed);
+                continue;
+            }
             let is_local_prefix_for_asm = (c == '.' && assembler == Assembler::Acme)
                 || (c == '@' && assembler == Assembler::Ca65);
 
-            let prefixed_addr = label_name_to_addr.get(&prefixed).copied().or_else(|| {
+            let prefixed_anchor = lookup_anchor(&prefixed).or_else(|| {
                 if is_local_prefix_for_asm {
-                    label_name_to_addr.get(&ident).copied()
+                    lookup_anchor(&ident)
                 } else {
                     None
                 }
             });
 
-            if let Some(addr) = prefixed_addr
-                && !state.is_external(addr)
-            {
+            if let Some(anchor) = prefixed_anchor {
                 if !text_buf.is_empty() {
                     tokens.push(OperandToken::Text(mem::take(&mut text_buf)));
                 }
                 tokens.push(OperandToken::InternalLink {
                     text: prefixed,
-                    target: addr,
+                    target: anchor,
                 });
-            } else if let Some(&addr) = label_name_to_addr.get(&ident)
-                && !state.is_external(addr)
-            {
+            } else if let Some(anchor) = lookup_anchor(&ident) {
                 text_buf.push(c);
                 tokens.push(OperandToken::Text(mem::take(&mut text_buf)));
                 tokens.push(OperandToken::InternalLink {
                     text: ident,
-                    target: addr,
+                    target: anchor,
                 });
             } else {
                 text_buf.push_str(&prefixed);
@@ -675,39 +915,38 @@ pub fn tokenize_operand<S: BuildHasher>(
                 }
             }
 
-            // Skip `ca65` `a:` absolute-addressing prefixes (`lda a:$0012`) and 6502 index
-            // register suffixes (`,x`, `,y`, `,x)`) so they never link to labels `a`, `x`, or `y`.
-            let is_ca65_abs_prefix = assembler == Assembler::Ca65
-                && word.eq_ignore_ascii_case("a")
+            // Skip `ca65` `a:` absolute-addressing and `z:` zero-page prefixes (`lda a:$0012`,
+            // `lda z:zp_lbl`) and 6502 index register suffixes (`,x`, `,y`, `,x)`) so they never
+            // link to labels `a`, `z`, `x`, or `y`.
+            let is_ca65_addr_prefix = assembler == Assembler::Ca65
+                && (word.eq_ignore_ascii_case("a") || word.eq_ignore_ascii_case("z"))
                 && chars.peek() == Some(&':')
                 && chars.clone().nth(1) != Some(':');
             let is_index_register = text_buf.ends_with(',')
                 && (word.eq_ignore_ascii_case("x") || word.eq_ignore_ascii_case("y"))
                 && chars.peek().is_none_or(|&nc| nc == ')');
 
-            if is_ca65_abs_prefix || is_index_register {
+            if is_ca65_addr_prefix || is_index_register {
                 text_buf.push_str(&word);
                 continue;
             }
 
-            let resolved_addr = label_name_to_addr.get(&word).copied().or_else(|| {
+            let resolved_anchor = lookup_anchor(&word).or_else(|| {
                 if assembler == Assembler::Tass64
                     && let Some(stripped) = word.strip_prefix('_')
                 {
-                    label_name_to_addr.get(stripped).copied()
+                    lookup_anchor(stripped)
                 } else {
                     None
                 }
             });
-            if let Some(addr) = resolved_addr
-                && !state.is_external(addr)
-            {
+            if let Some(anchor) = resolved_anchor {
                 if !text_buf.is_empty() {
                     tokens.push(OperandToken::Text(mem::take(&mut text_buf)));
                 }
                 tokens.push(OperandToken::InternalLink {
                     text: word,
-                    target: addr,
+                    target: anchor,
                 });
             } else {
                 text_buf.push_str(&word);
@@ -734,7 +973,8 @@ fn lower_instruction_row(
     settings: &DocumentSettings,
     formatter: &dyn Formatter,
     comment_prefix: &str,
-    label_name_to_addr: &HashMap<String, Addr>,
+    label_name_to_anchor: &HashMap<String, HtmlAnchor>,
+    scope_local_maps: &BTreeMap<usize, HashMap<String, HtmlAnchor>>,
 ) -> InstructionRow {
     let line_comments = line
         .line_comment
@@ -746,10 +986,17 @@ fn lower_instruction_row(
         .mid_instruction_labels(state)
         .into_iter()
         .map(|mid| {
+            let mid_loc = line.file_offset.map_or_else(
+                || state.addr_to_location_fallback(mid.address),
+                |off| Location::Offset(off + mid.offset),
+            );
+            let anchor =
+                html_anchor_for_location(state, mid_loc).unwrap_or(HtmlAnchor::Base(mid.address));
             let definition = mid.format_definition(formatter);
-            let side_comment = ExportComment::from_xrefs_only(state, settings, mid.address);
+            let side_comment = ExportComment::from_xrefs_only(state, settings, mid_loc);
             MidLabel {
                 address: mid.address,
+                anchor,
                 definition,
                 side_comment,
             }
@@ -771,25 +1018,62 @@ fn lower_instruction_row(
             vec![OperandToken::Text(line.operand.clone())]
         }
     } else {
-        tokenize_operand(
+        let target_anchor = line.target_address.and_then(|target| {
+            let pinned_space = line
+                .file_offset
+                .and_then(|off| state.annotations.get(Location::Offset(off)))
+                .and_then(|e| e.target_region);
+            match state.address_map.resolve_target(
+                line.file_offset,
+                target,
+                pinned_space,
+                state.raw_data.len(),
+            ) {
+                ResolutionTarget::Location(Location::Offset(off)) => {
+                    html_anchor_for_location(state, Location::Offset(off))
+                }
+                ResolutionTarget::PreLabel(rid) => Some(HtmlAnchor::PreLabel(rid)),
+                ResolutionTarget::Location(Location::External { .. })
+                | ResolutionTarget::Ambiguous(_) => None,
+            }
+        });
+        let scope_locals = line
+            .file_offset
+            .and_then(|off| state.enclosing_scope_for_offset(off))
+            .and_then(|s| scope_local_maps.get(&s.start));
+        tokenize_operand_with_scope_overrides(
             &line.operand,
-            line.target_address,
+            target_anchor,
             settings.assembler,
-            state,
-            label_name_to_addr,
+            label_name_to_anchor,
+            scope_locals,
         )
     };
 
-    let side_comment = ExportComment::from_line_comment(
-        &line.comment,
-        line.address,
-        comment_prefix,
-        state,
-        settings,
+    let line_loc = line.file_offset.map_or_else(
+        || state.addr_to_location_fallback(line.address),
+        Location::Offset,
     );
+    let side_comment =
+        ExportComment::from_line_comment(&line.comment, line_loc, comment_prefix, state, settings);
+
+    let anchor = if let Some(off) = line.file_offset {
+        html_anchor_for_location(state, Location::Offset(off))
+    } else if !line.bytes.is_empty() || line.label.is_some() {
+        Some(match line.region_id {
+            Some(rid) => HtmlAnchor::Region(rid, line.address),
+            None => HtmlAnchor::Base(line.address),
+        })
+    } else {
+        None
+    };
 
     InstructionRow {
         address: line.address,
+        kind: line.kind,
+        file_offset: line.file_offset,
+        region_id: line.region_id,
+        anchor,
         bytes: line.bytes.clone(),
         show_bytes: line.show_bytes,
         line_comments,
@@ -813,9 +1097,10 @@ fn lower_instruction_row(
 /// 3. External and [`BlockType::ExternalFile`] label definitions into [`ExportRow::SectionComment`]
 ///    and [`ExportRow::Equate`].
 /// 4. Enum definitions into [`ExportRow::SectionComment`] and [`ExportRow::EnumLine`].
-/// 5. Program origin into [`ExportRow::Origin`] before any leading [`ExportRow::ExternalFile`]
-///    or [`ExportRow::Instruction`].
-/// 6. Body disassembly lines into [`ExportRow::ExternalFile`] and [`ExportRow::Instruction`].
+/// 5. Program origin into [`ExportRow::Origin`] before any leading [`ExportRow::ExternalFile`],
+///    [`ExportRow::PreLabel`], [`ExportRow::RegionDirective`], or [`ExportRow::Instruction`].
+/// 6. Body disassembly lines into [`ExportRow::PreLabel`], [`ExportRow::RegionDirective`],
+///    [`ExportRow::ExternalFile`], and [`ExportRow::Instruction`].
 #[must_use]
 pub fn build_export_document(state: &AppState, options: &ExportOptions) -> ExportDocument {
     let formatter = Disassembler::formatter(options.assembler);
@@ -845,7 +1130,8 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
         build_command_lines,
     };
 
-    let label_name_to_addr = build_label_lookup_map(state, options.assembler);
+    let label_name_to_anchor = build_label_lookup_map(state, options.assembler);
+    let scope_local_maps = build_scope_local_label_maps(state, options.assembler);
     let mut rows = Vec::new();
 
     // Lower preamble sections (directives, equates, and enums) before the body disassembly.
@@ -871,8 +1157,10 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
 
     // 2. External and `ExternalFile` label equates.
     let external_lines =
-        state.external_label_definitions_with_formatter(ExternalXRefs::Include, formatter);
-    for line in &external_lines {
+        state.external_label_definitions_with_locations(ExternalXRefs::Include, formatter);
+    for entry in &external_lines {
+        let loc_opt = entry.location;
+        let line = &entry.line;
         match line.classify_kind(&comment_prefix) {
             DisassemblyLineKind::Blank => rows.push(ExportRow::Blank),
             DisassemblyLineKind::HeaderComment => rows.push(ExportRow::SectionComment {
@@ -880,15 +1168,19 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
             }),
             _ => {
                 let addr = line.external_label_address.unwrap_or(line.address);
+                let loc = loc_opt.unwrap_or_else(|| state.addr_to_location_fallback(addr));
+                let anchor = html_anchor_for_location(state, loc).unwrap_or(HtmlAnchor::Base(addr));
                 let side_comment = ExportComment::from_line_comment(
                     &line.comment,
-                    addr,
+                    loc,
                     &comment_prefix,
                     state,
                     &settings,
                 );
                 rows.push(ExportRow::Equate {
                     address: addr,
+                    location: loc,
+                    anchor,
                     definition: line.mnemonic.clone(),
                     side_comment,
                 });
@@ -915,10 +1207,11 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
         data: &state.raw_data,
         block_types: &state.block_types,
         labels: &state.labels,
-        origin: state.origin,
+        address_map: &state.address_map,
         settings: &settings,
         annotations: &state.annotations,
         cross_refs: &state.cross_refs,
+        pre_label_xrefs: &state.pre_label_xrefs,
         collapsed_blocks: &[],
         splitters: &state.splitters,
         scope_ends: state.annotations.scope_ends_set(),
@@ -928,7 +1221,7 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
     };
     let full_disassembly = state.disassembler.disassemble_ctx(&ctx);
 
-    let origin_directive = formatter.format_header_origin(state.origin);
+    let origin_directive = formatter.format_header_origin(state.origin());
     let mut origin_emitted = false;
 
     let mut i = 0;
@@ -948,22 +1241,106 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
         }
 
         // Emit `ExportRow::Origin` before the first non-blank body row so it precedes
-        // any leading `BlockType::ExternalFile` include directive.
+        // any leading `BlockType::ExternalFile`, `PreLabel`, or `RegionDirective`.
         if !origin_emitted {
             rows.push(ExportRow::Origin {
-                address: state.origin,
+                address: state.origin(),
                 directive: origin_directive.clone(),
             });
             origin_emitted = true;
         }
 
-        let offset = line.address.offset_from(state.origin);
-        if state.block_types.get(offset) == Some(&BlockType::ExternalFile) {
-            let start_idx = offset;
-            let mut end_idx = start_idx;
-            while state.block_types.get(end_idx) == Some(&BlockType::ExternalFile) {
-                end_idx += 1;
+        match kind {
+            DisassemblyLineKind::HeaderComment => {
+                rows.push(ExportRow::SectionComment {
+                    text: line.mnemonic.clone(),
+                });
+                i += 1;
+                continue;
             }
+            DisassemblyLineKind::PreLabel(region_id) => {
+                let side_comment = ExportComment::from_pre_label_xrefs(state, &settings, region_id);
+                let name = line
+                    .formatted_label(formatter)
+                    .or_else(|| line.label.clone())
+                    .unwrap_or_default();
+                rows.push(ExportRow::PreLabel {
+                    region_id,
+                    name,
+                    address: line.address,
+                    side_comment,
+                });
+                i += 1;
+                continue;
+            }
+            DisassemblyLineKind::RegionStart(_) | DisassemblyLineKind::RegionEnd(_) => {
+                rows.push(ExportRow::RegionDirective {
+                    directive: line.mnemonic.clone(),
+                    operand: line.operand.clone(),
+                });
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+
+        if kind == DisassemblyLineKind::Instruction
+            && let Some(start_idx) = line.file_offset
+            && state.block_types.get(start_idx) == Some(&BlockType::ExternalFile)
+            && !state
+                .address_map
+                .region_at_offset(start_idx)
+                .is_some_and(|r| matches!(r.kind, RegionKind::NonAddressable))
+        {
+            let span_end = state
+                .address_map
+                .span_end_at(start_idx, state.raw_data.len());
+            let mut end_idx = start_idx;
+            let mut inner_rows = Vec::new();
+            while i < full_disassembly.len() {
+                let next_line = &full_disassembly[i];
+                let next_kind = next_line.classify_kind(&comment_prefix);
+                if matches!(
+                    next_kind,
+                    DisassemblyLineKind::RegionStart(_)
+                        | DisassemblyLineKind::RegionEnd(_)
+                        | DisassemblyLineKind::PreLabel(_)
+                        | DisassemblyLineKind::ScopeDelimiter
+                        | DisassemblyLineKind::HeaderComment
+                ) {
+                    break;
+                }
+                if next_kind != DisassemblyLineKind::Splitter
+                    && next_kind != DisassemblyLineKind::Blank
+                {
+                    let Some(next_off) = next_line.file_offset else {
+                        break;
+                    };
+                    if next_off >= span_end
+                        || state.block_types.get(next_off) != Some(&BlockType::ExternalFile)
+                    {
+                        break;
+                    }
+                    let line_end = (next_off + next_line.bytes.len().max(1)).min(span_end);
+                    end_idx = end_idx.max(line_end);
+                }
+                match next_kind {
+                    DisassemblyLineKind::Splitter => {}
+                    DisassemblyLineKind::Blank => inner_rows.push(ExportRow::Blank),
+                    _ => inner_rows.push(ExportRow::Instruction(lower_instruction_row(
+                        next_line,
+                        state,
+                        &settings,
+                        formatter,
+                        &comment_prefix,
+                        &label_name_to_anchor,
+                        &scope_local_maps,
+                    ))),
+                }
+                i += 1;
+            }
+
+            let end_idx = end_idx.max((start_idx + 1).min(span_end));
             let byte_count = end_idx - start_idx;
             let start_address = line.address;
             let end_address = start_address
@@ -975,38 +1352,38 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
                 .unwrap_or(&[])
                 .to_vec();
 
-            let bin_filename = format!(
-                "{}_{:04x}_{:04x}.bin",
-                options.base_name, start_address.0, end_address.0
-            );
-            let html_filename = format!("{}_{:04x}.html", options.base_name, start_address.0);
+            let safe_html_base = sanitize_sidecar_filename(&options.base_name);
+            let safe_bin_base = safe_html_base.replace('"', "_");
+            let (anchor, bin_filename, html_filename) =
+                if let Some(region) = state.address_map.region_at_offset(start_idx) {
+                    (
+                        HtmlAnchor::Region(region.id, start_address),
+                        format!(
+                            "{safe_bin_base}_r{}_{:04x}_{:04x}.bin",
+                            region.id.0, start_address.0, end_address.0
+                        ),
+                        format!(
+                            "{safe_html_base}_r{}_{:04x}_{:04x}.html",
+                            region.id.0, start_address.0, end_address.0
+                        ),
+                    )
+                } else {
+                    (
+                        HtmlAnchor::Base(start_address),
+                        format!(
+                            "{safe_bin_base}_{:04x}_{:04x}.bin",
+                            start_address.0, end_address.0
+                        ),
+                        format!("{safe_html_base}_{:04x}.html", start_address.0),
+                    )
+                };
             let asm_directive = formatter.format_binary_include(&bin_filename);
             let html_directive = formatter.format_binary_include(&html_filename);
-
-            let mut inner_rows = Vec::new();
-            while i < full_disassembly.len() {
-                let next_line = &full_disassembly[i];
-                if next_line.address.offset_from(start_address) >= byte_count {
-                    break;
-                }
-                match next_line.classify_kind(&comment_prefix) {
-                    DisassemblyLineKind::Splitter => {}
-                    DisassemblyLineKind::Blank => inner_rows.push(ExportRow::Blank),
-                    _ => inner_rows.push(ExportRow::Instruction(lower_instruction_row(
-                        next_line,
-                        state,
-                        &settings,
-                        formatter,
-                        &comment_prefix,
-                        &label_name_to_addr,
-                    ))),
-                }
-                i += 1;
-            }
 
             rows.push(ExportRow::ExternalFile {
                 start_address,
                 end_address,
+                anchor,
                 bin_filename,
                 html_filename,
                 raw_bytes,
@@ -1017,28 +1394,21 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
             continue;
         }
 
-        if kind == DisassemblyLineKind::HeaderComment {
-            rows.push(ExportRow::SectionComment {
-                text: line.mnemonic.clone(),
-            });
-            i += 1;
-            continue;
-        }
-
         rows.push(ExportRow::Instruction(lower_instruction_row(
             line,
             state,
             &settings,
             formatter,
             &comment_prefix,
-            &label_name_to_addr,
+            &label_name_to_anchor,
+            &scope_local_maps,
         )));
         i += 1;
     }
 
     if !origin_emitted {
         rows.push(ExportRow::Origin {
-            address: state.origin,
+            address: state.origin(),
             directive: origin_directive,
         });
     }
@@ -1049,7 +1419,7 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{EnumDefinition, Label, LabelKind, XRefKind};
+    use crate::state::{EnumDefinition, Label, LabelKind, Location, SymbolicOffsetBase, XRefKind};
     use std::collections::BTreeMap;
     use std::env;
     use std::process;
@@ -1061,12 +1431,13 @@ mod tests {
         labels: &[(u16, &str, LabelType)],
     ) -> AppState {
         let mut state = AppState::new();
-        state.origin = Addr(origin);
+        state.set_origin(Addr(origin));
         state.raw_data = vec![0xEA; size];
         state.block_types = vec![BlockType::Code; size];
         for &(addr, name, label_type) in labels {
+            let loc = state.addr_to_location_fallback(Addr(addr));
             state.labels.insert(
-                Addr(addr),
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -1091,20 +1462,14 @@ mod tests {
         let map = build_label_lookup_map(&state, Assembler::Tass64);
 
         // 1. Standard string (64tass / ca65): words inside quotes are never linkified
-        let tokens = tokenize_operand(
-            "\"press start to play\"",
-            None,
-            Assembler::Tass64,
-            &state,
-            &map,
-        );
+        let tokens = tokenize_operand("\"press start to play\"", None, Assembler::Tass64, &map);
         assert_eq!(
             tokens,
             vec![OperandToken::Text("\"press start to play\"".to_string())]
         );
 
         // Single-quoted literal
-        let single_q = tokenize_operand("'start'", None, Assembler::Tass64, &state, &map);
+        let single_q = tokenize_operand("'start'", None, Assembler::Tass64, &map);
         assert_eq!(single_q, vec![OperandToken::Text("'start'".to_string())]);
 
         // 2. 64tass doubled quotes (""): `""start""` stays inside the string, trailing `, start` links
@@ -1112,7 +1477,6 @@ mod tests {
             "\"say \"\"start\"\" now\", start",
             None,
             Assembler::Tass64,
-            &state,
             &map,
         );
         assert_eq!(
@@ -1121,21 +1485,21 @@ mod tests {
                 OperandToken::Text("\"say \"\"start\"\" now\", ".to_string()),
                 OperandToken::InternalLink {
                     text: "start".to_string(),
-                    target: Addr(0x1000),
+                    target: HtmlAnchor::Base(Addr(0x1000)),
                 },
             ]
         );
 
         // In 64tass, `\` is a literal character and does NOT escape the closing quote
         let tokens_tass_backslash =
-            tokenize_operand("\"C:\\\", start", None, Assembler::Tass64, &state, &map);
+            tokenize_operand("\"C:\\\", start", None, Assembler::Tass64, &map);
         assert_eq!(
             tokens_tass_backslash,
             vec![
                 OperandToken::Text("\"C:\\\", ".to_string()),
                 OperandToken::InternalLink {
                     text: "start".to_string(),
-                    target: Addr(0x1000),
+                    target: HtmlAnchor::Base(Addr(0x1000)),
                 },
             ]
         );
@@ -1143,14 +1507,14 @@ mod tests {
         // 3. ACME / KickAssembler backslash-escaped quotes (\" and \\)
         for asm in [Assembler::Acme, Assembler::Kick] {
             let tokens_escaped =
-                tokenize_operand("\"say \\\"start\\\" \\\\\", start", None, asm, &state, &map);
+                tokenize_operand("\"say \\\"start\\\" \\\\\", start", None, asm, &map);
             assert_eq!(
                 tokens_escaped,
                 vec![
                     OperandToken::Text("\"say \\\"start\\\" \\\\\", ".to_string()),
                     OperandToken::InternalLink {
                         text: "start".to_string(),
-                        target: Addr(0x1000),
+                        target: HtmlAnchor::Base(Addr(0x1000)),
                     },
                 ]
             );
@@ -1161,7 +1525,6 @@ mod tests {
             "\"press start\", $22, \"play\", start",
             None,
             Assembler::Ca65,
-            &state,
             &map,
         );
         assert_eq!(
@@ -1170,7 +1533,7 @@ mod tests {
                 OperandToken::Text("\"press start\", $22, \"play\", ".to_string()),
                 OperandToken::InternalLink {
                     text: "start".to_string(),
-                    target: Addr(0x1000),
+                    target: HtmlAnchor::Base(Addr(0x1000)),
                 },
             ]
         );
@@ -1200,7 +1563,7 @@ mod tests {
             "$a0, $ff, $b0",
             "#<$c000",
         ] {
-            let tokens = tokenize_operand(hex_op, None, Assembler::Tass64, &state, &map);
+            let tokens = tokenize_operand(hex_op, None, Assembler::Tass64, &map);
             assert_eq!(
                 tokens,
                 vec![OperandToken::Text(hex_op.to_string())],
@@ -1210,25 +1573,25 @@ mod tests {
 
         // 2. Binary literals (%)
         for bin_op in ["#%10101010", "%11111111"] {
-            let tokens = tokenize_operand(bin_op, None, Assembler::Tass64, &state, &map);
+            let tokens = tokenize_operand(bin_op, None, Assembler::Tass64, &map);
             assert_eq!(tokens, vec![OperandToken::Text(bin_op.to_string())]);
         }
 
         // 3. Decimal literals (0-9)
         for dec_op in ["#123", "0", "255"] {
-            let tokens = tokenize_operand(dec_op, None, Assembler::Tass64, &state, &map);
+            let tokens = tokenize_operand(dec_op, None, Assembler::Tass64, &map);
             assert_eq!(tokens, vec![OperandToken::Text(dec_op.to_string())]);
         }
 
         // 4. Mixed literal + label
-        let mixed = tokenize_operand("$a0 + a0", None, Assembler::Tass64, &state, &map);
+        let mixed = tokenize_operand("$a0 + a0", None, Assembler::Tass64, &map);
         assert_eq!(
             mixed,
             vec![
                 OperandToken::Text("$a0 + ".to_string()),
                 OperandToken::InternalLink {
                     text: "a0".to_string(),
-                    target: Addr(0x1000),
+                    target: HtmlAnchor::Base(Addr(0x1000)),
                 },
             ]
         );
@@ -1246,7 +1609,7 @@ mod tests {
         );
         // Also add an external label at $D020
         state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "ext_border".to_string(),
                 kind: LabelKind::User,
@@ -1257,63 +1620,62 @@ mod tests {
 
         // 1. #<label
         assert_eq!(
-            tokenize_operand("#<label", None, Assembler::Tass64, &state, &map),
+            tokenize_operand("#<label", None, Assembler::Tass64, &map),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: "label".to_string(),
-                    target: Addr(0x1234),
+                    target: HtmlAnchor::Base(Addr(0x1234)),
                 },
             ]
         );
 
         // 2. #>label
         assert_eq!(
-            tokenize_operand("#>label", None, Assembler::Tass64, &state, &map),
+            tokenize_operand("#>label", None, Assembler::Tass64, &map),
             vec![
                 OperandToken::Text("#>".to_string()),
                 OperandToken::InternalLink {
                     text: "label".to_string(),
-                    target: Addr(0x1234),
+                    target: HtmlAnchor::Base(Addr(0x1234)),
                 },
             ]
         );
 
         // 3. label+1
         assert_eq!(
-            tokenize_operand("label+1", None, Assembler::Tass64, &state, &map),
+            tokenize_operand("label+1", None, Assembler::Tass64, &map),
             vec![
                 OperandToken::InternalLink {
                     text: "label".to_string(),
-                    target: Addr(0x1234),
+                    target: HtmlAnchor::Base(Addr(0x1234)),
                 },
                 OperandToken::Text("+1".to_string()),
             ]
         );
 
-        // 4. Direct target_address shortcut (`label,x` with target_address: Some($1234))
+        // 4. Direct target_anchor shortcut (`label,x` with target_anchor: Some(Base($1234)))
         assert_eq!(
             tokenize_operand(
                 "label,x",
-                Some(Addr(0x1234)),
+                Some(HtmlAnchor::Base(Addr(0x1234))),
                 Assembler::Tass64,
-                &state,
                 &map
             ),
             vec![OperandToken::InternalLink {
                 text: "label,x".to_string(),
-                target: Addr(0x1234),
+                target: HtmlAnchor::Base(Addr(0x1234)),
             }]
         );
 
         // 5. (zp_ptr),y
         assert_eq!(
-            tokenize_operand("(zp_ptr),y", None, Assembler::Tass64, &state, &map),
+            tokenize_operand("(zp_ptr),y", None, Assembler::Tass64, &map),
             vec![
                 OperandToken::Text("(".to_string()),
                 OperandToken::InternalLink {
                     text: "zp_ptr".to_string(),
-                    target: Addr(0x00FB),
+                    target: HtmlAnchor::Base(Addr(0x00FB)),
                 },
                 OperandToken::Text("),y".to_string()),
             ]
@@ -1321,18 +1683,12 @@ mod tests {
 
         // 6. Expression combining internal and external labels (`#<label + ext_border`)
         assert_eq!(
-            tokenize_operand(
-                "#<label + ext_border",
-                None,
-                Assembler::Tass64,
-                &state,
-                &map
-            ),
+            tokenize_operand("#<label + ext_border", None, Assembler::Tass64, &map),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: "label".to_string(),
-                    target: Addr(0x1234),
+                    target: HtmlAnchor::Base(Addr(0x1234)),
                 },
                 OperandToken::Text(" + ext_border".to_string()),
             ]
@@ -1366,23 +1722,23 @@ mod tests {
 
         // 1. Index register suffixes `,x`, `,y`, and `,x)` must not link to labels `x` or `y`
         assert_eq!(
-            tokenize_operand("(zp_ptr),y", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("(zp_ptr),y", None, Assembler::Ca65, &map_ca65),
             vec![
                 OperandToken::Text("(".to_string()),
                 OperandToken::InternalLink {
                     text: "zp_ptr".to_string(),
-                    target: Addr(0x00FB),
+                    target: HtmlAnchor::Base(Addr(0x00FB)),
                 },
                 OperandToken::Text("),y".to_string()),
             ]
         );
         assert_eq!(
-            tokenize_operand("(zp_ptr,x)", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("(zp_ptr,x)", None, Assembler::Ca65, &map_ca65),
             vec![
                 OperandToken::Text("(".to_string()),
                 OperandToken::InternalLink {
                     text: "zp_ptr".to_string(),
-                    target: Addr(0x00FB),
+                    target: HtmlAnchor::Base(Addr(0x00FB)),
                 },
                 OperandToken::Text(",x)".to_string()),
             ]
@@ -1390,16 +1746,16 @@ mod tests {
 
         // 2. ca65 `a:` force-absolute prefix must not link to label `a`
         assert_eq!(
-            tokenize_operand("a:$0012,x", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("a:$0012,x", None, Assembler::Ca65, &map_ca65),
             vec![OperandToken::Text("a:$0012,x".to_string())]
         );
         assert_eq!(
-            tokenize_operand("a:zp_ptr,x", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("a:zp_ptr,x", None, Assembler::Ca65, &map_ca65),
             vec![
                 OperandToken::Text("a:".to_string()),
                 OperandToken::InternalLink {
                     text: "zp_ptr".to_string(),
-                    target: Addr(0x00FB),
+                    target: HtmlAnchor::Base(Addr(0x00FB)),
                 },
                 OperandToken::Text(",x".to_string()),
             ]
@@ -1433,7 +1789,7 @@ mod tests {
             jmp_row.operand_tokens,
             vec![OperandToken::InternalLink {
                 text: "a".to_string(),
-                target: Addr(0x1000),
+                target: HtmlAnchor::Base(Addr(0x1000)),
             }]
         );
     }
@@ -1446,24 +1802,25 @@ mod tests {
             &[(0x1008, "loop", LabelType::LocalUserDefined)],
         );
 
-        // 1. 64tass (`_loop`)
+        // 1. 64tass (`_loop`) — local labels are indexed only with their assembler prefix so
+        // colliding bare names across scopes never shadow each other in the global lookup map.
         let map_tass = build_label_lookup_map(&state, Assembler::Tass64);
-        assert!(map_tass.contains_key("loop"));
+        assert!(!map_tass.contains_key("loop"));
         assert!(map_tass.contains_key("_loop"));
         assert_eq!(
-            tokenize_operand("_loop", None, Assembler::Tass64, &state, &map_tass),
+            tokenize_operand("_loop", None, Assembler::Tass64, &map_tass),
             vec![OperandToken::InternalLink {
                 text: "_loop".to_string(),
-                target: Addr(0x1008),
+                target: HtmlAnchor::Base(Addr(0x1008)),
             }]
         );
         assert_eq!(
-            tokenize_operand("#<_loop", None, Assembler::Tass64, &state, &map_tass),
+            tokenize_operand("#<_loop", None, Assembler::Tass64, &map_tass),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: "_loop".to_string(),
-                    target: Addr(0x1008),
+                    target: HtmlAnchor::Base(Addr(0x1008)),
                 },
             ]
         );
@@ -1472,19 +1829,19 @@ mod tests {
         let map_acme = build_label_lookup_map(&state, Assembler::Acme);
         assert!(map_acme.contains_key(".loop"));
         assert_eq!(
-            tokenize_operand(".loop", None, Assembler::Acme, &state, &map_acme),
+            tokenize_operand(".loop", None, Assembler::Acme, &map_acme),
             vec![OperandToken::InternalLink {
                 text: ".loop".to_string(),
-                target: Addr(0x1008),
+                target: HtmlAnchor::Base(Addr(0x1008)),
             }]
         );
         assert_eq!(
-            tokenize_operand("#<.loop", None, Assembler::Acme, &state, &map_acme),
+            tokenize_operand("#<.loop", None, Assembler::Acme, &map_acme),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: ".loop".to_string(),
-                    target: Addr(0x1008),
+                    target: HtmlAnchor::Base(Addr(0x1008)),
                 },
             ]
         );
@@ -1493,53 +1850,52 @@ mod tests {
         let map_ca65 = build_label_lookup_map(&state, Assembler::Ca65);
         assert!(map_ca65.contains_key("@loop"));
         assert_eq!(
-            tokenize_operand("@loop", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("@loop", None, Assembler::Ca65, &map_ca65),
             vec![OperandToken::InternalLink {
                 text: "@loop".to_string(),
-                target: Addr(0x1008),
+                target: HtmlAnchor::Base(Addr(0x1008)),
             }]
         );
         assert_eq!(
-            tokenize_operand("#<@loop", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("#<@loop", None, Assembler::Ca65, &map_ca65),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: "@loop".to_string(),
-                    target: Addr(0x1008),
+                    target: HtmlAnchor::Base(Addr(0x1008)),
                 },
             ]
         );
 
-        // 4. KickAssembler (`loop`) + relative branch target_address
+        // 4. KickAssembler (`loop`) + relative branch target_anchor
         let map_kick = build_label_lookup_map(&state, Assembler::Kick);
         assert_eq!(
-            tokenize_operand("loop", None, Assembler::Kick, &state, &map_kick),
+            tokenize_operand("loop", None, Assembler::Kick, &map_kick),
             vec![OperandToken::InternalLink {
                 text: "loop".to_string(),
-                target: Addr(0x1008),
+                target: HtmlAnchor::Base(Addr(0x1008)),
             }]
         );
         assert_eq!(
-            tokenize_operand("#<loop", None, Assembler::Kick, &state, &map_kick),
+            tokenize_operand("#<loop", None, Assembler::Kick, &map_kick),
             vec![
                 OperandToken::Text("#<".to_string()),
                 OperandToken::InternalLink {
                     text: "loop".to_string(),
-                    target: Addr(0x1008),
+                    target: HtmlAnchor::Base(Addr(0x1008)),
                 },
             ]
         );
         assert_eq!(
             tokenize_operand(
                 "*+$08",
-                Some(Addr(0x1008)),
+                Some(HtmlAnchor::Base(Addr(0x1008))),
                 Assembler::Tass64,
-                &state,
                 &map_tass
             ),
             vec![OperandToken::InternalLink {
                 text: "*+$08".to_string(),
-                target: Addr(0x1008),
+                target: HtmlAnchor::Base(Addr(0x1008)),
             }]
         );
     }
@@ -1548,7 +1904,7 @@ mod tests {
     fn test_tokenize_operand_external_labels_remain_text() {
         let mut state = make_state_with_internal_labels(0x1000, 0x10, &[]);
         state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "border_color".to_string(),
                 kind: LabelKind::User,
@@ -1556,7 +1912,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x0002),
+            Location::external_base(Addr(0x0002)),
             vec![Label {
                 name: "zp_ext".to_string(),
                 kind: LabelKind::User,
@@ -1566,17 +1922,11 @@ mod tests {
         let map = build_label_lookup_map(&state, Assembler::Tass64);
 
         assert_eq!(
-            tokenize_operand(
-                "border_color",
-                Some(Addr(0xD020)),
-                Assembler::Tass64,
-                &state,
-                &map
-            ),
+            tokenize_operand("border_color", None, Assembler::Tass64, &map),
             vec![OperandToken::Text("border_color".to_string())]
         );
         assert_eq!(
-            tokenize_operand("#<zp_ext", None, Assembler::Tass64, &state, &map),
+            tokenize_operand("#<zp_ext", None, Assembler::Tass64, &map),
             vec![OperandToken::Text("#<zp_ext".to_string())]
         );
     }
@@ -1588,7 +1938,7 @@ mod tests {
 
         // Address $1000: internal ($1500), external ($C000), and truncated 3rd ($1800)
         state.cross_refs.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![
                 XRef::new(Addr(0xC000), XRefKind::Read),
                 XRef::new(Addr(0x1500), XRefKind::Read),
@@ -1600,7 +1950,7 @@ mod tests {
         // 1. Prefix only (no xrefs at $1002)
         let c_prefix = ExportComment::from_line_comment(
             "User note <A & B>",
-            Addr(0x1002),
+            Location::Offset(2),
             ";",
             &state,
             &state.settings,
@@ -1615,7 +1965,7 @@ mod tests {
         // Sorted unique refs: $1500 (internal), $1800 (internal), $C000 (external) -> top 2 + ", ..."
         let c_xrefs = ExportComment::from_line_comment(
             "x-ref: $1500, $1800, ...",
-            Addr(0x1000),
+            Location::Offset(0),
             ";",
             &state,
             &state.settings,
@@ -1627,11 +1977,11 @@ mod tests {
             vec![
                 XrefTarget {
                     address: Addr(0x1500),
-                    is_external: false,
+                    anchor: Some(HtmlAnchor::Base(Addr(0x1500))),
                 },
                 XrefTarget {
                     address: Addr(0x1800),
-                    is_external: false,
+                    anchor: Some(HtmlAnchor::Base(Addr(0x1800))),
                 },
             ]
         );
@@ -1641,7 +1991,7 @@ mod tests {
         // 3. Prefix + Xrefs + Suffix (both ";" and "//" comment prefixes)
         let c_full = ExportComment::from_line_comment(
             "Init border ; x-ref: $1500, $1800, ...; Border color",
-            Addr(0x1000),
+            Location::Offset(0),
             ";",
             &state,
             &state.settings,
@@ -1653,7 +2003,7 @@ mod tests {
 
         let c_kick = ExportComment::from_line_comment(
             "Init border // x-ref: $1500, $1800, ...; Invalid or partial instruction",
-            Addr(0x1000),
+            Location::Offset(0),
             "//",
             &state,
             &state.settings,
@@ -1667,7 +2017,7 @@ mod tests {
 
         // 4. Empty line comment returns None even when address has xrefs in state.cross_refs
         assert_eq!(
-            ExportComment::from_line_comment("", Addr(0x1000), ";", &state, &state.settings),
+            ExportComment::from_line_comment("", Location::Offset(0), ";", &state, &state.settings),
             None
         );
     }
@@ -1678,7 +2028,7 @@ mod tests {
         state.settings.max_xref_count = 2;
         // One internal ($1500), one external ($C000), plus one truncated ($D000)
         state.cross_refs.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![
                 XRef::new(Addr(0x1500), XRefKind::Read),
                 XRef::new(Addr(0xC000), XRefKind::Read),
@@ -1694,9 +2044,14 @@ mod tests {
         ] {
             let _ = asm;
             let raw = format!("Check <A & B> {cp} x-ref: $1500, $c000, ...; Target > $00");
-            let comment =
-                ExportComment::from_line_comment(&raw, Addr(0x1000), cp, &state, &state.settings)
-                    .expect("line comment should decompose");
+            let comment = ExportComment::from_line_comment(
+                &raw,
+                Location::Offset(0),
+                cp,
+                &state,
+                &state.settings,
+            )
+            .expect("line comment should decompose");
 
             // format_plain reconstructs `raw` byte-for-byte
             assert_eq!(comment.format_plain(cp), raw);
@@ -1718,10 +2073,11 @@ mod tests {
         // `line.comment` fields, and only `.text "HI"` carries the comment.
         state.raw_data = vec![0x48, 0x49];
         state.block_types = vec![BlockType::PetsciiText; 2];
-        state
-            .cross_refs
-            .insert(Addr(0x1000), vec![XRef::new(Addr(0x1001), XRefKind::Read)]);
-        state.annotations.update(Addr(0x1000), |e| {
+        state.cross_refs.insert(
+            Location::Offset(0),
+            vec![XRef::new(Addr(0x1001), XRefKind::Read)],
+        );
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_side_comment = Some("Greeting".to_string());
         });
 
@@ -1771,13 +2127,13 @@ mod tests {
         let mut state = AppState::new();
         // When origin is $0000, lower preamble directives, equates, and enums into
         // their distinct ExportRow variants before ExportRow::Origin and body instructions.
-        state.origin = Addr::ZERO;
+        state.set_origin(Addr::ZERO);
         state.raw_data = vec![0xA9, 0x00, 0x60]; // LDA #$00, RTS
         state.block_types = vec![BlockType::Code; 3];
 
         // External label at $D020
         state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "border".to_string(),
                 kind: LabelKind::User,
@@ -1798,7 +2154,7 @@ mod tests {
                 source_file: None,
             },
         );
-        state.annotations.update(Addr::ZERO, |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.enum_usage = Some("Colors".to_string());
         });
 
@@ -1844,7 +2200,7 @@ mod tests {
     #[test]
     fn test_build_export_document_origin_before_leading_external_file() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x11, 0x22, 0x60];
         state.block_types = vec![
             BlockType::ExternalFile,
@@ -1885,7 +2241,7 @@ mod tests {
 
         // Verify empty body fallback emits Origin at the end
         let mut empty_state = AppState::new();
-        empty_state.origin = Addr(0x2000);
+        empty_state.set_origin(Addr(0x2000));
         let empty_doc = build_export_document(
             &empty_state,
             &ExportOptions::from_state_and_path(&empty_state, Path::new("empty.asm")),
@@ -1992,7 +2348,7 @@ mod tests {
             ],
         );
         state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -2002,19 +2358,18 @@ mod tests {
         let map_tass = build_label_lookup_map(&state, Assembler::Tass64);
         let map_ca65 = build_label_lookup_map(&state, Assembler::Ca65);
 
-        // 1. Control-flow jump with `target_address = Some($1013)` bypasses fast path and links only `sub_C100`
+        // 1. Control-flow jump with `target_anchor = Some(Base($1013))` bypasses fast path and links only `sub_C100`
         assert_eq!(
             tokenize_operand(
                 "sub_C100 + 3",
-                Some(Addr(0x1013)),
+                Some(HtmlAnchor::Base(Addr(0x1013))),
                 Assembler::Tass64,
-                &state,
                 &map_tass
             ),
             vec![
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" + 3".to_string()),
             ]
@@ -2022,35 +2377,23 @@ mod tests {
 
         // 2. Parenthesized byte operators `#<(sub_C100 - 1)` and `<(sub_C100 - 1)`
         assert_eq!(
-            tokenize_operand(
-                "#<(sub_C100 - 1)",
-                None,
-                Assembler::Tass64,
-                &state,
-                &map_tass
-            ),
+            tokenize_operand("#<(sub_C100 - 1)", None, Assembler::Tass64, &map_tass),
             vec![
                 OperandToken::Text("#<(".to_string()),
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1)".to_string()),
             ]
         );
         assert_eq!(
-            tokenize_operand(
-                "<(sub_C100 - 1)",
-                None,
-                Assembler::Tass64,
-                &state,
-                &map_tass
-            ),
+            tokenize_operand("<(sub_C100 - 1)", None, Assembler::Tass64, &map_tass),
             vec![
                 OperandToken::Text("<(".to_string()),
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1)".to_string()),
             ]
@@ -2058,62 +2401,55 @@ mod tests {
 
         // 3. Indexed & force-absolute (`sub_C100 - 1,x`, `a:sub_C100 - 1,x`, `@w sub_C100 - 1,x`)
         assert_eq!(
-            tokenize_operand("sub_C100 - 1,x", None, Assembler::Tass64, &state, &map_tass),
+            tokenize_operand("sub_C100 - 1,x", None, Assembler::Tass64, &map_tass),
             vec![
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1,x".to_string()),
             ]
         );
         assert_eq!(
-            tokenize_operand("a:sub_C100 - 1,x", None, Assembler::Ca65, &state, &map_ca65),
+            tokenize_operand("a:sub_C100 - 1,x", None, Assembler::Ca65, &map_ca65),
             vec![
                 OperandToken::Text("a:".to_string()),
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1,x".to_string()),
             ]
         );
         assert_eq!(
-            tokenize_operand(
-                "@w sub_C100 - 1,x",
-                None,
-                Assembler::Tass64,
-                &state,
-                &map_tass
-            ),
+            tokenize_operand("@w sub_C100 - 1,x", None, Assembler::Tass64, &map_tass),
             vec![
                 OperandToken::Text("@w ".to_string()),
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1,x".to_string()),
             ]
         );
 
-        // 4. Multi-word `.word sub_C100 - 1, sub_C200 - 1` (`target_address == None`)
+        // 4. Multi-word `.word sub_C100 - 1, sub_C200 - 1` (`target_anchor == None`)
         assert_eq!(
             tokenize_operand(
                 "sub_C100 - 1, sub_C200 - 1",
                 None,
                 Assembler::Tass64,
-                &state,
                 &map_tass
             ),
             vec![
                 OperandToken::InternalLink {
                     text: "sub_C100".to_string(),
-                    target: Addr(0x1010),
+                    target: HtmlAnchor::Base(Addr(0x1010)),
                 },
                 OperandToken::Text(" - 1, ".to_string()),
                 OperandToken::InternalLink {
                     text: "sub_C200".to_string(),
-                    target: Addr(0x1020),
+                    target: HtmlAnchor::Base(Addr(0x1020)),
                 },
                 OperandToken::Text(" - 1".to_string()),
             ]
@@ -2121,16 +2457,16 @@ mod tests {
 
         // 5. External base `(zp_ptr + 1),y` does not emit internal HTML anchor
         assert_eq!(
-            tokenize_operand("(zp_ptr + 1),y", None, Assembler::Tass64, &state, &map_tass),
+            tokenize_operand("(zp_ptr + 1),y", None, Assembler::Tass64, &map_tass),
             vec![OperandToken::Text("(zp_ptr + 1),y".to_string())]
         );
 
         // 6. Full `build_export_document` across all assemblers with `JMP sub_C100 + 3`
         // $1000: 4C 13 10 (JMP $1013) with Tier 1 `sub_C100 + 3`
         state.raw_data[0..3].copy_from_slice(&[0x4C, 0x13, 0x10]);
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x1010),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x10)),
                 offset: 3,
                 radix: OffsetRadix::Decimal,
             });
@@ -2151,12 +2487,658 @@ mod tests {
                 vec![
                     OperandToken::InternalLink {
                         text: "sub_C100".to_string(),
-                        target: Addr(0x1010),
+                        target: HtmlAnchor::Base(Addr(0x1010)),
                     },
                     OperandToken::Text(" + 3".to_string()),
                 ],
                 "failed for assembler {asm:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_external_file_does_not_swallow_region_end() {
+        use crate::state::{AddressMap, AddressRegion};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..2): Base ($0801..=$0802) NOP, RTS
+        // [2..6): R1 ($0334..=$0337) ExternalFile
+        // [6..10): R2 ($0334..=$0337) ExternalFile
+        // [10..11): Base ($080B) RTS
+        state.raw_data = vec![
+            0xEA, 0x60, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x60,
+        ];
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 2,
+                    file_end: 6,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: Some("r1_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 6,
+                    file_end: 10,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        struct ExternalFileSummary<'row> {
+            start_address: Addr,
+            end_address: Addr,
+            anchor: HtmlAnchor,
+            bin_filename: &'row str,
+            html_filename: &'row str,
+            raw_bytes: &'row [u8],
+            inner_rows: &'row [ExportRow],
+        }
+
+        for &asm in Assembler::all() {
+            let options = ExportOptions::for_assembler(&state, Path::new("overlay.asm"), asm);
+            let doc = build_export_document(&state, &options);
+
+            let ext_files: Vec<ExternalFileSummary<'_>> = doc
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    ExportRow::ExternalFile {
+                        start_address,
+                        end_address,
+                        anchor,
+                        bin_filename,
+                        html_filename,
+                        raw_bytes,
+                        inner_rows,
+                        ..
+                    } => Some(ExternalFileSummary {
+                        start_address: *start_address,
+                        end_address: *end_address,
+                        anchor: *anchor,
+                        bin_filename: bin_filename.as_str(),
+                        html_filename: html_filename.as_str(),
+                        raw_bytes: raw_bytes.as_slice(),
+                        inner_rows: inner_rows.as_slice(),
+                    }),
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(
+                ext_files.len(),
+                2,
+                "{asm:?}: R1 and R2 ExternalFiles must stay separate"
+            );
+            assert_eq!(ext_files[0].start_address, Addr(0x0334));
+            assert_eq!(ext_files[0].end_address, Addr(0x0337));
+            assert_eq!(
+                ext_files[0].anchor,
+                HtmlAnchor::Region(RegionId(1), Addr(0x0334))
+            );
+            assert_eq!(ext_files[0].bin_filename, "overlay_r1_0334_0337.bin");
+            assert_eq!(ext_files[0].html_filename, "overlay_r1_0334_0337.html");
+            assert_eq!(ext_files[0].raw_bytes, &[0x11, 0x22, 0x33, 0x44]);
+
+            assert_eq!(ext_files[1].start_address, Addr(0x0334));
+            assert_eq!(ext_files[1].end_address, Addr(0x0337));
+            assert_eq!(
+                ext_files[1].anchor,
+                HtmlAnchor::Region(RegionId(2), Addr(0x0334))
+            );
+            assert_eq!(ext_files[1].bin_filename, "overlay_r2_0334_0337.bin");
+            assert_eq!(ext_files[1].html_filename, "overlay_r2_0334_0337.html");
+            assert_eq!(ext_files[1].raw_bytes, &[0x55, 0x66, 0x77, 0x88]);
+
+            // Neither inner_rows may swallow RegionEnd or RegionStart directives
+            for ext_file in &ext_files {
+                assert!(
+                    !ext_file
+                        .inner_rows
+                        .iter()
+                        .any(|r| matches!(r, ExportRow::RegionDirective { .. })),
+                    "{asm:?}: RegionDirective swallowed inside ExternalFile::inner_rows"
+                );
+            }
+
+            let directives: Vec<(&str, &str)> = doc
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    ExportRow::RegionDirective { directive, operand } => {
+                        Some((directive.as_str(), operand.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            match asm {
+                Assembler::Tass64 => assert_eq!(
+                    directives,
+                    vec![
+                        (".logical", "$0334"),
+                        (".endlogical", ""),
+                        (".logical", "$0334"),
+                        (".endlogical", ""),
+                    ]
+                ),
+                Assembler::Acme => assert_eq!(
+                    directives,
+                    vec![
+                        ("!pseudopc", "$0334 {"),
+                        ("}", ""),
+                        ("!pseudopc", "$0334 {"),
+                        ("}", ""),
+                    ]
+                ),
+                Assembler::Kick => assert_eq!(
+                    directives,
+                    vec![
+                        (".pseudopc", "$0334 {"),
+                        ("}", ""),
+                        (".pseudopc", "$0334 {"),
+                        ("}", ""),
+                    ]
+                ),
+                Assembler::Ca65 => assert_eq!(
+                    directives,
+                    vec![
+                        (".org", "$0334"),
+                        (".org", "$0807"),
+                        (".org", "$0334"),
+                        (".reloc", ""),
+                        (".org", "$080b"),
+                    ]
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn test_external_file_skipped_in_non_addressable() {
+        use crate::state::{AddressMap, AddressRegion};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        state.raw_data = vec![0xEA, 0xDE, 0xAD, 0xBE];
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+        ];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 1,
+                file_end: 4,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        let options = ExportOptions::for_assembler(&state, Path::new("na.asm"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+
+        assert!(
+            !doc.rows
+                .iter()
+                .any(|r| matches!(r, ExportRow::ExternalFile { .. })),
+            "NonAddressable must never emit ExportRow::ExternalFile"
+        );
+        assert!(
+            !doc.rows
+                .iter()
+                .any(|r| matches!(r, ExportRow::Equate { .. })),
+            "NonAddressable must emit zero ExternalFile equates"
+        );
+
+        let na_byte_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.file_offset == Some(1) => Some(inst),
+                _ => None,
+            })
+            .expect("NonAddressable raw .byte row must exist");
+        assert_eq!(na_byte_row.anchor, Some(HtmlAnchor::NonAddressable(1)));
+        assert_eq!(na_byte_row.mnemonic, ".byte");
+        assert!(na_byte_row.operand_text.contains("$de"));
+    }
+
+    #[test]
+    fn test_ca65_z_prefix_html_tokenization() {
+        use crate::state::{AddressMap, AddressRegion};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..3): $0801: LDA $50 (A5 50), RTS (60)
+        // [3..4): $0804: NOP (EA) labeled `z`
+        // [4..5): R1 ($0050): .byte $00 labeled `zp_lbl`
+        state.raw_data = vec![0xA5, 0x50, 0x60, 0xEA, 0x00];
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::DataByte,
+        ];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 5,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0050),
+                },
+                name: Some("zp".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.labels.insert(
+            Location::Offset(3),
+            vec![Label {
+                name: "z".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(4),
+            vec![Label {
+                name: "zp_lbl".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::ZeroPageField,
+            }],
+        );
+
+        let options = ExportOptions::for_assembler(&state, Path::new("zp.asm"), Assembler::Ca65);
+        let doc = build_export_document(&state, &options);
+
+        let lda_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.file_offset == Some(0) => Some(inst),
+                _ => None,
+            })
+            .expect("LDA row at offset 0 must exist");
+
+        assert_eq!(lda_row.operand_text, "z:zp_lbl");
+        assert_eq!(
+            lda_row.operand_tokens,
+            vec![
+                OperandToken::Text("z:".to_string()),
+                OperandToken::InternalLink {
+                    text: "zp_lbl".to_string(),
+                    target: HtmlAnchor::Region(RegionId(1), Addr(0x0050)),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_non_addressable_pre_label_html_anchor_and_link() {
+        use crate::exporter::html::render_html_document;
+        use crate::state::{AddressMap, AddressRegion};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..4): Base ($0801..=$0804): LDA $0805,X (BD 05 08), RTS (60)
+        // [4..7): R1 (NonAddressable, phys $0805, pre_label = "na_blob"): DE AD BE
+        state.raw_data = vec![0xBD, 0x05, 0x08, 0x60, 0xDE, 0xAD, 0xBE];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 7,
+                kind: RegionKind::NonAddressable,
+                name: Some("blob".to_string()),
+                pre_label: Some("na_blob".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.perform_analysis();
+
+        let options =
+            ExportOptions::for_assembler(&state, Path::new("na_pre.asm"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+
+        let lda_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.file_offset == Some(0) => Some(inst),
+                _ => None,
+            })
+            .expect("LDA row at offset 0 must exist");
+        assert_eq!(
+            lda_row.operand_tokens,
+            vec![
+                OperandToken::InternalLink {
+                    text: "na_blob".to_string(),
+                    target: HtmlAnchor::PreLabel(RegionId(1)),
+                },
+                OperandToken::Text(",x".to_string()),
+            ]
+        );
+
+        let pre_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::PreLabel {
+                    region_id,
+                    name,
+                    address,
+                    ..
+                } if *region_id == RegionId(1) => Some((name.as_str(), *address)),
+                _ => None,
+            })
+            .expect("ExportRow::PreLabel for NonAddressable region must exist");
+        assert_eq!(pre_row, ("na_blob", Addr(0x0805)));
+
+        let bundle = render_html_document(&doc, Path::new("na_pre.html"));
+        assert!(
+            bundle.primary_content.contains("id=\"P1\""),
+            "HTML must emit unique anchor id=\"P1\""
+        );
+        assert!(
+            bundle
+                .primary_content
+                .contains("<a href=\"#P1\">na_blob</a>"),
+            "HTML must link operand reference to #P1"
+        );
+    }
+
+    #[test]
+    fn test_external_file_inside_relocated_region_stops_at_block_end() {
+        use crate::state::{AddressMap, AddressRegion};
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA, 0xEA, 0x11, 0x22, 0x33, 0x44])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+            BlockType::Code,
+        ];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0800),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 2,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.perform_analysis();
+
+        struct ExternalFileExtract<'row> {
+            start_address: Addr,
+            end_address: Addr,
+            bin_filename: &'row str,
+            raw_bytes: &'row [u8],
+        }
+
+        let options =
+            ExportOptions::for_assembler(&state, Path::new("test.asm"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+        let ext_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::ExternalFile {
+                    start_address,
+                    end_address,
+                    bin_filename,
+                    raw_bytes,
+                    ..
+                } => Some(ExternalFileExtract {
+                    start_address: *start_address,
+                    end_address: *end_address,
+                    bin_filename: bin_filename.as_str(),
+                    raw_bytes: raw_bytes.as_slice(),
+                }),
+                _ => None,
+            })
+            .expect("expected 1 ExternalFile row");
+        assert_eq!(ext_row.start_address, Addr(0x0334));
+        assert_eq!(ext_row.end_address, Addr(0x0335));
+        assert_eq!(ext_row.bin_filename, "test_r1_0334_0335.bin");
+        assert_eq!(
+            ext_row.raw_bytes,
+            &[0x11, 0x22],
+            "ExternalFile raw_bytes must contain only the ExternalFile bytes, not trailing Code bytes"
+        );
+    }
+
+    #[test]
+    fn test_sidecar_filename_sanitizes_traversal_and_quotes() {
+        let traversed =
+            ExportSidecar::new(Path::new("/out/game.asm"), "../../evil/payload.bin", b"hi");
+        assert_eq!(traversed.path.parent(), Some(Path::new("/out")));
+        assert!(!traversed.filename.contains(".."));
+        assert!(!traversed.filename.contains('/'));
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x11, 0x22, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        let mut options = ExportOptions::for_assembler(
+            &state,
+            Path::new("/out/bad\"name.asm"),
+            Assembler::Tass64,
+        );
+        options.base_name = "../../bad\"name".to_string();
+        let doc = build_export_document(&state, &options);
+        let (bin_filename, asm_directive) = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::ExternalFile {
+                    bin_filename,
+                    asm_directive,
+                    ..
+                } => Some((bin_filename.as_str(), asm_directive.1.as_str())),
+                _ => None,
+            })
+            .expect("ExternalFile row");
+        assert!(!bin_filename.contains(".."));
+        assert!(!bin_filename.contains('/'));
+        assert!(!bin_filename.contains('"'));
+        assert_eq!(asm_directive.matches('"').count(), 2);
+    }
+
+    #[test]
+    fn test_html_operand_links_scope_local_labels_64tass_at_w_and_offsetless_xrefs() {
+        use crate::state::{AddressRegion, Label, LabelKind, LabelLocality, XRefKind};
+
+        // 1. Two scopes defining local `"loop"` must each link to their own scope, without overwriting global `"loop"`.
+        let mut state = AppState::new();
+        // $1000: NOP (global `loop`); Scope A [2..=6] (`$1002`: NOP; `$1003`: LDA _loop); Scope B [7..=9] (`$1007`: NOP; `$1008`: RTS)
+        let raw = vec![
+            0xEA, 0xEA, // 0..2
+            0xEA, 0xAD, 0x02, 0x10, 0x60, // 2..7: NOP, LDA $1002, RTS
+            0xEA, 0x60, // 7..9: NOP, RTS
+        ];
+        state.load_binary(Addr(0x1000), raw).expect("load fixture");
+        state.block_types = vec![BlockType::Code; 9];
+        state
+            .create_set_user_label_command_at(Location::Offset(0), "loop", LabelLocality::Global)
+            .expect("global loop")
+            .apply(&mut state);
+        state
+            .create_add_scope_command(2, 6)
+            .expect("scope A")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_scope_command(7, 8)
+            .expect("scope B")
+            .command
+            .apply(&mut state);
+        state.labels.insert(
+            Location::Offset(2),
+            vec![Label {
+                name: "loop".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::LocalUserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(7),
+            vec![Label {
+                name: "loop".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::LocalUserDefined,
+            }],
+        );
+
+        let options =
+            ExportOptions::for_assembler(&state, Path::new("scopes.html"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+        let lda_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.file_offset == Some(3) => Some(inst),
+                _ => None,
+            })
+            .expect("LDA _loop row in scope A");
+        assert!(
+            lda_row.operand_tokens.iter().any(|tok| matches!(
+                tok,
+                OperandToken::InternalLink {
+                    target: HtmlAnchor::Base(Addr(0x1002)),
+                    ..
+                }
+            )),
+            "Scope A operand must link to Scope A's $1002, got: {:?}",
+            lda_row.operand_tokens
+        );
+
+        let global_map = build_label_lookup_map(&state, Assembler::Tass64);
+        assert_eq!(
+            global_map.get("loop"),
+            Some(&HtmlAnchor::Base(Addr(0x1000)))
+        );
+
+        // 2. 64tass `@w` prefix never links to an internal label named `w`.
+        let mut tmap = HashMap::new();
+        tmap.insert("w".to_string(), HtmlAnchor::Base(Addr(0x1010)));
+        let toks = tokenize_operand("@w $0012", None, Assembler::Tass64, &tmap);
+        assert!(
+            !toks
+                .iter()
+                .any(|t| matches!(t, OperandToken::InternalLink { .. })),
+            "64tass `@w` must remain Text, got: {toks:?}"
+        );
+
+        // 3. Offset-less xref targeting a byte covered by a Relocated region must not emit a dangling Base anchor.
+        let mut rstate = AppState::new();
+        rstate
+            .load_binary(Addr(0x0801), vec![0xEA; 20])
+            .expect("load fixture");
+        rstate
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 10,
+                file_end: 15,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut rstate);
+        assert_eq!(
+            anchor_for_xref(&rstate, &XRef::new(Addr(0x080B), XRefKind::Jump)),
+            None
+        );
+
+        // 4. Unlabelled intermediate ExternalFile byte anchors to block start, while labelled intermediate keeps own equate anchor.
+        let mut ext_state = AppState::new();
+        ext_state
+            .load_binary(Addr(0x1000), vec![0x01, 0x02, 0x03, 0x04])
+            .expect("load ext");
+        ext_state.block_types = vec![BlockType::ExternalFile; 4];
+        ext_state
+            .create_set_user_label_command_at(Location::Offset(2), "mid_ext", LabelLocality::Global)
+            .expect("label offset 2")
+            .apply(&mut ext_state);
+        assert_eq!(
+            html_anchor_for_location(&ext_state, Location::Offset(1)),
+            Some(HtmlAnchor::Base(Addr(0x1000)))
+        );
+        assert_eq!(
+            html_anchor_for_location(&ext_state, Location::Offset(2)),
+            Some(HtmlAnchor::Base(Addr(0x1002)))
+        );
     }
 }

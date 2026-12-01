@@ -4,14 +4,18 @@
 //! server share [`AppState`] methods for operand extraction, [`SymbolicOffset`] parsing and
 //! suggestion, label checking, and [`Command::Batch`] undo history.
 
-use super::annotations::AnnotationManager;
-use super::project::{Label, PROJECT_FORMAT_VERSION};
+use super::address_map::{
+    AddressMap, AddressMapError, AddressRegion, ExternalSpace, Location, RegionId, RegionKind,
+    ResolutionTarget, TargetSpace,
+};
+use super::annotations::{AddressEntry, AnnotationManager};
+use super::project::Label;
 use super::settings::DocumentSettings;
 use super::types::{
     Addr, AddrSpan, AssetReload, BlockType, CachedArrow, CommentKind, EffectiveTarget,
     EnumDefinition, ImmediateFormat, LabelKind, LabelLocality, LabelType, OffsetAddressing,
-    OffsetParentheses, OffsetRadix, OperandTargetSite, Reanalysis, SymbolicOffset,
-    SymbolicOffsetSuggestion, TargetMachine, XRef,
+    OffsetParentheses, OffsetRadix, OffsetSpan, OperandTargetSite, Reanalysis, SymbolicOffset,
+    SymbolicOffsetBase, SymbolicOffsetSuggestion, SymbolicOffsetUpdate, TargetMachine, XRef,
 };
 use crate::analyzer;
 use crate::assets::{self, KERNAL_FEATURE_ID};
@@ -19,8 +23,10 @@ use crate::commands::{Command, UndoStack};
 use crate::config::SystemConfig;
 use crate::cpu::AddressingMode;
 use crate::disassembler::formatter::Formatter;
-use crate::disassembler::symbols;
-use crate::disassembler::{self, Disassembler, DisassemblyLine};
+use crate::disassembler::symbols::{self, ScopeNameMap};
+use crate::disassembler::{self, Disassembler, DisassemblyLine, DisassemblyLineKind};
+use crate::error::CoreError;
+use crate::navigation;
 use crate::parser::cartridge::{self, HARDWARE_NMI_ADDR, ImportProfile};
 use crate::utils;
 use crate::vice::{ViceClient, ViceConnectionId, ViceState};
@@ -28,6 +34,7 @@ use regenerator2000_unpacker::basic;
 use regenerator2000_unpacker::packers::{LoadedImage, PackerInfo, registry};
 #[cfg(test)]
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
 use std::mem;
@@ -41,26 +48,41 @@ thread_local! {
 /// An item displayed in the Blocks View side pane, produced by [`AppState::blocks_view_items`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockItem {
+    /// Explicit [`AddressRegion`] header grouping subsequent blocks in the Blocks View.
+    RegionHeader(AddressRegion),
     /// A contiguous memory region sharing a single [`BlockType`] and collapsed state.
     Block {
-        /// Inclusive start [`Addr`] of the block.
+        /// Inclusive start [`Addr`] of the block (or physical address for `NonAddressable`).
         start: Addr,
-        /// Inclusive end [`Addr`] of the block.
+        /// Inclusive end [`Addr`] of the block (or physical address for `NonAddressable`).
         end: Addr,
-        /// Interpretation [`BlockType`] applied to the bytes in `start..=end`.
+        /// Inclusive start byte offset in `raw_data`.
+        file_start: usize,
+        /// Inclusive end byte offset in `raw_data`.
+        file_end: usize,
+        /// Interpretation [`BlockType`] applied to the bytes in `file_start..=file_end`.
         type_: BlockType,
         /// Whether the block is currently collapsed into a single summary line in the disassembly view.
         collapsed: bool,
     },
-    /// A user-defined manual splitter at the specified [`Addr`].
-    Splitter(Addr),
-    /// A lexical symbol scope spanning the inclusive range `start..=end`.
+    /// A user-defined manual splitter at the specified [`Addr`] and [`Location`].
+    Splitter {
+        /// Display [`Addr`] of the splitter (or physical address for `NonAddressable`).
+        addr: Addr,
+        /// Exact [`Location`] of the splitter.
+        location: Location,
+    },
+    /// A lexical symbol scope spanning the inclusive range `file_start..=file_end`.
     Scope {
         /// Inclusive start [`Addr`] of the lexical scope.
         start: Addr,
         /// Inclusive end [`Addr`] of the lexical scope.
         end: Addr,
-        /// Optional primary label name at `start`, if defined.
+        /// Inclusive start byte offset in `raw_data`.
+        file_start: usize,
+        /// Inclusive end byte offset in `raw_data`.
+        file_end: usize,
+        /// Optional primary label name at `file_start`, if defined.
         name: Option<String>,
     },
 }
@@ -89,8 +111,6 @@ pub struct FileInfo {
 /// Both the TUI and MCP server consume and mutate `AppState` through shared methods
 /// and undoable [`Command`]s.
 pub struct AppState {
-    /// Project schema version (see [`PROJECT_FORMAT_VERSION`]).
-    pub schema_version: u32,
     /// Path to the source binary or disk/tape/cartridge image file, if loaded from disk.
     pub file_path: Option<PathBuf>,
     /// Path to the `.regen2000proj` project file, if saved or loaded.
@@ -107,8 +127,8 @@ pub struct AppState {
     pub cached_arrows: Vec<CachedArrow>,
     /// Stateless 6502 disassembler engine instance.
     pub disassembler: Disassembler,
-    /// Load address (origin) of [`AppState::raw_data`] in 16-bit 6502 memory.
-    pub origin: Addr,
+    /// Address translation map holding `base_origin` and explicit [`AddressRegion`] overlays.
+    pub address_map: AddressMap,
     /// Detected or user-configured entry point [`Addr`], if any.
     pub entry_point: Option<Addr>,
     /// Active cartridge or binary import layout profile (persisted in `.regen2000proj`).
@@ -119,17 +139,19 @@ pub struct AppState {
     // Data Conversion State
     /// Per-byte [`BlockType`] classification parallel to [`AppState::raw_data`].
     pub block_types: Vec<BlockType>,
-    /// Address-keyed map of user, auto-analyzed, and system [`Label`]s.
-    pub labels: BTreeMap<Addr, Vec<Label>>,
+    /// Location-keyed map of user, auto-analyzed, and system [`Label`]s.
+    pub labels: BTreeMap<Location, Vec<Label>>,
     /// Address-keyed map of feature-enabled platform system [`Label`]s from assets.
     pub system_labels: BTreeMap<Addr, Vec<Label>>,
     /// Per-document configuration settings (target [`System`](super::types::System), [`Assembler`](super::types::Assembler), etc.).
     pub settings: DocumentSettings,
-    /// Sparse address-keyed annotations (comments, immediate formats, bookmarks, enums, Tier 1/Tier 2
-    /// symbolic offsets, and indexed lexical scopes).
+    /// Sparse location-keyed annotations (comments, immediate formats, bookmarks, enums, target pins,
+    /// Tier 1/Tier 2 symbolic offsets, and byte-offset lexical scopes).
     pub annotations: AnnotationManager,
-    /// Cross-reference map from target [`Addr`] to typed [`XRef`]s.
-    pub cross_refs: BTreeMap<Addr, Vec<XRef>>,
+    /// Cross-reference map from target [`Location`] to typed [`XRef`]s.
+    pub cross_refs: BTreeMap<Location, Vec<XRef>>,
+    /// Physical storage `PreLabel` cross-references keyed by [`RegionId`].
+    pub pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
 
     // Enums State
     /// Project-local enum definitions keyed by enum name.
@@ -146,15 +168,15 @@ pub struct AppState {
     pub undo_stack: UndoStack,
     /// Undo stack pointer recorded at the last project save, used by [`AppState::is_dirty`].
     pub last_saved_pointer: usize,
-    /// Effective set of addresses excluded from automatic label generation during analysis.
+    /// Effective set of host addresses excluded from automatic label generation during analysis.
     pub excluded_addresses: HashSet<Addr>,
-    /// Per-project user-defined excluded addresses, always applied during analysis
+    /// Per-project user-defined excluded locations, always applied during analysis
     /// regardless of the `exclude_well_known_labels` document setting.
-    pub user_excluded_addresses: BTreeSet<Addr>,
+    pub user_excluded_addresses: BTreeSet<Location>,
     /// Inclusive `(start_offset, end_offset)` byte-offset ranges of collapsed blocks relative to [`AppState::origin`].
     pub collapsed_blocks: Vec<(usize, usize)>,
-    /// Addresses where manual block splitters (`{splitter}`) have been placed.
-    pub splitters: BTreeSet<Addr>,
+    /// Locations where manual block splitters (`{splitter}`) have been placed.
+    pub splitters: BTreeSet<Location>,
     /// Last directory or file path used when importing VICE labels.
     pub last_import_labels_path: Option<PathBuf>,
     /// Last filename used when exporting VICE labels.
@@ -179,6 +201,47 @@ impl Default for AppState {
     }
 }
 
+/// Undoable command and validated runtime address span returned by [`AppState::create_add_scope_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct AddScopeCommand {
+    /// Undoable command creating the lexical scope (and any default scope label).
+    pub command: Command,
+    /// Resolved runtime start [`Addr`] of the scope.
+    pub start_addr: Addr,
+    /// Resolved runtime end [`Addr`] of the scope.
+    pub end_addr: Addr,
+}
+
+/// Requested label update when editing an existing lexical scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeLabelUpdate {
+    /// Leave existing labels untouched (auto-generates `scope_XXXX` if moving to an unlabeled start offset).
+    Unchanged,
+    /// Set or clear (`None`) the global user label at the scope's start offset.
+    Set(Option<String>),
+}
+
+/// Undoable command and validated runtime address span returned by [`AppState::create_update_scope_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct UpdateScopeCommand {
+    /// Combined undoable command updating the scope range and/or label, or `None` when nothing changed.
+    pub command: Option<Command>,
+    /// Resolved runtime start [`Addr`] of the scope.
+    pub start_addr: Addr,
+    /// Resolved runtime end [`Addr`] of the scope.
+    pub end_addr: Addr,
+}
+
+/// Controls which region references are pruned when updating or removing an [`AddressRegion`].
+#[derive(Debug, Clone, Copy)]
+struct RegionPruneFlags {
+    pre_label: bool,
+    target_pin: bool,
+    isolated: bool,
+}
+
 impl AppState {
     /// Creates a new [`AppState`] with default document settings and a temporary configuration path.
     ///
@@ -196,7 +259,6 @@ impl AppState {
         };
 
         Self {
-            schema_version: PROJECT_FORMAT_VERSION,
             file_path: None,
             project_path: None,
             export_asm_path: None,
@@ -205,7 +267,7 @@ impl AppState {
             disassembly: Vec::new(),
             cached_arrows: Vec::new(),
             disassembler: Disassembler::new(),
-            origin: Addr::ZERO,
+            address_map: AddressMap::new(Addr::ZERO),
             entry_point: None,
             import_profile: ImportProfile::Standard,
             entropy: None,
@@ -215,6 +277,7 @@ impl AppState {
             settings: DocumentSettings::default(),
             annotations: AnnotationManager::default(),
             cross_refs: BTreeMap::new(),
+            pre_label_xrefs: BTreeMap::new(),
             enums: BTreeMap::new(),
             user_global_enums: BTreeMap::new(),
             builtin_enums: BTreeMap::new(),
@@ -272,18 +335,62 @@ impl AppState {
             .is_some_and(|client| client.connection_id() == connection_id)
     }
 
+    /// Returns the base 16-bit load address (`base_origin`) of the binary.
+    #[must_use]
+    pub const fn origin(&self) -> Addr {
+        self.address_map.base_origin
+    }
+
+    /// Sets the base 16-bit load address (`base_origin`) in [`AppState::address_map`].
+    pub fn set_origin(&mut self, origin: Addr) {
+        self.address_map.base_origin = origin;
+    }
+
+    /// Maps `addr` to an unmapped Base Space [`Location::Offset`] or [`ExternalSpace::Base`].
+    ///
+    /// Never maps into [`RegionKind::Relocated`] or [`RegionKind::NonAddressable`] offsets.
+    #[must_use]
+    pub fn base_location_for_addr(&self, addr: Addr) -> Location {
+        if let Some(off) = self
+            .address_map
+            .base_addr_to_offset(addr, self.raw_data.len())
+        {
+            Location::Offset(off)
+        } else {
+            Location::external_base(addr)
+        }
+    }
+
+    /// Maps `addr` to a [`Location`] relative to `base_origin` (Base Space fallback).
+    #[must_use]
+    pub fn addr_to_location_fallback(&self, addr: Addr) -> Location {
+        self.address_map
+            .addr_to_location_fallback(addr, self.raw_data.len())
+    }
+
+    /// Resolves a [`Location`] back to its 16-bit 6502 [`Addr`] if addressable.
+    #[must_use]
+    pub fn location_to_addr(&self, location: Location) -> Option<Addr> {
+        match location {
+            Location::Offset(off) => self.address_map.offset_to_addr(off),
+            Location::External { addr, .. } => Some(addr),
+        }
+    }
+
     /// Reloads platform system labels, comments, and excluded addresses for [`DocumentSettings::system`].
     ///
+    /// Host system assets are mapped exclusively to unmapped Base Space (`Location::Offset` outside
+    /// any [`AddressRegion`]) or [`ExternalSpace::Base`], never into `Relocated` regions,
+    /// `NonAddressable` regions, or `ExternalSpace::Isolated(_)`.
     /// Preserves all user-defined labels and annotations.
     pub fn load_system_assets(&mut self) {
         // Clear existing system labels
         for labels in self.labels.values_mut() {
             labels.retain(|l| l.kind != LabelKind::System);
         }
-        // Remove empty entries
         self.labels.retain(|_, v| !v.is_empty());
 
-        // Load excludes
+        // Load host excludes
         let excludes = assets::load_excludes(self.settings.system.as_str());
 
         if self.settings.exclude_well_known_labels {
@@ -292,27 +399,41 @@ impl AppState {
             self.excluded_addresses.clear();
         }
 
-        // Always apply user-defined per-project excluded addresses,
-        // independent of the `exclude_well_known_labels` setting.
-        self.excluded_addresses
-            .extend(self.user_excluded_addresses.iter().copied());
+        // Apply user-defined per-project excluded locations for Base Space and ExternalSpace::Base
+        for &loc in &self.user_excluded_addresses {
+            match loc {
+                Location::Offset(off) => {
+                    if self.address_map.region_at_offset(off).is_none() {
+                        self.excluded_addresses
+                            .insert(self.address_map.physical_addr(off));
+                    }
+                }
+                Location::External {
+                    addr,
+                    space: ExternalSpace::Base,
+                } => {
+                    self.excluded_addresses.insert(addr);
+                }
+                Location::External {
+                    space: ExternalSpace::Isolated(_),
+                    ..
+                } => {}
+            }
+        }
 
-        // Always clear prior system comments so disabling a feature or switching systems
-        // never leaves stale ROM comments behind.
-        let prev_comment_addrs: Vec<Addr> = self
+        // Always clear prior system comments so disabling a feature, switching systems,
+        // or adding/removing a region never leaves stale ROM comments behind.
+        let prev_comment_locs: Vec<Location> = self
             .annotations
             .iter()
             .filter(|(_, e)| e.system_comment.is_some())
-            .map(|(a, _)| a)
+            .map(|(loc, _)| loc)
             .collect();
-        for a in prev_comment_addrs {
-            self.annotations.update(a, |e| e.system_comment = None);
+        for loc in prev_comment_locs {
+            self.annotations.update(loc, |e| e.system_comment = None);
         }
 
         if self.settings.show_system_comments {
-            // Suppress C64 KERNAL ROM comments ($E000..$FFFA) when `KERNAL` is disabled
-            // (for example, Ultimax cartridges), while preserving `$FFFA-$FFFF` hardware
-            // vectors, C64 I/O/ZP notes, and non-C64 machines whose I/O registers sit in `$C000-$FFF9`.
             let skip_kernal_comments = self.settings.system.is_c64()
                 && self.settings.enabled_features.get(KERNAL_FEATURE_ID) == Some(&false);
             let comments = assets::load_comments(self.settings.system.as_str());
@@ -323,12 +444,12 @@ impl AppState {
                 {
                     continue;
                 }
-                self.annotations
-                    .update(Addr(k), |e| e.system_comment = Some(v));
+                let loc = self.base_location_for_addr(Addr(k));
+                self.annotations.update(loc, |e| e.system_comment = Some(v));
             }
         }
 
-        // Keep all feature-enabled platform labels in `system_labels` for analysis and offset lookup.
+        // Keep all feature-enabled platform labels in `system_labels` for Base Space analysis/lookup.
         let mut platform_labels = assets::load_labels(
             self.settings.system.as_str(),
             Some(&self.settings.enabled_features),
@@ -345,17 +466,12 @@ impl AppState {
             platform_labels.retain(|entry| !excludes.contains(&entry.address));
         }
 
-        // Also exclude user-excluded addresses from system labels.
-        if !self.user_excluded_addresses.is_empty() {
-            platform_labels
-                .retain(|entry| !self.user_excluded_addresses.contains(&Addr(entry.address)));
-        }
-
         for entry in platform_labels {
-            self.labels
-                .entry(Addr(entry.address))
-                .or_default()
-                .push(entry.label);
+            let loc = self.base_location_for_addr(Addr(entry.address));
+            if self.user_excluded_addresses.contains(&loc) {
+                continue;
+            }
+            self.labels.entry(loc).or_default().push(entry.label);
         }
     }
 
@@ -374,14 +490,17 @@ impl AppState {
         ANALYSIS_PASS_COUNT.with(|c| c.set(c.get().saturating_add(1)));
 
         let result = analyzer::analyze(self);
-        let old_labels_map = self.labels.clone();
+        let old_labels = self.labels.clone();
         let old_cross_refs = self.cross_refs.clone();
+        let old_pre_label_xrefs = self.pre_label_xrefs.clone();
 
         let command = Command::SetAnalysisData {
             labels: result.labels,
             cross_refs: result.cross_refs,
-            old_labels: old_labels_map,
+            pre_label_xrefs: result.pre_label_xrefs,
+            old_labels,
             old_cross_refs,
+            old_pre_label_xrefs,
         };
         command.apply(self);
         self.disassemble();
@@ -389,6 +508,278 @@ impl AppState {
             command,
             status_message: "Analysis Complete".to_string(),
         }
+    }
+
+    /// Applies `command`, re-runs static analysis via [`Self::perform_analysis`], and pushes
+    /// one atomic [`Command::Batch`] onto [`Self::undo_stack`].
+    pub fn apply_command_with_analysis(&mut self, command: Command) -> AnalysisOutcome {
+        command.apply(self);
+        let outcome = self.perform_analysis();
+        let analysis_cmd = outcome.command.clone();
+        self.push_command(Command::Batch(vec![command, analysis_cmd]));
+        outcome
+    }
+
+    /// Applies `block_cmd`, records the pre-command analysis snapshot for undo, rebuilds the
+    /// disassembly, and pushes one atomic [`Command::Batch`] onto [`Self::undo_stack`].
+    pub fn apply_block_command_with_analysis(&mut self, block_cmd: Command) {
+        let old_labels = self.labels.clone();
+        let old_cross_refs = self.cross_refs.clone();
+        let old_pre_label_xrefs = self.pre_label_xrefs.clone();
+        block_cmd.apply(self);
+        let analysis_cmd = Command::SetAnalysisData {
+            labels: self.labels.clone(),
+            cross_refs: self.cross_refs.clone(),
+            pre_label_xrefs: self.pre_label_xrefs.clone(),
+            old_labels,
+            old_cross_refs,
+            old_pre_label_xrefs,
+        };
+        self.disassemble();
+        self.push_command(Command::Batch(vec![analysis_cmd, block_cmd]));
+    }
+
+    /// Validates and builds an undoable [`Command`] creating a lexical scope over `start_off..=end_off`.
+    ///
+    /// Automatically creates a `scope_XXXX` label using the runtime address at `start_off` when no
+    /// label is already attached there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the range is inverted, out of bounds, inside a
+    /// `NonAddressable` region, crosses a region boundary, overlaps an existing scope, or fails
+    /// default label creation.
+    pub fn create_add_scope_command(
+        &self,
+        start_off: usize,
+        end_off: usize,
+    ) -> Result<AddScopeCommand, String> {
+        if start_off > end_off || end_off >= self.raw_data.len() {
+            return Err("Scope offset range is invalid or exceeds binary length".to_string());
+        }
+        let Some(start_addr) = self.address_map.offset_to_addr(start_off) else {
+            return Err("Cannot create scope inside a non-addressable region".to_string());
+        };
+        let Some(end_addr) = self.address_map.offset_to_addr(end_off) else {
+            return Err("Cannot create scope inside a non-addressable region".to_string());
+        };
+        if end_off >= self.address_map.span_end_at(start_off, self.raw_data.len()) {
+            return Err("Scopes cannot cross Address Region boundaries".to_string());
+        }
+        let overlaps = self
+            .annotations
+            .scopes()
+            .iter()
+            .any(|(&s, &e)| !(end_off < s || start_off > e));
+        if overlaps {
+            return Err("New scope overlaps with an existing scope".to_string());
+        }
+
+        let start_loc = Location::Offset(start_off);
+        let mut commands = Vec::new();
+        let has_label = self.labels.get(&start_loc).is_some_and(|v| !v.is_empty());
+        if !has_label {
+            let default_name = self.default_scope_label_name(start_off, start_addr);
+            let cmd_label = self.create_set_user_label_command_at(
+                start_loc,
+                &default_name,
+                LabelLocality::Global,
+            )?;
+            commands.push(cmd_label);
+        }
+
+        let old_end = self.annotations.get(start_loc).and_then(|e| e.scope);
+        commands.push(Command::AddScope {
+            start: start_off,
+            end: end_off,
+            old_end,
+        });
+
+        let command = if commands.len() == 1 {
+            commands.remove(0)
+        } else {
+            Command::Batch(commands)
+        };
+        Ok(AddScopeCommand {
+            command,
+            start_addr,
+            end_addr,
+        })
+    }
+
+    /// Resolves a 16-bit runtime [`Addr`] to a byte offset within the same contiguous address
+    /// space (either the same [`AddressRegion`] or the same Base Space gap) as `anchor_offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `anchor_offset` lies in a `NonAddressable` region, if `addr`
+    /// falls outside the enclosing region or Base Space binary range, or if resolving `addr` in
+    /// Base Space would cross an [`AddressRegion`] boundary.
+    pub fn resolve_addr_in_same_space(
+        &self,
+        anchor_offset: usize,
+        addr: Addr,
+    ) -> Result<usize, String> {
+        if let Some(region) = self.address_map.region_at_offset(anchor_offset) {
+            let RegionKind::Relocated { runtime_origin } = region.kind else {
+                return Err("Cannot edit scope inside a non-addressable region".to_string());
+            };
+            if let Some(off) = region.addr_to_offset(addr) {
+                return Ok(off);
+            }
+            let r_start = runtime_origin;
+            let r_end = runtime_origin.wrapping_add(region.len().saturating_sub(1) as u16);
+            return Err(format!(
+                "Address ${:04X} is outside region R{} (${:04X}-${:04X})",
+                addr.0, region.id.0, r_start.0, r_end.0
+            ));
+        }
+
+        let base = self.address_map.base_origin;
+        if let Some(off) = self
+            .address_map
+            .base_addr_to_offset(addr, self.raw_data.len())
+        {
+            let span = self
+                .address_map
+                .span_bounds_at(anchor_offset, self.raw_data.len());
+            if !span.contains(&off) {
+                return Err("Scopes cannot cross Address Region boundaries".to_string());
+            }
+            return Ok(off);
+        }
+
+        if usize::from(base.0) + self.raw_data.len() <= 0x10000 {
+            if addr < base {
+                return Err(format!(
+                    "Address ${:04X} is before binary origin ${:04X}",
+                    addr.0, base.0
+                ));
+            }
+            let off = usize::from(addr.0 - base.0);
+            if off >= self.raw_data.len() {
+                return Err(format!("Address ${:04X} exceeds binary end", addr.0));
+            }
+            return Err("Scopes cannot cross Address Region boundaries".to_string());
+        }
+
+        Err(format!("Address ${:04X} is outside Base Space", addr.0))
+    }
+
+    /// Validates and builds an atomic undoable command updating the bounds and/or start label
+    /// of the lexical scope currently starting at `old_start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when `old_start` is not an active scope, the new offset range is
+    /// inverted or out of bounds, the new span crosses an [`AddressRegion`] boundary or enters a
+    /// `NonAddressable` region, overlaps another scope, or fails label validation.
+    pub fn create_update_scope_command(
+        &self,
+        old_start: usize,
+        new_start: usize,
+        new_end: usize,
+        label_update: &ScopeLabelUpdate,
+    ) -> Result<UpdateScopeCommand, String> {
+        let Some(&old_end) = self.annotations.scopes().get(&old_start) else {
+            return Err("Scope no longer exists".to_string());
+        };
+        if new_start > new_end || new_end >= self.raw_data.len() {
+            return Err("Scope offset range is invalid or exceeds binary length".to_string());
+        }
+        let span = self
+            .address_map
+            .span_bounds_at(old_start, self.raw_data.len());
+        if !span.contains(&new_start) || !span.contains(&new_end) {
+            return Err("Scopes cannot cross Address Region boundaries".to_string());
+        }
+        let Some(start_addr) = self.address_map.offset_to_addr(new_start) else {
+            return Err("Cannot place scope inside a non-addressable region".to_string());
+        };
+        let Some(end_addr) = self.address_map.offset_to_addr(new_end) else {
+            return Err("Cannot place scope inside a non-addressable region".to_string());
+        };
+        let overlaps = self
+            .annotations
+            .scopes()
+            .iter()
+            .any(|(&s, &e)| s != old_start && !(new_end < s || new_start > e));
+        if overlaps {
+            return Err("Updated scope overlaps with an existing scope".to_string());
+        }
+
+        let mut commands = Vec::new();
+        if new_start == old_start && new_end != old_end {
+            commands.push(Command::AddScope {
+                start: old_start,
+                end: new_end,
+                old_end: Some(old_end),
+            });
+        } else if new_start != old_start {
+            commands.push(Command::RemoveScope {
+                start: old_start,
+                old_end,
+            });
+            commands.push(Command::AddScope {
+                start: new_start,
+                end: new_end,
+                old_end: None,
+            });
+        }
+
+        let new_start_loc = Location::Offset(new_start);
+        match label_update {
+            ScopeLabelUpdate::Unchanged => {
+                if new_start != old_start
+                    && !self
+                        .labels
+                        .get(&new_start_loc)
+                        .is_some_and(|v| !v.is_empty())
+                {
+                    let default_name = self.default_scope_label_name(new_start, start_addr);
+                    let cmd_label = self.create_set_user_label_command_at(
+                        new_start_loc,
+                        &default_name,
+                        LabelLocality::Global,
+                    )?;
+                    commands.push(cmd_label);
+                }
+            }
+            ScopeLabelUpdate::Set(Some(name)) => {
+                let cmd_label = self.create_set_user_label_command_at(
+                    new_start_loc,
+                    name,
+                    LabelLocality::Global,
+                )?;
+                commands.push(cmd_label);
+            }
+            ScopeLabelUpdate::Set(None) => {
+                if self
+                    .labels
+                    .get(&new_start_loc)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    let cmd_label = self.create_set_user_label_command_at(
+                        new_start_loc,
+                        "",
+                        LabelLocality::Global,
+                    )?;
+                    commands.push(cmd_label);
+                }
+            }
+        }
+
+        let command = match commands.len() {
+            0 => None,
+            1 => Some(commands.remove(0)),
+            _ => Some(Command::Batch(commands)),
+        };
+
+        Ok(UpdateScopeCommand {
+            command,
+            start_addr,
+            end_addr,
+        })
     }
 
     /// Removes all auto-generated labels and cross-references, records an undoable
@@ -403,8 +794,10 @@ impl AppState {
         let command = Command::SetAnalysisData {
             labels: new_labels,
             cross_refs: BTreeMap::new(),
+            pre_label_xrefs: BTreeMap::new(),
             old_labels: self.labels.clone(),
             old_cross_refs: self.cross_refs.clone(),
+            old_pre_label_xrefs: self.pre_label_xrefs.clone(),
         };
         command.apply(self);
         self.push_command(command);
@@ -424,44 +817,141 @@ impl AppState {
         }
     }
 
-    /// Builds the chronological mutation commands to set [`ImmediateFormat`] at `address`
-    /// while preserving or clearing Tier 1 `operand_offset` coherently.
-    ///
-    /// - When `explicit_offset` is `Some(desired)`, normalizes `desired` (`offset != 0`) and keeps
-    ///   it only when `new_format` is [`ImmediateFormat::LowByte`] or [`ImmediateFormat::HighByte`]
-    ///   whose target satisfies [`SymbolicOffset::matches_target`].
-    /// - When `explicit_offset` is `None`, retains any existing `operand_offset` at `address` whose
-    ///   target matches `new_format` (`LowByte` / `HighByte`) and clears non-matching stale entries.
+    /// Returns the raw byte offset associated with `line`, if it corresponds to binary storage.
     #[must_use]
-    pub fn build_set_immediate_format_commands(
+    pub fn line_offset(&self, line: &DisassemblyLine) -> Option<usize> {
+        line.file_offset
+    }
+
+    /// Returns `true` when `line` belongs to a [`RegionKind::NonAddressable`] span.
+    #[must_use]
+    pub fn is_line_non_addressable(&self, line: &DisassemblyLine) -> bool {
+        line.file_offset
+            .is_some_and(|off| self.address_map.offset_to_addr(off).is_none())
+    }
+
+    /// Returns the canonical [`Location`] for `line`, preserving region and isolated-external identity.
+    #[must_use]
+    pub fn line_location(&self, line: &DisassemblyLine) -> Location {
+        if let Some(off) = line.file_offset {
+            return Location::Offset(off);
+        }
+        let ext_addr = line.external_label_address.or_else(|| {
+            matches!(line.kind, DisassemblyLineKind::ExternalEquate(_)).then_some(line.address)
+        });
+        if let Some(addr) = ext_addr {
+            // `ExternalFile` preamble equates belong to the `Location::Offset` of that block
+            // rather than an external/isolated address space.
+            let internal_off = match line.region_id {
+                Some(rid) => self
+                    .address_map
+                    .region_by_id(rid)
+                    .and_then(|r| r.addr_to_offset(addr)),
+                None => self
+                    .address_map
+                    .base_addr_to_offset(addr, self.raw_data.len()),
+            };
+            if let Some(off) = internal_off
+                && self.block_types.get(off) == Some(&BlockType::ExternalFile)
+            {
+                return Location::Offset(off);
+            }
+            return Location::External {
+                addr,
+                space: line
+                    .region_id
+                    .map_or(ExternalSpace::Base, ExternalSpace::Isolated),
+            };
+        }
+        self.addr_to_location_fallback(line.address)
+    }
+
+    /// Resolves the scope start offset if disassembly row `index` is a lexical scope header,
+    /// footer, or boundary line (ignoring [`AddressRegion`] delimiters).
+    #[must_use]
+    pub fn scope_for_disassembly_index(&self, index: usize) -> Option<usize> {
+        let line = self.disassembly.get(index)?;
+        if line.is_splitter()
+            || line.external_label_address.is_some()
+            || matches!(
+                line.kind,
+                DisassemblyLineKind::RegionStart(_)
+                    | DisassemblyLineKind::RegionEnd(_)
+                    | DisassemblyLineKind::PreLabel(_)
+                    | DisassemblyLineKind::HeaderComment
+                    | DisassemblyLineKind::ExternalEquate(_)
+            )
+        {
+            return None;
+        }
+        if let Some(range) = navigation::line_byte_offset_range(self, line) {
+            let line_start = range.start;
+            let line_end = range.end.saturating_sub(1);
+            return self
+                .annotations
+                .scopes()
+                .iter()
+                .find(|&(&start, &end)| {
+                    (line_start..=line_end).contains(&start)
+                        || (line_start..=line_end).contains(&end)
+                })
+                .map(|(&start, _)| start);
+        }
+
+        let formatter = self.formatter();
+        if formatter
+            .format_scope_start(None)
+            .is_some_and(|(_, m, _)| m == line.mnemonic)
+        {
+            return self
+                .disassembly
+                .get(index + 1)
+                .and_then(|next| next.file_offset)
+                .filter(|off| self.annotations.scopes().contains_key(off));
+        }
+        if formatter
+            .format_scope_end()
+            .is_some_and(|m| m == line.mnemonic)
+        {
+            return index
+                .checked_sub(1)
+                .and_then(|prev| self.disassembly.get(prev))
+                .and_then(|prev| prev.file_offset)
+                .and_then(|off| self.enclosing_scope_for_offset(off))
+                .map(|span| span.start);
+        }
+        None
+    }
+
+    /// Builds the chronological mutation commands to set [`ImmediateFormat`] at `loc`
+    /// while preserving or clearing Tier 1 `operand_offset` coherently.
+    #[must_use]
+    pub fn build_set_immediate_format_commands_at(
         &self,
-        address: Addr,
+        loc: Location,
         new_format: Option<ImmediateFormat>,
         explicit_offset: Option<Option<SymbolicOffset>>,
     ) -> Vec<Command> {
-        let old_format = self
-            .annotations
-            .get(address)
-            .and_then(|e| e.immediate_format);
-        let old_offset = self.annotations.get(address).and_then(|e| e.operand_offset);
+        let old_format = self.annotations.get(loc).and_then(|e| e.immediate_format);
+        let old_offset = self.annotations.get(loc).and_then(|e| e.operand_offset);
 
         let candidate_offset = explicit_offset.unwrap_or(old_offset);
         let normalized_offset = match new_format {
             Some(ImmediateFormat::LowByte(target) | ImmediateFormat::HighByte(target)) => {
-                candidate_offset.filter(|sym| sym.matches_target(target))
+                candidate_offset.filter(|sym| sym.matches_target(target, &self.address_map))
             }
             _ => None,
         };
 
         let mut cmds = Vec::with_capacity(2);
         cmds.push(Command::SetImmediateFormat {
-            address,
+            location: loc,
             new_format,
             old_format,
         });
         if old_offset != normalized_offset {
             cmds.push(Command::SetOperandOffset {
-                address,
+                location: loc,
                 new_offset: normalized_offset,
                 old_offset,
             });
@@ -469,11 +959,38 @@ impl AppState {
         cmds
     }
 
+    /// Sets the [`ImmediateFormat`] at `loc` and clears any non-matching Tier 1 `operand_offset`.
+    ///
+    /// Runs auto-analysis when enabled and pushes an undoable [`Command::Batch`].
+    pub fn apply_immediate_format_at(
+        &mut self,
+        loc: Location,
+        new_format: Option<ImmediateFormat>,
+    ) {
+        let batch = self.build_set_immediate_format_commands_at(loc, new_format, None);
+        for cmd in &batch {
+            cmd.apply(self);
+        }
+        self.finalize_symbolic_mutation_batch(batch);
+    }
+
     /// Sets the [`ImmediateFormat`] at `address` and clears any non-matching Tier 1 `operand_offset`.
     ///
     /// Runs auto-analysis when enabled and pushes an undoable [`Command::Batch`].
     pub fn apply_immediate_format(&mut self, address: Addr, new_format: Option<ImmediateFormat>) {
-        let batch = self.build_set_immediate_format_commands(address, new_format, None);
+        let loc = self.addr_to_location_fallback(address);
+        self.apply_immediate_format_at(loc, new_format);
+    }
+
+    /// Sets both the [`ImmediateFormat`] and an optional Tier 1 [`SymbolicOffset`] at `loc`
+    /// in a single chronological undoable [`Command::Batch`].
+    pub fn apply_immediate_format_with_offset_at(
+        &mut self,
+        loc: Location,
+        new_format: Option<ImmediateFormat>,
+        new_offset: Option<SymbolicOffset>,
+    ) {
+        let batch = self.build_set_immediate_format_commands_at(loc, new_format, Some(new_offset));
         for cmd in &batch {
             cmd.apply(self);
         }
@@ -488,21 +1005,24 @@ impl AppState {
         new_format: Option<ImmediateFormat>,
         new_offset: Option<SymbolicOffset>,
     ) {
-        let batch = self.build_set_immediate_format_commands(address, new_format, Some(new_offset));
-        for cmd in &batch {
-            cmd.apply(self);
-        }
-        self.finalize_symbolic_mutation_batch(batch);
+        let loc = self.addr_to_location_fallback(address);
+        self.apply_immediate_format_with_offset_at(loc, new_format, new_offset);
     }
 
     /// Sets or removes a bookmark at `address` and records [`Command::SetBookmark`] on the undo stack.
     pub fn set_bookmark(&mut self, address: Addr, new_name: Option<String>) {
+        let loc = self.addr_to_location_fallback(address);
+        self.set_bookmark_at(loc, new_name);
+    }
+
+    /// Sets or removes a bookmark at `location` and records [`Command::SetBookmark`] on the undo stack.
+    pub fn set_bookmark_at(&mut self, location: Location, new_name: Option<String>) {
         let old_name = self
             .annotations
-            .get(address)
+            .get(location)
             .and_then(|e| e.bookmark.clone());
         let command = Command::SetBookmark {
-            address,
+            location,
             new_name,
             old_name,
         };
@@ -524,8 +1044,9 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn insert_user_labels(&mut self, entries: &[(u16, &str)]) {
         for &(addr, name) in entries {
+            let loc = self.addr_to_location_fallback(Addr(addr));
             self.labels.insert(
-                Addr(addr),
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -538,8 +1059,9 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn insert_typed_user_labels(&mut self, entries: &[(u16, &str, LabelType)]) {
         for &(addr, name, label_type) in entries {
+            let loc = self.addr_to_location_fallback(Addr(addr));
             self.labels.insert(
-                Addr(addr),
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -553,7 +1075,7 @@ impl AppState {
     #[must_use]
     pub(crate) fn build_64k_symbolic_offset_fixture() -> Self {
         let mut state = Self::new();
-        state.origin = Addr::ZERO;
+        state.set_origin(Addr::ZERO);
         state.raw_data = vec![0xEA; 65536];
         state.block_types = vec![BlockType::Code; 65536];
         state.block_types[0x4000..0x4200].fill(BlockType::LoHiAddress);
@@ -565,7 +1087,8 @@ impl AppState {
         }
         for i in 0..4000u16 {
             let addr = Addr(0x0800u16.wrapping_add(i.wrapping_mul(15)));
-            state.labels.entry(addr).or_default().push(Label {
+            let loc = state.addr_to_location_fallback(addr);
+            state.labels.entry(loc).or_default().push(Label {
                 name: format!("sym_{i:04}"),
                 kind: if i % 3 == 0 {
                     LabelKind::User
@@ -576,10 +1099,12 @@ impl AppState {
             });
         }
         state.insert_user_labels(&[(0x6000, "big_struct")]);
-        for s_idx in 0..150u16 {
-            let start = Addr(0x1000 + s_idx * 0x0030);
-            let end = Addr(0x1000 + s_idx * 0x0030 + 0x0020);
-            state.annotations.update(start, |e| e.scope = Some(end));
+        for s_idx in 0..150usize {
+            let start_off = 0x1000 + s_idx * 0x0030;
+            let end_off = start_off + 0x0020;
+            state
+                .annotations
+                .update(Location::Offset(start_off), |e| e.scope = Some(end_off));
         }
         state
     }
@@ -608,10 +1133,10 @@ impl AppState {
         msg
     }
 
-    /// Returns `true` if `addr` lies outside the loaded binary range (`origin..origin + raw_data.len()`).
+    /// Returns `true` if `addr` lies outside the loaded Base Space range (`origin..origin + raw_data.len()`).
     #[must_use]
     pub fn is_external(&self, addr: Addr) -> bool {
-        addr.offset_from(self.origin) >= self.raw_data.len()
+        addr.offset_from(self.origin()) >= self.raw_data.len()
     }
 
     /// Returns `true` if the project has unsaved modifications since the last save or load.
@@ -632,10 +1157,10 @@ impl AppState {
     pub fn file_info(&self) -> FileInfo {
         let size = self.raw_data.len();
         if size == 0 {
-            let start_addr = if self.origin == Addr::ZERO {
+            let start_addr = if self.origin() == Addr::ZERO {
                 Addr(self.settings.system.default_basic_start())
             } else {
-                self.origin
+                self.origin()
             };
             return FileInfo {
                 start_addr,
@@ -648,7 +1173,7 @@ impl AppState {
             };
         }
 
-        let start_addr = self.origin;
+        let start_addr = self.origin();
         let end_addr = start_addr.wrapping_add(size.saturating_sub(1) as u16);
 
         let mut mem = vec![0u8; 0x10000];
@@ -685,12 +1210,9 @@ impl AppState {
                     basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
                 })
                 .or_else(|| {
-                    // Use system-scoped cartridge heuristics so C64 `CBM80`/Ultimax rules do not
-                    // fire on VIC-20/C128/Plus/4 ROMs, while surfacing each machine's own header.
-                    // Unmatched `Standard` paths allocate nothing (empty `vectors`, `summary: None`).
                     cartridge::detect_at_origin_for_system(
                         &self.raw_data,
-                        self.origin,
+                        self.origin(),
                         Some(&self.settings.system),
                     )
                     .entry_point
@@ -711,18 +1233,36 @@ impl AppState {
         }
     }
 
-    /// Returns `true` if `addr` is a manual splitter or a lexical scope boundary.
-    ///
-    /// Scope start and exclusive end (`end.wrapping_add(1)`) addresses partition [`BlockType`]
-    /// regions without inserting a `{splitter}` pseudo-instruction into the disassembly.
+    /// Returns `true` if `offset` is a manual splitter or a lexical scope boundary.
+    #[must_use]
+    pub fn is_virtual_splitter_at_offset(&self, offset: usize) -> bool {
+        if self.splitters.is_empty() && self.annotations.scopes().is_empty() {
+            return false;
+        }
+        self.splitters.contains(&Location::Offset(offset))
+            || self.annotations.is_scope_start(offset)
+            || (self.annotations.is_scope_end(offset)
+                && offset
+                    > self
+                        .address_map
+                        .span_bounds_at(offset, self.raw_data.len())
+                        .start)
+    }
+
+    /// Returns `true` if `addr` is a manual splitter or a lexical scope boundary in Base Space.
     #[must_use]
     pub fn is_virtual_splitter(&self, addr: Addr) -> bool {
         if self.splitters.is_empty() && self.annotations.scopes().is_empty() {
             return false;
         }
-        self.splitters.contains(&addr)
-            || self.annotations.is_scope_start(addr)
-            || self.annotations.is_scope_end(addr)
+        let loc = self.addr_to_location_fallback(addr);
+        if self.splitters.contains(&loc) {
+            return true;
+        }
+        if let Location::Offset(off) = loc {
+            return self.annotations.is_scope_start(off) || self.annotations.is_scope_end(off);
+        }
+        false
     }
 
     /// Pushes an applied [`Command`] onto [`AppState::undo_stack`].
@@ -735,15 +1275,10 @@ impl AppState {
         self.undo_stack.push(command);
     }
 
-    /// Normalizes and checks a plain [`LabelKind::User`] identifier at `address`.
-    ///
-    /// Returns `Ok(None)` when `name` is empty or whitespace-only. When `locality` is
-    /// [`LabelLocality::Local`], strips at most one leading local prefix (`'_'`, `'.'`, or `'@'`).
-    /// Requires the identifier to match `[A-Za-z_][A-Za-z0-9_]*` and not collide with a label at
-    /// another address.
-    fn normalize_and_validate_plain_user_label<'a>(
+    /// Normalizes and checks a plain [`LabelKind::User`] identifier at `location`.
+    fn normalize_and_validate_plain_user_label_at<'a>(
         &self,
-        address: Addr,
+        location: Location,
         name: &'a str,
         locality: LabelLocality,
     ) -> Result<Option<&'a str>, String> {
@@ -769,45 +1304,46 @@ impl AppState {
             ));
         }
 
-        let exists = self.labels.iter().any(|(addr, label_vec)| {
-            *addr != address
+        let exists_in_labels = self.labels.iter().any(|(loc, label_vec)| {
+            *loc != location
                 && label_vec
                     .iter()
                     .any(|l| l.name == normalized || l.name == trimmed)
         });
-        if exists {
+        if exists_in_labels {
+            return Err(format!("Label '{normalized}' already exists"));
+        }
+
+        let exists_in_pre_labels = self.address_map.regions().iter().any(|r| {
+            r.pre_label
+                .as_deref()
+                .is_some_and(|pl| pl == normalized || pl == trimmed)
+        });
+        if exists_in_pre_labels {
             return Err(format!("Label '{normalized}' already exists"));
         }
 
         Ok(Some(normalized))
     }
 
-    /// Creates a [`SetLabel`](Command::SetLabel) command for a user label at `address`.
-    ///
-    /// If `name` is empty, the command removes any existing label at `address`.
-    /// When `locality` is [`LabelLocality::Local`], strips an optional single leading local prefix
-    /// (`'_'`, `'.'`, or `'@'`) and assigns
-    /// [`LocalUserDefined`](crate::state::LabelType::LocalUserDefined).
-    /// When `locality` is [`LabelLocality::Global`], keeps the existing [`LabelType`] or defaults to
-    /// [`UserDefined`](crate::state::LabelType::UserDefined).
-    /// Non-empty plain identifiers must match `[A-Za-z_][A-Za-z0-9_]*`.
+    /// Creates a [`SetLabel`](Command::SetLabel) command for a user label at `location`.
     ///
     /// # Errors
     ///
-    /// Returns an error message when `name` has invalid assembler identifier syntax or when
-    /// another address already uses `name`.
-    pub fn create_set_user_label_command(
+    /// Returns an error message when `name` has invalid assembler identifier syntax or collides
+    /// with an existing label or region `pre_label`.
+    pub fn create_set_user_label_command_at(
         &self,
-        address: Addr,
+        location: Location,
         name: &str,
         locality: LabelLocality,
     ) -> Result<Command, String> {
-        let old_label = self.labels.get(&address).cloned();
+        let old_label = self.labels.get(&location).cloned();
         let Some(label_name) =
-            self.normalize_and_validate_plain_user_label(address, name, locality)?
+            self.normalize_and_validate_plain_user_label_at(location, name, locality)?
         else {
             return Ok(Command::SetLabel {
-                address,
+                location,
                 new_label: None,
                 old_label,
             });
@@ -815,9 +1351,6 @@ impl AppState {
 
         let mut new_label_vec = old_label.clone().unwrap_or_default();
 
-        // Preserve the existing label_type when renaming so that external labels
-        // (e.g. ZeroPageAbsoluteAddress) remain in their display category.
-        // Only fall back to UserDefined when there is no prior label to inherit from.
         let inherited_type = new_label_vec
             .first()
             .map(|l| l.label_type)
@@ -840,10 +1373,923 @@ impl AppState {
         }
 
         Ok(Command::SetLabel {
-            address,
+            location,
             new_label: Some(new_label_vec),
             old_label,
         })
+    }
+
+    /// Creates a [`SetLabel`](Command::SetLabel) command for a user label at `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when `name` has invalid assembler identifier syntax or collides
+    /// with an existing label or region `pre_label`.
+    pub fn create_set_user_label_command(
+        &self,
+        address: Addr,
+        name: &str,
+        locality: LabelLocality,
+    ) -> Result<Command, String> {
+        let loc = self.addr_to_location_fallback(address);
+        self.create_set_user_label_command_at(loc, name, locality)
+    }
+
+    /// Validates whether `site` may be pinned to `target` without violating region isolation or addressability.
+    ///
+    /// Clearing a pin (`target == None`) is always permitted on in-binary byte offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when `site` is not a binary byte offset, when `site` or `target`
+    /// belongs to a [`RegionKind::NonAddressable`] region, when `target` names an unknown
+    /// [`RegionId`], when `site` is inside an outward-isolated region pinning outside itself,
+    /// or when `target` is an inward-isolated region targeted from outside.
+    pub fn validate_target_region_pin(
+        &self,
+        site: Location,
+        target: Option<TargetSpace>,
+    ) -> Result<(), String> {
+        let Some(site_off) = site.offset() else {
+            return Err("Cannot pin target region on an external location".to_string());
+        };
+        let Some(space) = target else {
+            return Ok(());
+        };
+        let from_region = self.address_map.region_at_offset(site_off);
+        if let Some(fr) = from_region {
+            if matches!(fr.kind, RegionKind::NonAddressable) {
+                return Err(format!(
+                    "Cannot pin target region from non-addressable region {}",
+                    fr.id
+                ));
+            }
+            if fr.disallow_outward && space != TargetSpace::Region(fr.id) {
+                return Err(format!(
+                    "Region {} is outward-isolated and cannot pin targets outside itself",
+                    fr.id
+                ));
+            }
+        }
+        if let TargetSpace::Region(rid) = space {
+            let Some(reg) = self.address_map.region_by_id(rid) else {
+                return Err(format!("Target region {rid} not found"));
+            };
+            if matches!(reg.kind, RegionKind::NonAddressable) {
+                return Err(format!("Target region {rid} is non-addressable"));
+            }
+            if reg.disallow_inward && from_region.is_none_or(|fr| fr.id != rid) {
+                return Err(format!(
+                    "Target region {rid} is inward-isolated and cannot be targeted from outside"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates a [`SetTargetRegion`](Command::SetTargetRegion) command for `site`.
+    #[must_use]
+    pub fn create_set_target_region_command(
+        &self,
+        site: Location,
+        target: Option<TargetSpace>,
+    ) -> Command {
+        let old_target = self.annotations.get(site).and_then(|e| e.target_region);
+        Command::SetTargetRegion {
+            site,
+            new_target: target,
+            old_target,
+        }
+    }
+
+    /// Normalizes and validates an optional [`AddressRegion::pre_label`].
+    ///
+    /// Empty or whitespace-only inputs normalize to `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AddressMapError::InvalidPreLabel`] if the trimmed name is not
+    /// a valid assembler identifier, collides with an existing label in
+    /// [`Self::labels`], or collides with another region's `pre_label`.
+    pub fn validate_region_pre_label(
+        &self,
+        pre_label: Option<&str>,
+        exclude_region_id: Option<RegionId>,
+    ) -> Result<Option<String>, AddressMapError> {
+        let Some(raw) = pre_label else {
+            return Ok(None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let mut chars = trimmed.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(AddressMapError::InvalidPreLabel(format!(
+                "Invalid pre-label name '{trimmed}' (must start with a letter or '_' and contain only ASCII letters, digits, or '_')"
+            )));
+        }
+        if self.labels.values().flatten().any(|l| l.name == trimmed) {
+            return Err(AddressMapError::InvalidPreLabel(format!(
+                "Pre-label '{trimmed}' collides with an existing label"
+            )));
+        }
+        if self
+            .address_map
+            .regions()
+            .iter()
+            .any(|r| Some(r.id) != exclude_region_id && r.pre_label.as_deref() == Some(trimmed))
+        {
+            return Err(AddressMapError::InvalidPreLabel(format!(
+                "Pre-label '{trimmed}' collides with another region pre-label"
+            )));
+        }
+        Ok(Some(trimmed.to_string()))
+    }
+
+    /// Splits an inclusive `[s, e]` byte range at region boundaries `{r_start, r_end}`.
+    #[must_use]
+    fn partition_inclusive_range(
+        s: usize,
+        e: usize,
+        r_start: usize,
+        r_end: usize,
+    ) -> Vec<(usize, usize)> {
+        let mut cuts = Vec::with_capacity(2);
+        if r_start > s && r_start <= e {
+            cuts.push(r_start);
+        }
+        if r_end > s && r_end <= e && r_end != r_start {
+            cuts.push(r_end);
+        }
+        let mut parts = Vec::with_capacity(cuts.len() + 1);
+        let mut cur = s;
+        for cut in cuts {
+            if cur < cut {
+                parts.push((cur, cut - 1));
+                cur = cut;
+            }
+        }
+        if cur <= e {
+            parts.push((cur, e));
+        }
+        parts
+    }
+
+    /// Appends [`Command`]s that clip or split any straddling scopes and collapsed blocks at `[r_start, r_end)`,
+    /// and removes or omits scope segments falling inside [`RegionKind::NonAddressable`].
+    fn append_boundary_split_commands(
+        &self,
+        r_start: usize,
+        r_end: usize,
+        new_kind: RegionKind,
+        cmds: &mut Vec<Command>,
+    ) {
+        let is_na = new_kind == RegionKind::NonAddressable;
+        let in_new_region = |s: usize, e: usize| s >= r_start && e < r_end;
+        let mut scheduled_inserts: BTreeMap<usize, usize> = BTreeMap::new();
+
+        for (&s, &e) in self.annotations.scopes() {
+            let parts = Self::partition_inclusive_range(s, e, r_start, r_end);
+            if parts.len() <= 1 {
+                if is_na && in_new_region(s, e) {
+                    cmds.push(Command::RemoveScope {
+                        start: s,
+                        old_end: e,
+                    });
+                }
+                continue;
+            }
+
+            if is_na && in_new_region(parts[0].0, parts[0].1) {
+                cmds.push(Command::RemoveScope {
+                    start: s,
+                    old_end: e,
+                });
+            } else {
+                cmds.push(Command::AddScope {
+                    start: s,
+                    end: parts[0].1,
+                    old_end: Some(e),
+                });
+            }
+
+            for &(sub_s, sub_e) in &parts[1..] {
+                if is_na && in_new_region(sub_s, sub_e) {
+                    continue;
+                }
+                if !self.annotations.scopes().contains_key(&sub_s) {
+                    scheduled_inserts
+                        .entry(sub_s)
+                        .and_modify(|prev| *prev = (*prev).max(sub_e))
+                        .or_insert(sub_e);
+                }
+            }
+        }
+
+        for (sub_s, sub_e) in scheduled_inserts {
+            cmds.push(Command::AddScope {
+                start: sub_s,
+                end: sub_e,
+                old_end: None,
+            });
+        }
+
+        for &(s, e) in &self.collapsed_blocks {
+            let parts = Self::partition_inclusive_range(s, e, r_start, r_end);
+            if parts.len() > 1 {
+                cmds.push(Command::UncollapseBlock { range: (s, e) });
+                for &(sub_s, sub_e) in &parts {
+                    cmds.push(Command::CollapseBlock {
+                        range: (sub_s, sub_e),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Builds an undoable command to add `region` to [`AppState::address_map`].
+    ///
+    /// Validates `AddressMap` invariants and `pre_label` global uniqueness, and automatically splits
+    /// any straddling lexical `scopes` and `collapsed_blocks` inside a [`Command::Batch`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AddressMap`] when validation fails or `pre_label` collides.
+    pub fn create_add_region_command(
+        &self,
+        mut region: AddressRegion,
+    ) -> Result<Command, CoreError> {
+        region.pre_label = self.validate_region_pre_label(region.pre_label.as_deref(), None)?;
+        region.name = Self::normalize_region_name(region.name.take());
+
+        let mut candidate = self.address_map.clone();
+        candidate.insert_region_sorted(region.clone());
+        candidate.validate(self.raw_data.len())?;
+
+        let mut cmds = Vec::new();
+        self.append_boundary_split_commands(
+            region.file_start,
+            region.file_end,
+            region.kind,
+            &mut cmds,
+        );
+        cmds.push(Command::AddAddressRegion(region));
+
+        if cmds.len() == 1
+            && let Some(single) = cmds.pop()
+        {
+            Ok(single)
+        } else {
+            Ok(Command::Batch(cmds))
+        }
+    }
+
+    fn is_global_label_or_pre_label_taken(&self, name: &str) -> bool {
+        self.labels
+            .values()
+            .any(|labels| labels.iter().any(|l| l.name == name))
+            || self
+                .address_map
+                .regions()
+                .iter()
+                .any(|r| r.pre_label.as_deref() == Some(name))
+    }
+
+    fn default_scope_label_name(&self, start_off: usize, start_addr: Addr) -> String {
+        let base = format!("scope_{:04X}", start_addr.0);
+        if !self.is_global_label_or_pre_label_taken(&base) {
+            return base;
+        }
+        if let Some(region) = self.address_map.region_at_offset(start_off) {
+            let region_cand = format!("scope_{:04X}_r{}", start_addr.0, region.id.0);
+            if !self.is_global_label_or_pre_label_taken(&region_cand) {
+                return region_cand;
+            }
+        }
+        let offset_cand = format!("scope_{:04X}_{start_off:x}", start_addr.0);
+        if !self.is_global_label_or_pre_label_taken(&offset_cand) {
+            return offset_cand;
+        }
+        for n in 2usize.. {
+            let cand = format!("scope_{:04X}_{start_off:x}_{n}", start_addr.0);
+            if !self.is_global_label_or_pre_label_taken(&cand) {
+                return cand;
+            }
+        }
+        base
+    }
+
+    fn normalize_region_name(name: Option<String>) -> Option<String> {
+        let raw = name?;
+        let single_line = raw.replace(['\r', '\n'], " ");
+        let trimmed = single_line.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    /// Builds an undoable command to update an existing [`AddressRegion`] in [`AppState::address_map`].
+    ///
+    /// Enforces `AddressMap` invariants and `pre_label` uniqueness, splits any newly straddling
+    /// `scopes` / `collapsed_blocks`, and migrates external entries between
+    /// [`ExternalSpace::Isolated`] and [`ExternalSpace::Base`] when `disallow_outward` toggles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AddressMap`] when the region is missing, validation fails, `pre_label`
+    /// collides, or external space migration conflicts with an existing label or annotation.
+    pub fn create_update_region_command(
+        &self,
+        mut region: AddressRegion,
+    ) -> Result<Command, CoreError> {
+        let old = self
+            .address_map
+            .region_by_id(region.id)
+            .cloned()
+            .ok_or(AddressMapError::RegionNotFound(region.id))?;
+
+        region.pre_label =
+            self.validate_region_pre_label(region.pre_label.as_deref(), Some(region.id))?;
+        region.name = Self::normalize_region_name(region.name.take());
+        if region.kind == RegionKind::NonAddressable {
+            region.disallow_inward = false;
+            region.disallow_outward = false;
+        }
+
+        let mut candidate = self.address_map.clone();
+        candidate.replace_region(region.clone());
+        candidate.validate(self.raw_data.len())?;
+
+        let mut cmds = Vec::new();
+        self.append_boundary_split_commands(
+            region.file_start,
+            region.file_end,
+            region.kind,
+            &mut cmds,
+        );
+
+        let prune_flags = RegionPruneFlags {
+            pre_label: old.pre_label.is_some() && region.pre_label.is_none(),
+            target_pin: region.kind == RegionKind::NonAddressable
+                || (!old.disallow_inward && region.disallow_inward),
+            isolated: region.kind == RegionKind::NonAddressable && old.disallow_outward,
+        };
+        if prune_flags.pre_label || prune_flags.target_pin || prune_flags.isolated {
+            self.append_prune_region_reference_commands(region.id, prune_flags, &mut cmds);
+        }
+
+        if region.kind != RegionKind::NonAddressable
+            && old.disallow_outward != region.disallow_outward
+        {
+            self.append_disallow_outward_migration_commands(&old, &region, &candidate, &mut cmds)?;
+        }
+
+        // Apply `UpdateAddressRegion` after label/exclude migrations so `load_system_assets()`
+        // runs against post-migration exclusions and does not overwrite migrated labels on Undo.
+        cmds.push(Command::UpdateAddressRegion { old, new: region });
+
+        if cmds.len() == 1
+            && let Some(single) = cmds.pop()
+        {
+            Ok(single)
+        } else {
+            Ok(Command::Batch(cmds))
+        }
+    }
+
+    /// Appends per-field [`Command`]s clearing `src_entry` at `src_loc` and optionally moving it
+    /// to `dst` while remapping [`SymbolicOffset`] bases via `remap_sym`.
+    fn append_entry_clear_or_move_commands(
+        src_loc: Location,
+        src_entry: &AddressEntry,
+        dst: Option<(Location, Option<&AddressEntry>)>,
+        remap_sym: &impl Fn(SymbolicOffset) -> SymbolicOffset,
+        cmds: &mut Vec<Command>,
+    ) {
+        if src_entry.user_side_comment.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetUserSideComment {
+                    location: dst_loc,
+                    new_comment: src_entry.user_side_comment.clone(),
+                    old_comment: dst_entry.and_then(|d| d.user_side_comment.clone()),
+                });
+            }
+            cmds.push(Command::SetUserSideComment {
+                location: src_loc,
+                new_comment: None,
+                old_comment: src_entry.user_side_comment.clone(),
+            });
+        }
+        if src_entry.user_line_comment.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetUserLineComment {
+                    location: dst_loc,
+                    new_comment: src_entry.user_line_comment.clone(),
+                    old_comment: dst_entry.and_then(|d| d.user_line_comment.clone()),
+                });
+            }
+            cmds.push(Command::SetUserLineComment {
+                location: src_loc,
+                new_comment: None,
+                old_comment: src_entry.user_line_comment.clone(),
+            });
+        }
+        if src_entry.immediate_format.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetImmediateFormat {
+                    location: dst_loc,
+                    new_format: src_entry.immediate_format,
+                    old_format: dst_entry.and_then(|d| d.immediate_format),
+                });
+            }
+            cmds.push(Command::SetImmediateFormat {
+                location: src_loc,
+                new_format: None,
+                old_format: src_entry.immediate_format,
+            });
+        }
+        if src_entry.bookmark.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetBookmark {
+                    location: dst_loc,
+                    new_name: src_entry.bookmark.clone(),
+                    old_name: dst_entry.and_then(|d| d.bookmark.clone()),
+                });
+            }
+            cmds.push(Command::SetBookmark {
+                location: src_loc,
+                new_name: None,
+                old_name: src_entry.bookmark.clone(),
+            });
+        }
+        if src_entry.enum_usage.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetEnumUsage {
+                    location: dst_loc,
+                    new_enum: src_entry.enum_usage.clone(),
+                    old_enum: dst_entry.and_then(|d| d.enum_usage.clone()),
+                });
+            }
+            cmds.push(Command::SetEnumUsage {
+                location: src_loc,
+                new_enum: None,
+                old_enum: src_entry.enum_usage.clone(),
+            });
+        }
+        if src_entry.operand_offset.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetOperandOffset {
+                    location: dst_loc,
+                    new_offset: src_entry.operand_offset.map(remap_sym),
+                    old_offset: dst_entry.and_then(|d| d.operand_offset),
+                });
+            }
+            cmds.push(Command::SetOperandOffset {
+                location: src_loc,
+                new_offset: None,
+                old_offset: src_entry.operand_offset,
+            });
+        }
+        if src_entry.address_offset.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetAddressOffset {
+                    location: dst_loc,
+                    new_offset: src_entry.address_offset.map(remap_sym),
+                    old_offset: dst_entry.and_then(|d| d.address_offset),
+                });
+            }
+            cmds.push(Command::SetAddressOffset {
+                location: src_loc,
+                new_offset: None,
+                old_offset: src_entry.address_offset,
+            });
+        }
+        if src_entry.target_region.is_some() {
+            if let Some((dst_loc, dst_entry)) = dst {
+                cmds.push(Command::SetTargetRegion {
+                    site: dst_loc,
+                    new_target: src_entry.target_region,
+                    old_target: dst_entry.and_then(|d| d.target_region),
+                });
+            }
+            cmds.push(Command::SetTargetRegion {
+                site: src_loc,
+                new_target: None,
+                old_target: src_entry.target_region,
+            });
+        }
+    }
+
+    /// Appends commands migrating external labels, annotations, excludes, and symbolic offset bases
+    /// when `disallow_outward` toggles between `true` and `false`.
+    fn append_disallow_outward_migration_commands(
+        &self,
+        old: &AddressRegion,
+        new: &AddressRegion,
+        candidate: &AddressMap,
+        cmds: &mut Vec<Command>,
+    ) -> Result<(), AddressMapError> {
+        let pairs: Vec<(Location, Location)> = if old.disallow_outward && !new.disallow_outward {
+            let mut addrs = BTreeSet::new();
+            for loc in self.labels.keys() {
+                if let Location::External {
+                    addr,
+                    space: ExternalSpace::Isolated(rid),
+                } = *loc
+                    && rid == old.id
+                {
+                    addrs.insert(addr);
+                }
+            }
+            for (loc, _) in self.annotations.iter() {
+                if let Location::External {
+                    addr,
+                    space: ExternalSpace::Isolated(rid),
+                } = loc
+                    && rid == old.id
+                {
+                    addrs.insert(addr);
+                }
+            }
+            for &loc in &self.user_excluded_addresses {
+                if let Location::External {
+                    addr,
+                    space: ExternalSpace::Isolated(rid),
+                } = loc
+                    && rid == old.id
+                {
+                    addrs.insert(addr);
+                }
+            }
+            for (_, entry) in self.annotations.iter() {
+                for sym in [entry.operand_offset, entry.address_offset]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let SymbolicOffsetBase::Location(Location::External {
+                        addr,
+                        space: ExternalSpace::Isolated(rid),
+                    }) = sym.base
+                        && rid == old.id
+                    {
+                        addrs.insert(addr);
+                    }
+                }
+            }
+            addrs
+                .into_iter()
+                .map(|addr| {
+                    let dst = candidate
+                        .base_addr_to_offset(addr, self.raw_data.len())
+                        .map_or_else(|| Location::external_base(addr), Location::Offset);
+                    (Location::external_isolated(addr, old.id), dst)
+                })
+                .collect()
+        } else if !old.disallow_outward && new.disallow_outward {
+            // Move Base external entries only when referenced exclusively from inside `new`.
+            let mut addrs = BTreeSet::new();
+            for (&loc, refs) in &self.cross_refs {
+                if let Location::External {
+                    addr,
+                    space: ExternalSpace::Base,
+                } = loc
+                    && !refs.is_empty()
+                    && refs.iter().all(|xref| {
+                        xref.from_offset
+                            .is_some_and(|off| off >= new.file_start && off < new.file_end)
+                    })
+                {
+                    addrs.insert(addr);
+                }
+            }
+            addrs
+                .into_iter()
+                .map(|addr| {
+                    (
+                        Location::external_base(addr),
+                        Location::external_isolated(addr, new.id),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let remap: BTreeMap<Location, Location> = pairs.iter().copied().collect();
+        let remap_sym = |mut sym: SymbolicOffset| -> SymbolicOffset {
+            if let SymbolicOffsetBase::Location(base_loc) = sym.base
+                && let Some(&new_base) = remap.get(&base_loc)
+            {
+                sym.base = SymbolicOffsetBase::Location(new_base);
+            }
+            sym
+        };
+
+        let mut added_excludes = Vec::new();
+        let mut removed_excludes = Vec::new();
+        for &(src_loc, dst_loc) in &pairs {
+            if self.user_excluded_addresses.contains(&src_loc) {
+                removed_excludes.push(src_loc);
+                if !self.user_excluded_addresses.contains(&dst_loc) {
+                    added_excludes.push(dst_loc);
+                }
+            }
+        }
+        if !added_excludes.is_empty() || !removed_excludes.is_empty() {
+            cmds.push(Command::UpdateUserExcludedAddresses {
+                added: added_excludes,
+                removed: removed_excludes,
+            });
+        }
+
+        for &(src_loc, dst_loc) in &pairs {
+            if let Some(src_labels) = self.labels.get(&src_loc) {
+                let user_src: Vec<Label> = src_labels
+                    .iter()
+                    .filter(|l| l.kind == LabelKind::User)
+                    .cloned()
+                    .collect();
+                if !user_src.is_empty() {
+                    if let Some(dst_labels) = self.labels.get(&dst_loc)
+                        && dst_labels.iter().any(|dl| {
+                            dl.kind == LabelKind::User
+                                && !user_src.iter().any(|sl| sl.name == dl.name)
+                        })
+                    {
+                        return Err(AddressMapError::MigrationConflict(format!(
+                            "Cannot migrate label from {src_loc} to {dst_loc}: destination already has a user label"
+                        )));
+                    }
+                    let old_dst = self.labels.get(&dst_loc).cloned();
+                    let mut merged_dst: Vec<Label> = old_dst
+                        .as_ref()
+                        .map(|existing| {
+                            existing
+                                .iter()
+                                .filter(|dl| {
+                                    dl.kind != LabelKind::User
+                                        && !user_src.iter().any(|sl| sl.name == dl.name)
+                                })
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    merged_dst.extend(user_src);
+                    let remaining_src: Vec<Label> = src_labels
+                        .iter()
+                        .filter(|l| l.kind != LabelKind::User)
+                        .cloned()
+                        .collect();
+                    let new_src = if remaining_src.is_empty() {
+                        None
+                    } else {
+                        Some(remaining_src)
+                    };
+                    cmds.push(Command::SetLabel {
+                        location: dst_loc,
+                        new_label: Some(merged_dst),
+                        old_label: old_dst,
+                    });
+                    cmds.push(Command::SetLabel {
+                        location: src_loc,
+                        new_label: new_src,
+                        old_label: Some(src_labels.clone()),
+                    });
+                }
+            }
+
+            if let Some(src_entry) = self.annotations.get(src_loc) {
+                let dst_entry = self.annotations.get(dst_loc);
+                let remapped_operand = src_entry.operand_offset.map(remap_sym);
+                let remapped_address = src_entry.address_offset.map(remap_sym);
+                if let Some(dst) = dst_entry {
+                    let conflicts = (src_entry.user_side_comment.is_some()
+                        && dst.user_side_comment.is_some()
+                        && src_entry.user_side_comment != dst.user_side_comment)
+                        || (src_entry.user_line_comment.is_some()
+                            && dst.user_line_comment.is_some()
+                            && src_entry.user_line_comment != dst.user_line_comment)
+                        || (src_entry.immediate_format.is_some()
+                            && dst.immediate_format.is_some()
+                            && src_entry.immediate_format != dst.immediate_format)
+                        || (src_entry.bookmark.is_some()
+                            && dst.bookmark.is_some()
+                            && src_entry.bookmark != dst.bookmark)
+                        || (src_entry.enum_usage.is_some()
+                            && dst.enum_usage.is_some()
+                            && src_entry.enum_usage != dst.enum_usage)
+                        || (remapped_operand.is_some()
+                            && dst.operand_offset.is_some()
+                            && remapped_operand != dst.operand_offset)
+                        || (remapped_address.is_some()
+                            && dst.address_offset.is_some()
+                            && remapped_address != dst.address_offset)
+                        || (src_entry.target_region.is_some()
+                            && dst.target_region.is_some()
+                            && src_entry.target_region != dst.target_region);
+                    if conflicts {
+                        return Err(AddressMapError::MigrationConflict(format!(
+                            "Cannot migrate annotations from {src_loc} to {dst_loc}: destination already has conflicting annotations"
+                        )));
+                    }
+                }
+
+                Self::append_entry_clear_or_move_commands(
+                    src_loc,
+                    src_entry,
+                    Some((dst_loc, dst_entry)),
+                    &remap_sym,
+                    cmds,
+                );
+            }
+        }
+
+        // Migrate any SymbolicOffset bases on non-moved sites pointing at moved external locations.
+        for (site_loc, entry) in self.annotations.iter() {
+            if remap.contains_key(&site_loc) {
+                continue;
+            }
+            if let Some(sym) = entry.operand_offset {
+                let new_sym = remap_sym(sym);
+                if new_sym != sym {
+                    cmds.push(Command::SetOperandOffset {
+                        location: site_loc,
+                        new_offset: Some(new_sym),
+                        old_offset: Some(sym),
+                    });
+                }
+            }
+            if let Some(sym) = entry.address_offset {
+                let new_sym = remap_sym(sym);
+                if new_sym != sym {
+                    cmds.push(Command::SetAddressOffset {
+                        location: site_loc,
+                        new_offset: Some(new_sym),
+                        old_offset: Some(sym),
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Appends commands pruning dangling isolated labels/xrefs, pre-labels, target pins,
+    /// annotations, and isolated excludes for `id` according to `flags`.
+    fn append_prune_region_reference_commands(
+        &self,
+        id: RegionId,
+        flags: RegionPruneFlags,
+        cmds: &mut Vec<Command>,
+    ) {
+        let has_isolated_labels =
+            flags.isolated && self.labels.keys().any(|loc| loc.is_isolated_in(id));
+        let has_isolated_xrefs =
+            flags.isolated && self.cross_refs.keys().any(|loc| loc.is_isolated_in(id));
+        let has_pre_xrefs = flags.pre_label && self.pre_label_xrefs.contains_key(&id);
+        if has_isolated_labels || has_isolated_xrefs || has_pre_xrefs {
+            let mut pruned_labels = self.labels.clone();
+            if flags.isolated {
+                pruned_labels.retain(|loc, _| !loc.is_isolated_in(id));
+            }
+            let mut pruned_xrefs = self.cross_refs.clone();
+            if flags.isolated {
+                pruned_xrefs.retain(|loc, _| !loc.is_isolated_in(id));
+            }
+            let mut pruned_pre = self.pre_label_xrefs.clone();
+            if flags.pre_label {
+                pruned_pre.remove(&id);
+            }
+
+            cmds.push(Command::SetAnalysisData {
+                labels: pruned_labels,
+                cross_refs: pruned_xrefs,
+                pre_label_xrefs: pruned_pre,
+                old_labels: self.labels.clone(),
+                old_cross_refs: self.cross_refs.clone(),
+                old_pre_label_xrefs: self.pre_label_xrefs.clone(),
+            });
+        }
+
+        let is_dangling_base = |sym: SymbolicOffset| -> bool {
+            match sym.base {
+                SymbolicOffsetBase::PreLabel(rid) => flags.pre_label && rid == id,
+                SymbolicOffsetBase::Location(loc) => flags.isolated && loc.is_isolated_in(id),
+            }
+        };
+
+        for (loc, entry) in self.annotations.iter() {
+            if flags.isolated && loc.is_isolated_in(id) {
+                Self::append_entry_clear_or_move_commands(loc, entry, None, &|s| s, cmds);
+            } else {
+                if entry.operand_offset.is_some_and(is_dangling_base) {
+                    cmds.push(Command::SetOperandOffset {
+                        location: loc,
+                        new_offset: None,
+                        old_offset: entry.operand_offset,
+                    });
+                }
+                if entry.address_offset.is_some_and(is_dangling_base) {
+                    cmds.push(Command::SetAddressOffset {
+                        location: loc,
+                        new_offset: None,
+                        old_offset: entry.address_offset,
+                    });
+                }
+                if flags.target_pin && entry.target_region == Some(TargetSpace::Region(id)) {
+                    cmds.push(Command::SetTargetRegion {
+                        site: loc,
+                        new_target: None,
+                        old_target: entry.target_region,
+                    });
+                }
+            }
+        }
+
+        if flags.isolated {
+            let isolated_excludes: Vec<Location> = self
+                .user_excluded_addresses
+                .iter()
+                .copied()
+                .filter(|loc| loc.is_isolated_in(id))
+                .collect();
+            if !isolated_excludes.is_empty() {
+                cmds.push(Command::UpdateUserExcludedAddresses {
+                    added: Vec::new(),
+                    removed: isolated_excludes,
+                });
+            }
+        }
+    }
+
+    /// Builds an undoable [`Command::Batch`] removing region `id` and pruning all dangling
+    /// [`ExternalSpace::Isolated`] entries, [`SymbolicOffsetBase::PreLabel`] offsets, and
+    /// [`TargetSpace::Region`] pins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AddressMap`] if `id` does not exist.
+    pub fn create_remove_region_command(&self, id: RegionId) -> Result<Command, CoreError> {
+        let old = self
+            .address_map
+            .region_by_id(id)
+            .cloned()
+            .ok_or(AddressMapError::RegionNotFound(id))?;
+
+        let mut cmds = Vec::new();
+        self.append_prune_region_reference_commands(
+            id,
+            RegionPruneFlags {
+                pre_label: true,
+                target_pin: true,
+                isolated: true,
+            },
+            &mut cmds,
+        );
+        // Place `RemoveAddressRegion` right after `SetAnalysisData` so `load_system_assets()`
+        // restores Base Space system labels onto uncovered offsets without `SetAnalysisData`
+        // overwriting them.
+        let remove_pos = cmds
+            .iter()
+            .position(|c| !matches!(c, Command::SetAnalysisData { .. }))
+            .unwrap_or(cmds.len());
+        cmds.insert(remove_pos, Command::RemoveAddressRegion(old));
+
+        Ok(Command::Batch(cmds))
+    }
+
+    /// Creates a [`SetUserSideComment`](Command::SetUserSideComment) or
+    /// [`SetUserLineComment`](Command::SetUserLineComment) command at `location`.
+    #[must_use]
+    pub fn create_set_comment_command_at(
+        &self,
+        location: Location,
+        comment: Option<&str>,
+        kind: CommentKind,
+    ) -> Command {
+        let new_comment = comment.filter(|s| !s.trim().is_empty()).map(String::from);
+
+        match kind {
+            CommentKind::Side => Command::SetUserSideComment {
+                location,
+                new_comment,
+                old_comment: self
+                    .annotations
+                    .get(location)
+                    .and_then(|e| e.user_side_comment.clone()),
+            },
+            CommentKind::Line => Command::SetUserLineComment {
+                location,
+                new_comment,
+                old_comment: self
+                    .annotations
+                    .get(location)
+                    .and_then(|e| e.user_line_comment.clone()),
+            },
+        }
     }
 
     /// Creates a [`SetUserSideComment`](Command::SetUserSideComment) or
@@ -858,26 +2304,8 @@ impl AppState {
         comment: Option<&str>,
         kind: CommentKind,
     ) -> Command {
-        let new_comment = comment.filter(|s| !s.trim().is_empty()).map(String::from);
-
-        match kind {
-            CommentKind::Side => Command::SetUserSideComment {
-                address,
-                new_comment,
-                old_comment: self
-                    .annotations
-                    .get(address)
-                    .and_then(|e| e.user_side_comment.clone()),
-            },
-            CommentKind::Line => Command::SetUserLineComment {
-                address,
-                new_comment,
-                old_comment: self
-                    .annotations
-                    .get(address)
-                    .and_then(|e| e.user_line_comment.clone()),
-            },
-        }
+        let loc = self.addr_to_location_fallback(address);
+        self.create_set_comment_command_at(loc, comment, kind)
     }
 
     /// Checks whether `name` is valid for a new project enum.
@@ -905,17 +2333,24 @@ impl AppState {
         Ok(())
     }
 
-    /// Resolves `value` against the enum annotation at `address`, if present.
-    ///
-    /// Searches project-local, user-global, and built-in enums in precedence order.
+    /// Resolves `value` against the enum annotation at `location`, if present.
     #[must_use]
-    pub fn resolve_enum_value(&self, address: Addr, value: u16) -> Option<String> {
-        let enum_name = self.annotations.get(address)?.enum_usage.as_ref()?;
+    pub fn resolve_enum_value_at(&self, location: Location, value: u16) -> Option<String> {
+        let enum_name = self.annotations.get(location)?.enum_usage.as_ref()?;
         self.enums
             .get(enum_name)
             .or_else(|| self.user_global_enums.get(enum_name))
             .or_else(|| self.builtin_enums.get(enum_name))
             .and_then(|enum_def| enum_def.variants.get(&value).cloned())
+    }
+
+    /// Resolves `value` against the enum annotation at `address`, if present.
+    ///
+    /// Searches project-local, user-global, and built-in enums in precedence order.
+    #[must_use]
+    pub fn resolve_enum_value(&self, address: Addr, value: u16) -> Option<String> {
+        let loc = self.addr_to_location_fallback(address);
+        self.resolve_enum_value_at(loc, value)
     }
 
     /// Gets an [`EnumDefinition`] by name from project-local, user-global, or built-in enums.
@@ -927,21 +2362,21 @@ impl AppState {
             .or_else(|| self.builtin_enums.get(name))
     }
 
-    /// Returns `true` when `addr` starts a new sub-block inside a split byte table.
+    /// Returns `true` when byte `offset` starts a new sub-block inside a split byte table.
     ///
     /// Matches the sub-block split rules in `disassembler::handlers` and `analyzer::contiguous_block_len`.
     #[must_use]
-    pub(crate) fn is_split_table_subblock_boundary(&self, addr: Addr) -> bool {
-        if self.is_virtual_splitter(addr) {
+    pub(crate) fn is_split_table_subblock_boundary_at_offset(&self, offset: usize) -> bool {
+        if self.is_virtual_splitter_at_offset(offset) {
             return true;
         }
         self.annotations
-            .get(addr)
+            .get(Location::Offset(offset))
             .is_some_and(|e| e.user_line_comment.is_some() || e.user_side_comment.is_some())
     }
 
     /// Computes `(run_start_pc, byte_count)` for the contiguous `target_type` split-table
-    /// sub-block containing byte offset `pc`.
+    /// sub-block containing byte offset `pc`, stopping at [`AddressRegion`] boundaries.
     #[must_use]
     pub(crate) fn split_table_subblock_bounds(
         &self,
@@ -949,10 +2384,10 @@ impl AppState {
         target_type: BlockType,
     ) -> (usize, usize) {
         let data_len = self.raw_data.len();
+        let space_bounds = self.address_map.span_bounds_at(pc, data_len);
         let mut run_start = pc;
-        while run_start > 0 {
-            let cur_addr = self.origin.wrapping_add(run_start as u16);
-            if self.is_split_table_subblock_boundary(cur_addr) {
+        while run_start > space_bounds.start {
+            if self.is_split_table_subblock_boundary_at_offset(run_start) {
                 break;
             }
             if self.block_types.get(run_start - 1) != Some(&target_type) {
@@ -962,14 +2397,11 @@ impl AppState {
         }
 
         let mut count = 0;
-        while run_start + count < data_len
+        while run_start + count < space_bounds.end
             && self.block_types.get(run_start + count) == Some(&target_type)
         {
-            if count > 0 {
-                let cur_addr = self.origin.wrapping_add((run_start + count) as u16);
-                if self.is_split_table_subblock_boundary(cur_addr) {
-                    break;
-                }
+            if count > 0 && self.is_split_table_subblock_boundary_at_offset(run_start + count) {
+                break;
             }
             count += 1;
         }
@@ -977,8 +2409,8 @@ impl AppState {
         (run_start, count)
     }
 
-    /// Resolves `(first_addr, second_addr, raw_target)` for `pc` given precomputed sub-block
-    /// `(run_start, count)` bounds of `target_type` (`LoHiAddress` or `HiLoAddress`).
+    /// Resolves exact byte offsets and runtime addresses for a 2-byte pair inside a
+    /// [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] split address table.
     #[must_use]
     pub(crate) fn split_table_pair_in_bounds(
         &self,
@@ -986,7 +2418,7 @@ impl AppState {
         target_type: BlockType,
         run_start: usize,
         count: usize,
-    ) -> Option<(Addr, Addr, Addr)> {
+    ) -> Option<SplitTablePair> {
         if !matches!(target_type, BlockType::LoHiAddress | BlockType::HiLoAddress) {
             return None;
         }
@@ -998,30 +2430,33 @@ impl AppState {
         }
 
         let pair_idx = offset_in_run % pair_count;
-        let first_byte = *self.raw_data.get(run_start + pair_idx)?;
-        let second_byte = *self.raw_data.get(run_start + pair_count + pair_idx)?;
+        let first_off = run_start + pair_idx;
+        let second_off = run_start + pair_count + pair_idx;
+        let first_byte = *self.raw_data.get(first_off)?;
+        let second_byte = *self.raw_data.get(second_off)?;
         let (lo, hi) = if target_type == BlockType::LoHiAddress {
             (first_byte, second_byte)
         } else {
             (second_byte, first_byte)
         };
 
-        let first_addr = self.origin.wrapping_add((run_start + pair_idx) as u16);
-        let second_addr = self
-            .origin
-            .wrapping_add((run_start + pair_count + pair_idx) as u16);
+        let first_addr = self.address_map.offset_to_addr(first_off)?;
+        let second_addr = self.address_map.offset_to_addr(second_off)?;
         let raw_target = Addr(u16::from_le_bytes([lo, hi]));
-        Some((first_addr, second_addr, raw_target))
+        Some(SplitTablePair {
+            first_off,
+            second_off,
+            first_addr,
+            second_addr,
+            raw_target,
+        })
     }
 
-    /// Resolves `(first_addr, second_addr, raw_target)` when `addr` lies inside a valid 2-byte pair
-    /// of a [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] split address table.
+    /// Resolves [`SplitTablePair`] when byte offset `pc` lies inside a valid
+    /// 2-byte pair of a [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] split address table.
     #[must_use]
-    pub(crate) fn split_table_pair_at_address(&self, addr: Addr) -> Option<(Addr, Addr, Addr)> {
-        if self.is_external(addr) {
-            return None;
-        }
-        let pc = addr.offset_from(self.origin);
+    pub(crate) fn split_table_pair_at_offset(&self, pc: usize) -> Option<SplitTablePair> {
+        self.address_map.offset_to_addr(pc)?;
         let target_type = *self.block_types.get(pc)?;
         if !matches!(target_type, BlockType::LoHiAddress | BlockType::HiLoAddress) {
             return None;
@@ -1031,52 +2466,59 @@ impl AppState {
         self.split_table_pair_in_bounds(pc, target_type, run_start, count)
     }
 
-    /// Extracts [`OperandTargetSite`] records across `start_addr..=end_addr`.
-    ///
-    /// Scans in `O(N)` time and deduplicates results by canonical `site_addr` in ascending order.
-    /// For [`BlockType::LoHiAddress`] and [`BlockType::HiLoAddress`] pairs, `site_addr` is the first-half
-    /// byte address and `second_pair_addr` is `Some(second_half_addr)`. For [`BlockType::Code`] and
-    /// [`BlockType::Address`] entries, `second_pair_addr` is `None`.
+    /// Resolves [`SplitTablePair`] when `addr` lies unambiguously inside a
+    /// valid 2-byte pair of a [`BlockType::LoHiAddress`] or [`BlockType::HiLoAddress`] split address
+    /// table.
+    #[cfg(test)]
     #[must_use]
-    pub fn effective_targets_with_pair_in_range(
+    pub(crate) fn split_table_pair_at_address(&self, addr: Addr) -> Option<SplitTablePair> {
+        let candidates = self
+            .address_map
+            .candidates_for_addr(addr, self.raw_data.len());
+        match candidates.as_slice() {
+            &[candidate] => self.split_table_pair_at_offset(candidate.offset),
+            _ => None,
+        }
+    }
+
+    /// Extracts [`OperandTargetSite`] records across inclusive byte offsets `start_pc..=end_pc`,
+    /// enforcing hard [`AddressRegion`] boundaries and skipping `NonAddressable` spans.
+    #[must_use]
+    pub fn effective_targets_with_pair_in_offset_range(
         &self,
-        start_addr: Addr,
-        end_addr: Addr,
+        start_pc: usize,
+        end_pc: usize,
     ) -> Vec<OperandTargetSite> {
-        if self.raw_data.is_empty() || start_addr > end_addr {
-            return Vec::new();
-        }
-
         let data_len = self.raw_data.len();
-        let bin_start = usize::from(self.origin.0);
-        let bin_end = bin_start
-            .saturating_add(data_len.saturating_sub(1))
-            .min(0xFFFF);
-        let clamped_start = usize::from(start_addr.0).max(bin_start);
-        let clamped_end = usize::from(end_addr.0).min(bin_end);
-        if clamped_start > clamped_end {
+        if data_len == 0 || start_pc > end_pc || start_pc >= data_len {
             return Vec::new();
         }
-
-        let start_pc = clamped_start - bin_start;
-        let end_pc = (clamped_end - bin_start).min(data_len.saturating_sub(1));
+        let end_pc = end_pc.min(data_len - 1);
 
         let mut seen = BTreeSet::new();
         let mut ordered = BTreeMap::new();
         let mut pc = start_pc;
 
         while pc <= end_pc {
+            let space_bounds = self.address_map.span_bounds_at(pc, data_len);
+            if self.address_map.offset_to_addr(pc).is_none() {
+                pc = space_bounds.end;
+                continue;
+            }
+            let space_end_inclusive = end_pc.min(space_bounds.end.saturating_sub(1));
+
             let current_type = self.block_types.get(pc).copied().unwrap_or(BlockType::Code);
             match current_type {
                 BlockType::Code => {
-                    // Align decoding from the start of the contiguous `Code` run so an interior
-                    // operand byte at `start_addr` never misdecodes as a standalone opcode.
                     let mut cur_pc = pc;
-                    while cur_pc > 0 && self.block_types.get(cur_pc - 1) == Some(&BlockType::Code) {
+                    while cur_pc > space_bounds.start
+                        && self.block_types.get(cur_pc - 1) == Some(&BlockType::Code)
+                    {
                         cur_pc -= 1;
                     }
 
-                    while cur_pc <= end_pc && self.block_types.get(cur_pc) == Some(&BlockType::Code)
+                    while cur_pc <= space_end_inclusive
+                        && self.block_types.get(cur_pc) == Some(&BlockType::Code)
                     {
                         let opcode_byte = self.raw_data[cur_pc];
                         let valid_opcode = self
@@ -1093,7 +2535,7 @@ impl AppState {
 
                         if opcode.mnemonic == "BRK"
                             && !self.settings.brk_single_byte
-                            && cur_pc + 1 < data_len
+                            && cur_pc + 1 < space_bounds.end
                             && self.block_types.get(cur_pc + 1) == Some(&BlockType::Code)
                         {
                             cur_pc += 2;
@@ -1101,7 +2543,7 @@ impl AppState {
                         }
 
                         let size = usize::from(opcode.size);
-                        let all_code = cur_pc + size <= data_len
+                        let all_code = cur_pc + size <= space_bounds.end
                             && (1..size).all(|i| {
                                 self.block_types.get(cur_pc + i) == Some(&BlockType::Code)
                             });
@@ -1110,12 +2552,14 @@ impl AppState {
                             continue;
                         }
 
-                        if cur_pc >= start_pc {
-                            let site_addr = self.origin.wrapping_add(cur_pc as u16);
+                        if cur_pc >= start_pc
+                            && let Some(site_addr) = self.address_map.offset_to_addr(cur_pc)
+                        {
+                            let site_location = Location::Offset(cur_pc);
                             let extracted = match opcode.mode {
                                 AddressingMode::Immediate => self
                                     .annotations
-                                    .get(site_addr)
+                                    .get(site_location)
                                     .and_then(|e| e.immediate_format)
                                     .and_then(|fmt| match fmt {
                                         ImmediateFormat::LowByte(target)
@@ -1141,8 +2585,6 @@ impl AppState {
                                     ])),
                                     false,
                                 )),
-                                // Exclude `Relative` branches (`BNE`, `BEQ`, ...) so nudging an
-                                // unrolled loop in Visual Mode leaves branch targets untouched.
                                 AddressingMode::Relative
                                 | AddressingMode::Implied
                                 | AddressingMode::Accumulator
@@ -1150,14 +2592,16 @@ impl AppState {
                             };
 
                             if let Some((raw_target, is_zp)) = extracted
-                                && seen.insert(site_addr)
+                                && seen.insert(site_location)
                             {
                                 ordered.insert(
-                                    site_addr,
+                                    cur_pc,
                                     OperandTargetSite {
+                                        site_location,
                                         site_addr,
                                         raw_target,
                                         is_zero_page_mode: is_zp,
+                                        second_pair_location: None,
                                         second_pair_addr: None,
                                     },
                                 );
@@ -1171,34 +2615,38 @@ impl AppState {
                 }
                 BlockType::Address => {
                     let mut cur_pc = pc;
-                    while cur_pc > 0
+                    while cur_pc > space_bounds.start
                         && self.block_types.get(cur_pc - 1) == Some(&BlockType::Address)
                     {
                         cur_pc -= 1;
                     }
 
-                    while cur_pc <= end_pc
+                    while cur_pc <= space_end_inclusive
                         && self.block_types.get(cur_pc) == Some(&BlockType::Address)
                     {
-                        let next_addr = self.origin.wrapping_add((cur_pc + 1) as u16);
-                        let has_pair = cur_pc + 1 < data_len
+                        let has_pair = cur_pc + 1 < space_bounds.end
                             && self.block_types.get(cur_pc + 1) == Some(&BlockType::Address)
-                            && !self.is_virtual_splitter(next_addr);
+                            && !self.is_virtual_splitter_at_offset(cur_pc + 1);
 
                         if has_pair {
-                            if cur_pc + 1 >= start_pc && cur_pc <= end_pc {
-                                let word_addr = self.origin.wrapping_add(cur_pc as u16);
+                            if cur_pc + 1 >= start_pc
+                                && cur_pc <= end_pc
+                                && let Some(word_addr) = self.address_map.offset_to_addr(cur_pc)
+                            {
                                 let raw_target = Addr(u16::from_le_bytes([
                                     self.raw_data[cur_pc],
                                     self.raw_data[cur_pc + 1],
                                 ]));
-                                if seen.insert(word_addr) {
+                                let site_location = Location::Offset(cur_pc);
+                                if seen.insert(site_location) {
                                     ordered.insert(
-                                        word_addr,
+                                        cur_pc,
                                         OperandTargetSite {
+                                            site_location,
                                             site_addr: word_addr,
                                             raw_target,
                                             is_zero_page_mode: false,
+                                            second_pair_location: None,
                                             second_pair_addr: None,
                                         },
                                     );
@@ -1213,11 +2661,9 @@ impl AppState {
                     pc = cur_pc.max(pc + 1);
                 }
                 BlockType::LoHiAddress | BlockType::HiLoAddress => {
-                    // Walk backward to `run_start` so selecting only second-half `.byte >...` rows
-                    // still resolves the true `pair_count` and maps back to canonical `site_addr`.
                     let (run_start, count) = self.split_table_subblock_bounds(pc, current_type);
                     let pair_count = count / 2;
-                    let sub_end_exclusive = (run_start + count).min(end_pc + 1);
+                    let sub_end_exclusive = (run_start + count).min(space_end_inclusive + 1);
 
                     if pair_count > 0 {
                         for b_pc in pc..sub_end_exclusive {
@@ -1233,18 +2679,24 @@ impl AppState {
                             } else {
                                 (second_byte, first_byte)
                             };
-                            let site_addr = self.origin.wrapping_add((run_start + pair_idx) as u16);
-                            if seen.insert(site_addr) {
-                                let second_addr = self
-                                    .origin
-                                    .wrapping_add((run_start + pair_count + pair_idx) as u16);
+                            let first_off = run_start + pair_idx;
+                            let second_off = run_start + pair_count + pair_idx;
+                            let site_location = Location::Offset(first_off);
+                            if seen.insert(site_location)
+                                && let (Some(site_addr), Some(second_addr)) = (
+                                    self.address_map.offset_to_addr(first_off),
+                                    self.address_map.offset_to_addr(second_off),
+                                )
+                            {
                                 let raw_target = Addr(u16::from_le_bytes([lo, hi]));
                                 ordered.insert(
-                                    site_addr,
+                                    first_off,
                                     OperandTargetSite {
+                                        site_location,
                                         site_addr,
                                         raw_target,
                                         is_zero_page_mode: false,
+                                        second_pair_location: Some(Location::Offset(second_off)),
                                         second_pair_addr: Some(second_addr),
                                     },
                                 );
@@ -1263,15 +2715,40 @@ impl AppState {
         ordered.into_values().collect()
     }
 
+    /// Extracts [`OperandTargetSite`] records across `start_addr..=end_addr`.
+    ///
+    /// Scans in `O(N)` time and deduplicates results by canonical `site_location` in ascending order.
+    /// For [`BlockType::LoHiAddress`] and [`BlockType::HiLoAddress`] pairs, `site_addr` is the first-half
+    /// byte address and `second_pair_addr` is `Some(second_half_addr)`. For [`BlockType::Code`] and
+    /// [`BlockType::Address`] entries, `second_pair_addr` is `None`.
+    #[must_use]
+    pub fn effective_targets_with_pair_in_range(
+        &self,
+        start_addr: Addr,
+        end_addr: Addr,
+    ) -> Vec<OperandTargetSite> {
+        if self.raw_data.is_empty() || start_addr > end_addr {
+            return Vec::new();
+        }
+
+        let origin = self.origin();
+        let data_len = self.raw_data.len();
+        let bin_start = usize::from(origin.0);
+        let bin_end = bin_start
+            .saturating_add(data_len.saturating_sub(1))
+            .min(0xFFFF);
+        let clamped_start = usize::from(start_addr.0).max(bin_start);
+        let clamped_end = usize::from(end_addr.0).min(bin_end);
+        if clamped_start > clamped_end {
+            return Vec::new();
+        }
+
+        let start_pc = clamped_start - bin_start;
+        let end_pc = (clamped_end - bin_start).min(data_len.saturating_sub(1));
+        self.effective_targets_with_pair_in_offset_range(start_pc, end_pc)
+    }
+
     /// Extracts `(site_addr, raw_target, is_zero_page_mode)` tuples across `start_addr..=end_addr`.
-    ///
-    /// Deduplicates results by canonical `site_addr` in ascending order:
-    ///
-    /// - **`BlockType::Code`**: Decodes aligned instructions. Includes zero-page, indirect,
-    ///   absolute, `LowByte`, and `HighByte` operands. Excludes relative branches and literals.
-    /// - **`BlockType::Address`**: Yields each 2-byte `.word` pointer intersecting the range.
-    /// - **`BlockType::LoHiAddress` / `BlockType::HiLoAddress`**: Scans backward to `run_start`
-    ///   to map both halves to the canonical first-half `site_addr`.
     ///
     /// # Examples
     ///
@@ -1281,7 +2758,7 @@ impl AppState {
     /// };
     ///
     /// let mut state = AppState::new();
-    /// state.origin = Addr(0x1000);
+    /// state.set_origin(Addr(0x1000));
     /// // $1000: STA $FC (ZeroPage), $1002: LDA $1FFF,X (AbsoluteX), $1005: BNE $1000 (Relative)
     /// state.raw_data = vec![0x85, 0xFC, 0xBD, 0xFF, 0x1F, 0xD0, 0xF9];
     /// state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -1331,48 +2808,56 @@ impl AppState {
     /// when [`AppState::labels`] has no entry for `addr`.
     #[must_use]
     pub(crate) fn effective_labels_at(&self, addr: Addr) -> &[Label] {
-        if let Some(v) = self.labels.get(&addr).filter(|v| !v.is_empty()) {
-            return v.as_slice();
-        }
-        if !self.excluded_addresses.contains(&addr)
-            && let Some(sys_v) = self.system_labels.get(&addr).filter(|v| !v.is_empty())
-        {
-            return sys_v.as_slice();
-        }
-        &[]
+        self.effective_labels_at_location(self.base_location_for_addr(addr))
+    }
+
+    /// Returns the inclusive [`OffsetSpan`] of the lexical scope enclosing `offset`.
+    #[must_use]
+    pub fn enclosing_scope_for_offset(&self, offset: usize) -> Option<OffsetSpan> {
+        self.annotations
+            .scopes()
+            .range(..=offset)
+            .next_back()
+            .filter(|&(_, &e)| offset <= e)
+            .map(|(&start, &end)| OffsetSpan { start, end })
     }
 
     /// Returns the inclusive [`AddrSpan`] of the lexical scope enclosing `addr` in `O(log S)` time.
     #[must_use]
     pub fn enclosing_scope_for_address(&self, addr: Addr) -> Option<AddrSpan> {
-        self.annotations
-            .scopes()
-            .range(..=addr)
-            .next_back()
-            .filter(|&(_, &e)| addr <= e)
-            .map(|(&start, &end)| AddrSpan { start, end })
+        let off = addr.offset_from(self.origin());
+        if off >= self.raw_data.len() {
+            return None;
+        }
+        self.enclosing_scope_for_offset(off).map(|span| AddrSpan {
+            start: self.address_map.physical_addr(span.start),
+            end: self.address_map.physical_addr(span.end),
+        })
     }
 
-    /// Resolves `base_str` to its [`Addr`], using `cache` to skip repeated label scans in range loops.
+    /// Resolves `base_str` to `(SymbolicOffsetBase, Addr)`, using `cache` to skip repeated scans.
     fn resolve_symbolic_base_cached(
         &self,
         base_str: &str,
-        current_scope: Option<AddrSpan>,
+        site_loc: Option<Location>,
+        current_scope: Option<OffsetSpan>,
         cache: Option<&mut SymbolicBaseCache>,
-    ) -> Result<Addr, String> {
+    ) -> Result<(SymbolicOffsetBase, Addr), String> {
         let trimmed = base_str.trim();
         if let Some(c) = cache.as_deref()
             && let Some(entry) = &c.last
             && entry.token == trimmed
+            && entry.site_loc == site_loc
             && entry.scope == current_scope
         {
             return entry.result.clone();
         }
 
-        let res = self.resolve_symbolic_base(trimmed, current_scope);
+        let res = self.resolve_symbolic_base(trimmed, site_loc, current_scope);
         if let Some(c) = cache {
             c.last = Some(CachedBaseLookup {
                 token: trimmed.to_string(),
+                site_loc,
                 scope: current_scope,
                 result: res.clone(),
             });
@@ -1380,37 +2865,118 @@ impl AppState {
         res
     }
 
-    /// Searches `scopes` for `name` (or its stripped local form when `LocalUserDefined`).
-    fn find_label_in_scope(&self, name: &str, scopes: &[AddrSpan]) -> Option<Addr> {
+    /// Searches `scopes` for `name`.
+    fn find_label_in_scope(&self, name: &str, scopes: &[OffsetSpan]) -> Option<(Location, Addr)> {
         let stripped = name.strip_prefix(['_', '.', '@']);
         let matches_local = |l: &Label| {
             l.label_type == LabelType::LocalUserDefined
                 && (l.name == name || stripped.is_some_and(|st| l.name == st))
         };
-        for &scope in scopes {
-            for (&addr, label_vec) in self.labels.range(scope.start..=scope.end) {
+        for &span in scopes {
+            for (&loc, label_vec) in self
+                .labels
+                .range(Location::Offset(span.start)..=Location::Offset(span.end))
+            {
+                let Some(addr) = self.location_to_addr(loc) else {
+                    continue;
+                };
                 if label_vec.iter().any(|l| {
                     (l.name == name || matches_local(l))
                         && (l.kind == LabelKind::User
                             || !symbols::has_active_address_offset(
-                                addr,
+                                loc,
                                 &self.labels,
                                 &self.annotations,
+                                &self.address_map,
                             ))
                 }) {
-                    return Some(addr);
+                    return Some((loc, addr));
                 }
             }
         }
         None
     }
 
-    /// Resolves a base symbol identifier or numeric address literal to its [`Addr`].
+    /// Returns the explicit [`AddressRegion`] containing or isolating `loc`, if any.
+    #[must_use]
+    fn region_for_location(&self, loc: Location) -> Option<&AddressRegion> {
+        match loc {
+            Location::Offset(off) => self.address_map.region_at_offset(off),
+            Location::External {
+                space: ExternalSpace::Isolated(rid),
+                ..
+            } => self.address_map.region_by_id(rid),
+            Location::External {
+                space: ExternalSpace::Base,
+                ..
+            } => None,
+        }
+    }
+
+    /// Resolves a numeric `addr` to a [`SymbolicOffsetBase`] from optional `site_loc`, rejecting
+    /// addresses claimed by multiple non-isolated spaces when not resolved by same-region priority.
+    fn resolve_addr_to_symbolic_base_at(
+        &self,
+        site_loc: Option<Location>,
+        addr: Addr,
+    ) -> Result<SymbolicOffsetBase, String> {
+        if let Some(site) = site_loc {
+            match site {
+                Location::Offset(site_off) => {
+                    let pinned = self.annotations.get(site).and_then(|e| e.target_region);
+                    return match self.address_map.resolve_target(
+                        Some(site_off),
+                        addr,
+                        pinned,
+                        self.raw_data.len(),
+                    ) {
+                        ResolutionTarget::Location(loc) => Ok(SymbolicOffsetBase::Location(loc)),
+                        ResolutionTarget::PreLabel(rid) => Ok(SymbolicOffsetBase::PreLabel(rid)),
+                        ResolutionTarget::Ambiguous(_) => Err(format!(
+                            "Ambiguous base address '${:04X}' matches multiple regions",
+                            addr.0
+                        )),
+                    };
+                }
+                Location::External {
+                    space: ExternalSpace::Isolated(rid),
+                    ..
+                } => {
+                    let loc = self
+                        .address_map
+                        .region_by_id(rid)
+                        .and_then(|r| r.addr_to_offset(addr))
+                        .map_or_else(|| Location::external_isolated(addr, rid), Location::Offset);
+                    return Ok(SymbolicOffsetBase::Location(loc));
+                }
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                } => {}
+            }
+        }
+        let candidates = self
+            .address_map
+            .candidates_for_addr(addr, self.raw_data.len());
+        match candidates.as_slice() {
+            [] => Ok(SymbolicOffsetBase::Location(Location::external_base(addr))),
+            &[candidate] => Ok(SymbolicOffsetBase::Location(Location::Offset(
+                candidate.offset,
+            ))),
+            _ => Err(format!(
+                "Ambiguous base address '${:04X}' matches multiple regions",
+                addr.0
+            )),
+        }
+    }
+
+    /// Resolves a base symbol identifier or numeric address literal to `(SymbolicOffsetBase, Addr)`.
     fn resolve_symbolic_base(
         &self,
         base_str: &str,
-        current_scope: Option<AddrSpan>,
-    ) -> Result<Addr, String> {
+        site_loc: Option<Location>,
+        current_scope: Option<OffsetSpan>,
+    ) -> Result<(SymbolicOffsetBase, Addr), String> {
         let trimmed = base_str.trim();
         if trimmed.is_empty() {
             return Err("Missing base symbol or address".to_string());
@@ -1418,23 +2984,29 @@ impl AppState {
 
         // 1. Hexadecimal (`$XXXX`, `0xXXXX`) or decimal numeric address literals.
         if let Some(hex) = trimmed.strip_prefix('$') {
-            return u16::from_str_radix(hex, 16)
-                .map(Addr)
-                .map_err(|_| format!("Invalid hexadecimal base address '{trimmed}'"));
+            let v = u16::from_str_radix(hex, 16)
+                .map_err(|_| format!("Invalid hexadecimal base address '{trimmed}'"))?;
+            let addr = Addr(v);
+            let base = self.resolve_addr_to_symbolic_base_at(site_loc, addr)?;
+            return Ok((base, addr));
         }
         if let Some(hex) = trimmed
             .strip_prefix("0x")
             .or_else(|| trimmed.strip_prefix("0X"))
         {
-            return u16::from_str_radix(hex, 16)
-                .map(Addr)
-                .map_err(|_| format!("Invalid hexadecimal base address '{trimmed}'"));
+            let v = u16::from_str_radix(hex, 16)
+                .map_err(|_| format!("Invalid hexadecimal base address '{trimmed}'"))?;
+            let addr = Addr(v);
+            let base = self.resolve_addr_to_symbolic_base_at(site_loc, addr)?;
+            return Ok((base, addr));
         }
         if trimmed.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
-            return trimmed
-                .parse::<u16>()
-                .map(Addr)
-                .map_err(|_| format!("Invalid decimal base address '{trimmed}'"));
+            let v: u16 = trimmed
+                .parse()
+                .map_err(|_| format!("Invalid decimal base address '{trimmed}'"))?;
+            let addr = Addr(v);
+            let base = self.resolve_addr_to_symbolic_base_at(site_loc, addr)?;
+            return Ok((base, addr));
         }
 
         // 2. Explicit scope-qualified reference (`scope.member` or `scope::member`).
@@ -1451,17 +3023,23 @@ impl AppState {
             if scope_name.is_empty() || member_name.is_empty() {
                 return Err(format!("Invalid scoped symbol '{trimmed}'"));
             }
-            let matching_scopes: Vec<AddrSpan> = self
+            let matching_scopes: Vec<OffsetSpan> = self
                 .annotations
                 .scopes()
                 .iter()
-                .filter(|&(&s, _)| {
+                .filter(|&(&s_off, _)| {
+                    let s_loc = Location::Offset(s_off);
                     self.labels
-                        .get(&s)
+                        .get(&s_loc)
                         .is_some_and(|v| v.iter().any(|l| l.name == scope_name))
-                        && !symbols::has_active_address_offset(s, &self.labels, &self.annotations)
+                        && !symbols::has_active_address_offset(
+                            s_loc,
+                            &self.labels,
+                            &self.annotations,
+                            &self.address_map,
+                        )
                 })
-                .map(|(&start, &end)| AddrSpan { start, end })
+                .map(|(&start, &end)| OffsetSpan { start, end })
                 .collect();
 
             if matching_scopes.is_empty() {
@@ -1472,20 +3050,52 @@ impl AppState {
 
             return self
                 .find_label_in_scope(member_name, &matching_scopes)
+                .map(|(loc, addr)| (SymbolicOffsetBase::Location(loc), addr))
                 .ok_or_else(|| format!("Unknown scoped symbol '{trimmed}'"));
         }
 
         // 3. Unqualified or local-prefixed (`_name`, `.name`, `@name`) symbol inside `current_scope`.
-        if let Some(scope) = current_scope
-            && let Some(addr) = self.find_label_in_scope(trimmed, &[scope])
+        if let Some(span) = current_scope
+            && let Some((loc, addr)) = self.find_label_in_scope(trimmed, &[span])
         {
-            return Ok(addr);
+            return Ok((SymbolicOffsetBase::Location(loc), addr));
         }
 
-        // 4. Global symbol lookup ordered by precedence (`User` > `System` > `Auto`).
+        // 4. Region `PreLabel` storage symbols.
+        for region in self.address_map.regions() {
+            if region.pre_label.as_deref() == Some(trimmed) {
+                return Ok((
+                    SymbolicOffsetBase::PreLabel(region.id),
+                    self.address_map.physical_addr(region.file_start),
+                ));
+            }
+        }
+
+        // 5. Global symbol lookup ordered by precedence (`User` > `System` > `Auto`),
+        // preferring labels within the same region as `site_loc` if auto labels collide.
+        let site_region = site_loc
+            .and_then(|loc| self.region_for_location(loc))
+            .map(|r| r.id);
         let stripped_local = trimmed.strip_prefix(['_', '.', '@']);
-        let mut best_match: Option<(u8, Addr)> = None;
-        for (&addr, label_vec) in &self.labels {
+        let mut best_match: Option<(u8, bool, Location, Addr)> = None;
+        for (&loc, label_vec) in &self.labels {
+            let Some(addr) = self.location_to_addr(loc) else {
+                continue;
+            };
+            let same_region = site_region.is_some_and(|rid| match loc {
+                Location::Offset(off) => self
+                    .address_map
+                    .region_at_offset(off)
+                    .is_some_and(|r| r.id == rid),
+                Location::External {
+                    space: ExternalSpace::Isolated(r),
+                    ..
+                } => r == rid,
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                } => false,
+            });
             for label in label_vec {
                 let matches_name = label.name == trimmed
                     || stripped_local.is_some_and(|st| {
@@ -1499,30 +3109,43 @@ impl AppState {
                     LabelKind::System => 1,
                     LabelKind::Auto => 2,
                 };
-                if best_match.is_some_and(|(best_rank, _)| rank >= best_rank) {
+                let is_better = match best_match {
+                    None => true,
+                    Some((best_rank, best_same_region, _, _)) => {
+                        rank < best_rank || (rank == best_rank && same_region && !best_same_region)
+                    }
+                };
+                if !is_better {
                     continue;
                 }
                 if label.kind != LabelKind::User
-                    && symbols::has_active_address_offset(addr, &self.labels, &self.annotations)
+                    && symbols::has_active_address_offset(
+                        loc,
+                        &self.labels,
+                        &self.annotations,
+                        &self.address_map,
+                    )
                 {
                     continue;
                 }
                 if label.label_type == LabelType::LocalUserDefined
-                    && self.enclosing_scope_for_address(addr).is_some()
+                    && let Location::Offset(off) = loc
+                    && self.enclosing_scope_for_offset(off).is_some()
                 {
                     continue;
                 }
-                best_match = Some((rank, addr));
-                if rank == 0 {
-                    return Ok(addr);
+                best_match = Some((rank, same_region, loc, addr));
+                if rank == 0 && same_region {
+                    return Ok((SymbolicOffsetBase::Location(loc), addr));
                 }
             }
         }
 
-        best_match = self.resolve_unreferenced_system_base(trimmed, best_match);
+        let reduced_best = best_match.map(|(rank, _, loc, addr)| (rank, loc, addr));
+        let final_best = self.resolve_unreferenced_system_base(trimmed, reduced_best);
 
-        best_match
-            .map(|(_, addr)| addr)
+        final_best
+            .map(|(_, loc, addr)| (SymbolicOffsetBase::Location(loc), addr))
             .ok_or_else(|| format!("Unknown base symbol '{trimmed}'"))
     }
 
@@ -1530,21 +3153,28 @@ impl AppState {
     fn resolve_unreferenced_system_base(
         &self,
         trimmed: &str,
-        mut best_match: Option<(u8, Addr)>,
-    ) -> Option<(u8, Addr)> {
-        if best_match.is_some_and(|(best_rank, _)| best_rank <= 1) {
+        mut best_match: Option<(u8, Location, Addr)>,
+    ) -> Option<(u8, Location, Addr)> {
+        if best_match.is_some_and(|(best_rank, _, _)| best_rank <= 1) {
             return best_match;
         }
         for (&addr, label_vec) in &self.system_labels {
             if !label_vec.iter().any(|l| l.name == trimmed) {
                 continue;
             }
+            let loc = self.base_location_for_addr(addr);
             if self.excluded_addresses.contains(&addr)
-                || symbols::has_active_address_offset(addr, &self.labels, &self.annotations)
+                || self.user_excluded_addresses.contains(&loc)
+                || symbols::has_active_address_offset(
+                    loc,
+                    &self.labels,
+                    &self.annotations,
+                    &self.address_map,
+                )
             {
                 continue;
             }
-            best_match = Some((1, addr));
+            best_match = Some((1, loc, addr));
             break;
         }
         best_match
@@ -1567,16 +3197,6 @@ impl AppState {
 
     /// Parses a symbolic offset input expression against `effective_addr`.
     ///
-    /// Supported forms:
-    ///
-    /// - Clear tokens (`""`, `"0"`, `"+0"`, `"-0"`, `"$0"`, `"0x0"`) returning `Ok(None)`.
-    /// - Full binary expressions (`"zp_ptr + 1"`, `"sub_C100 - $10"`, `"$0400 + 40"`,
-    ///   `"(0xC100 - 1)"`, `"irq.loop_var + 1"`, `"_loop_var + 1"`).
-    /// - Signed displacement shorthands (`"+1"`, `"-1"`, `"- $10"`), computing
-    ///   `base = effective_addr - offset`.
-    /// - Bare base symbols or addresses (`"SCREEN_RAM"`, `"$0400"`), computing
-    ///   `offset = effective_addr - base` (returning `Ok(None)` when `base == effective_addr`).
-    ///
     /// # Errors
     ///
     /// Returns a diagnostic message when the base symbol is unknown or the displacement overflows `i16`.
@@ -1587,13 +3207,14 @@ impl AppState {
     ///
     /// ```
     /// use regenerator2000_core::state::{
-    ///     Addr, AppState, Label, LabelKind, LabelType, OffsetAddressing, OffsetRadix,
-    ///     SymbolicOffset,
+    ///     Addr, AppState, Label, LabelKind, LabelType, Location, OffsetAddressing, OffsetRadix,
+    ///     SymbolicOffset, SymbolicOffsetBase,
     /// };
     ///
     /// let mut state = AppState::new();
+    /// let loc_400 = Location::external_base(Addr(0x0400));
     /// state.labels.insert(
-    ///     Addr(0x0400),
+    ///     loc_400,
     ///     vec![Label {
     ///         name: "SCREEN_RAM".to_string(),
     ///         kind: LabelKind::User,
@@ -1610,7 +3231,7 @@ impl AppState {
     ///         None,
     ///     ),
     ///     Ok(Some(SymbolicOffset {
-    ///         base: Addr(0x0400),
+    ///         base: SymbolicOffsetBase::Location(loc_400),
     ///         offset: 40,
     ///         radix: OffsetRadix::Decimal,
     ///     }))
@@ -1625,7 +3246,7 @@ impl AppState {
     ///         None,
     ///     ),
     ///     Ok(Some(SymbolicOffset {
-    ///         base: Addr(0x0400),
+    ///         base: SymbolicOffsetBase::Location(loc_400),
     ///         offset: 40,
     ///         radix: OffsetRadix::Hex,
     ///     }))
@@ -1638,10 +3259,41 @@ impl AppState {
         addressing: OffsetAddressing,
         current_scope: Option<AddrSpan>,
     ) -> Result<Option<SymbolicOffset>, String> {
+        let scope_offs = current_scope.map(|s| OffsetSpan {
+            start: s.start.offset_from(self.origin()),
+            end: s.end.offset_from(self.origin()),
+        });
         self.parse_symbolic_offset_input_inner(
             input,
+            None,
             effective_addr,
-            addressing.is_zero_page(),
+            addressing,
+            scope_offs,
+            None,
+        )
+    }
+
+    /// Parses a symbolic offset input expression against `effective_addr` in the context of
+    /// `site_loc` and byte-offset `current_scope`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message when the base symbol is unknown, ambiguous across overlays,
+    /// overflows `i16`, fails to evaluate to `effective_addr`, or supplies a non-zero-page base
+    /// for a zero-page instruction.
+    pub fn parse_symbolic_offset_input_at(
+        &self,
+        site_loc: Option<Location>,
+        input: &str,
+        effective_addr: Addr,
+        addressing: OffsetAddressing,
+        current_scope: Option<OffsetSpan>,
+    ) -> Result<Option<SymbolicOffset>, String> {
+        self.parse_symbolic_offset_input_inner(
+            input,
+            site_loc,
+            effective_addr,
+            addressing,
             current_scope,
             None,
         )
@@ -1649,18 +3301,44 @@ impl AppState {
 
     /// Range-optimized variant of [`AppState::parse_symbolic_offset_input`] sharing `cache` across
     /// consecutive addresses in `disassembly_handler` and MCP range loops.
+    #[cfg(test)]
     pub(crate) fn parse_symbolic_offset_input_cached(
         &self,
         input: &str,
         effective_addr: Addr,
-        is_zero_page_mode: bool,
+        addressing: OffsetAddressing,
         current_scope: Option<AddrSpan>,
+        cache: &mut SymbolicBaseCache,
+    ) -> Result<Option<SymbolicOffset>, String> {
+        let scope_offs = current_scope.map(|s| OffsetSpan {
+            start: s.start.offset_from(self.origin()),
+            end: s.end.offset_from(self.origin()),
+        });
+        self.parse_symbolic_offset_input_inner(
+            input,
+            None,
+            effective_addr,
+            addressing,
+            scope_offs,
+            Some(cache),
+        )
+    }
+
+    /// Range-optimized, location-aware variant of [`AppState::parse_symbolic_offset_input_at`].
+    pub(crate) fn parse_symbolic_offset_input_at_cached(
+        &self,
+        site_loc: Option<Location>,
+        input: &str,
+        effective_addr: Addr,
+        addressing: OffsetAddressing,
+        current_scope: Option<OffsetSpan>,
         cache: &mut SymbolicBaseCache,
     ) -> Result<Option<SymbolicOffset>, String> {
         self.parse_symbolic_offset_input_inner(
             input,
+            site_loc,
             effective_addr,
-            is_zero_page_mode,
+            addressing,
             current_scope,
             Some(cache),
         )
@@ -1669,9 +3347,10 @@ impl AppState {
     fn parse_symbolic_offset_input_inner(
         &self,
         input: &str,
+        site_loc: Option<Location>,
         effective_addr: Addr,
-        is_zero_page_mode: bool,
-        current_scope: Option<AddrSpan>,
+        addressing: OffsetAddressing,
+        current_scope: Option<OffsetSpan>,
         cache: Option<&mut SymbolicBaseCache>,
     ) -> Result<Option<SymbolicOffset>, String> {
         if Self::is_symbolic_clear_input(input) {
@@ -1700,13 +3379,14 @@ impl AppState {
                     "Offset '{s}' for ${effective_addr:04X} produces out-of-bounds base address (must lie within $0000..=$FFFF)"
                 ));
             }
-            let base = Addr(base_i32 as u16);
-            if is_zero_page_mode && base.0 > 0x00FF {
+            let base_addr = Addr(base_i32 as u16);
+            if addressing.is_zero_page() && base_addr.0 > 0x00FF {
                 return Err(format!(
-                    "2-byte zero-page instruction targeting ${:02X} requires a zero-page base address (<= $00FF), got ${base:04X}",
+                    "2-byte zero-page instruction targeting ${:02X} requires a zero-page base address (<= $00FF), got ${base_addr:04X}",
                     effective_addr.0
                 ));
             }
+            let base = self.resolve_addr_to_symbolic_base_at(site_loc, base_addr)?;
             return Ok(Some(SymbolicOffset {
                 base,
                 offset,
@@ -1723,7 +3403,8 @@ impl AppState {
                 return Err(format!("Malformed symbolic offset expression '{s}'"));
             }
 
-            let base = self.resolve_symbolic_base_cached(base_str, current_scope, cache)?;
+            let (base, base_addr) =
+                self.resolve_symbolic_base_cached(base_str, site_loc, current_scope, cache)?;
             let (mag, radix) = parse_unsigned_offset_literal(rhs_str)?;
             let signed_i64 = if op_char == '-' {
                 -i64::from(mag)
@@ -1731,7 +3412,7 @@ impl AppState {
                 i64::from(mag)
             };
 
-            let eval_i64 = i64::from(base.0) + signed_i64;
+            let eval_i64 = i64::from(base_addr.0) + signed_i64;
             if !(0..=0xFFFF).contains(&eval_i64) {
                 return Err(format!(
                     "Expression '{s}' evaluates outside non-wrapping 16-bit address bounds ($0000..=$FFFF)"
@@ -1740,15 +3421,18 @@ impl AppState {
 
             let eval_addr = Addr(eval_i64 as u16);
             if eval_addr != effective_addr {
-                if let Some(suggested) =
-                    SymbolicOffset::from_base_and_effective(base, effective_addr, radix)
-                {
+                if let Some(suggested) = SymbolicOffset::from_base_and_effective(
+                    base,
+                    effective_addr,
+                    radix,
+                    &self.address_map,
+                ) {
                     let suggestion = suggested.format_expression(base_str, OffsetParentheses::Bare);
                     return Err(format!(
                         "Expression '{s}' evaluates to ${eval_addr:04X}, expected ${effective_addr:04X} (try '{suggestion}')"
                     ));
                 }
-                if base == effective_addr {
+                if base_addr == effective_addr {
                     return Err(format!(
                         "Expression '{s}' evaluates to ${eval_addr:04X}, expected ${effective_addr:04X}. Offset is 0. Use '' to clear."
                     ));
@@ -1768,9 +3452,9 @@ impl AppState {
                 )
             })?;
 
-            if is_zero_page_mode && base.0 > 0x00FF {
+            if addressing.is_zero_page() && base_addr.0 > 0x00FF {
                 return Err(format!(
-                    "2-byte zero-page instruction targeting ${:02X} requires a zero-page base symbol (<= $00FF), got '{base_str}' (${base:04X})",
+                    "2-byte zero-page instruction targeting ${:02X} requires a zero-page base symbol (<= $00FF), got '{base_str}' (${base_addr:04X})",
                     effective_addr.0
                 ));
             }
@@ -1783,19 +3467,20 @@ impl AppState {
         }
 
         // 3. Bare base symbol or base address (`"SCREEN_RAM"`, `"$0400"`).
-        let base = self.resolve_symbolic_base_cached(s, current_scope, cache)?;
-        if base == effective_addr {
+        let (base, base_addr) =
+            self.resolve_symbolic_base_cached(s, site_loc, current_scope, cache)?;
+        if base_addr == effective_addr {
             return Ok(None);
         }
-        let diff = i32::from(effective_addr.0) - i32::from(base.0);
+        let diff = i32::from(effective_addr.0) - i32::from(base_addr.0);
         let offset = i16::try_from(diff).map_err(|_| {
             format!(
-                "Displacement {diff} from '{s}' (${base:04X}) to ${effective_addr:04X} overflows signed 16-bit range (-32768..=32767)"
+                "Displacement {diff} from '{s}' (${base_addr:04X}) to ${effective_addr:04X} overflows signed 16-bit range (-32768..=32767)"
             )
         })?;
-        if is_zero_page_mode && base.0 > 0x00FF {
+        if addressing.is_zero_page() && base_addr.0 > 0x00FF {
             return Err(format!(
-                "2-byte zero-page instruction targeting ${:02X} requires a zero-page base symbol (<= $00FF), got '{s}' (${base:04X})",
+                "2-byte zero-page instruction targeting ${:02X} requires a zero-page base symbol (<= $00FF), got '{s}' (${base_addr:04X})",
                 effective_addr.0
             ));
         }
@@ -1809,10 +3494,6 @@ impl AppState {
 
     /// Formats `sym` into an unparenthesized assembler expression string (such as `"zp_ptr + 1"`
     /// or `"l00 + 1"`) using the active [`Formatter`].
-    ///
-    /// Mirrors [`resolve_symbolic_label_name`](crate::disassembler::resolve_symbolic_label_name)
-    /// across scope-local labels (`l00`), scope qualifiers, and non-excluded [`AppState::system_labels`].
-    /// When `sym.base` lacks a visible label, emits hex fallback literals (`$fb + 1` zero-page, `$00fb + 1` 16-bit).
     #[must_use]
     pub fn format_symbolic_offset(
         &self,
@@ -1820,68 +3501,128 @@ impl AppState {
         site_addr: Option<Addr>,
         addressing: OffsetAddressing,
     ) -> String {
-        let formatter = Disassembler::formatter(self.settings.assembler);
-        let supports_scopes = formatter.supports_scopes();
+        let site_loc = site_addr.and_then(|sa| {
+            let cands = self
+                .address_map
+                .candidates_for_addr(sa, self.raw_data.len());
+            match cands.as_slice() {
+                &[candidate] => Some(Location::Offset(candidate.offset)),
+                _ => None,
+            }
+        });
+        self.format_symbolic_offset_at(sym, site_loc, addressing)
+    }
 
-        let scope_header_name = |s: Addr| -> Option<String> {
-            (!symbols::has_active_address_offset(s, &self.labels, &self.annotations))
-                .then(|| {
-                    self.labels.get(&s).and_then(|v| {
-                        disassembler::resolve_label(v, s.0, &self.settings).map(|l| l.name.clone())
+    /// Formats `sym` into an unparenthesized assembler expression string for `site_loc`.
+    #[must_use]
+    pub fn format_symbolic_offset_at(
+        &self,
+        sym: SymbolicOffset,
+        site_loc: Option<Location>,
+        addressing: OffsetAddressing,
+    ) -> String {
+        let formatter = Disassembler::formatter(self.settings.assembler);
+        if let SymbolicOffsetBase::PreLabel(rid) = sym.base {
+            let name = self
+                .address_map
+                .region_by_id(rid)
+                .and_then(|r| {
+                    r.pre_label.clone().or_else(|| {
+                        let addr = self.address_map.physical_addr(r.file_start);
+                        Some(if addressing.is_zero_page() && addr.0 <= 0x00FF {
+                            formatter.format_byte(addr.0 as u8)
+                        } else {
+                            formatter.format_address(addr)
+                        })
                     })
                 })
-                .flatten()
+                .unwrap_or_else(|| formatter.format_address(Addr::ZERO));
+            return sym.format_expression(&name, OffsetParentheses::Bare);
+        }
+
+        let SymbolicOffsetBase::Location(base_loc) = sym.base else {
+            unreachable!()
+        };
+        let supports_scopes = formatter.supports_scopes();
+
+        let scope_header_name = |s_off: usize| -> Option<String> {
+            let s_loc = Location::Offset(s_off);
+            let s_addr = self.address_map.offset_to_addr(s_off)?;
+            (!symbols::has_active_address_offset(
+                s_loc,
+                &self.labels,
+                &self.annotations,
+                &self.address_map,
+            ))
+            .then(|| {
+                self.labels.get(&s_loc).and_then(|v| {
+                    disassembler::resolve_label(v, s_addr.0, &self.settings).map(|l| l.name.clone())
+                })
+            })
+            .flatten()
         };
 
         let base_scope = supports_scopes
-            .then(|| self.enclosing_scope_for_address(sym.base))
+            .then(|| {
+                base_loc
+                    .offset()
+                    .and_then(|off| self.enclosing_scope_for_offset(off))
+            })
             .flatten();
-        let base_scope_name = base_scope.and_then(|scope| scope_header_name(scope.start));
+        let base_scope_name = base_scope.and_then(|span| scope_header_name(span.start));
         let current_scope_name = supports_scopes
             .then(|| {
-                site_addr
-                    .and_then(|sa| self.enclosing_scope_for_address(sa))
-                    .and_then(|scope| scope_header_name(scope.start))
+                site_loc
+                    .and_then(Location::offset)
+                    .and_then(|off| self.enclosing_scope_for_offset(off))
+                    .and_then(|span| scope_header_name(span.start))
             })
             .flatten();
 
-        let local_map = base_scope.and_then(|scope| {
-            let start_pc = usize::from(scope.start.0.checked_sub(self.origin.0)?);
-            if start_pc >= self.raw_data.len() {
+        let local_map = base_scope.and_then(|span| {
+            if span.start >= self.raw_data.len() {
                 return None;
             }
-            let end_pc = usize::from(scope.end.0.checked_sub(self.origin.0)?)
-                .min(self.raw_data.len().saturating_sub(1));
+            let clamped_end = span.end.min(self.raw_data.len().saturating_sub(1));
             Some(symbols::compute_local_label_names_in_range(
                 &self.disassembler.opcodes,
                 &self.raw_data,
-                self.origin,
+                &self.address_map,
                 &self.labels,
                 &self.annotations,
-                start_pc,
-                end_pc,
+                span.start,
+                clamped_end,
                 formatter,
             ))
         });
 
-        let mut scope_map = symbols::ScopeNameMap::default();
-        if let (Some(scope), Some(sname)) = (base_scope, base_scope_name) {
-            scope_map.insert_range(scope.start, scope.end, sname);
+        let mut scope_map = ScopeNameMap::default();
+        if let (Some(span), Some(sname)) = (base_scope, base_scope_name) {
+            scope_map.insert_range(span.start, span.end, sname);
         }
 
         let sys_fallback = self
             .labels
-            .get(&sym.base)
+            .get(&base_loc)
             .is_none_or(Vec::is_empty)
             .then(|| {
-                let eff = self.effective_labels_at(sym.base);
-                (!eff.is_empty()).then(|| BTreeMap::from([(sym.base, eff.to_vec())]))
+                let is_base_space = match base_loc {
+                    Location::Offset(off) => self.address_map.region_at_offset(off).is_none(),
+                    Location::External { space, .. } => space == ExternalSpace::Base,
+                };
+                is_base_space
+                    .then(|| {
+                        let eff = self.effective_labels_at_location(base_loc);
+                        (!eff.is_empty()).then(|| BTreeMap::from([(base_loc, eff.to_vec())]))
+                    })
+                    .flatten()
             })
             .flatten();
         let labels_for_base = sys_fallback.as_ref().unwrap_or(&self.labels);
 
         symbols::format_symbolic_offset_expr(
             sym,
+            &self.address_map,
             labels_for_base,
             &self.settings,
             &self.annotations,
@@ -1891,26 +3632,93 @@ impl AppState {
             formatter.scope_resolution_separator(),
             formatter.local_label_prefix(),
             OffsetParentheses::Bare,
-            |base| {
-                if addressing.is_zero_page() && base.0 <= 0x00FF {
-                    formatter.format_byte(base.0 as u8)
+            |b_addr| {
+                if addressing.is_zero_page() && b_addr.0 <= 0x00FF {
+                    formatter.format_byte(b_addr.0 as u8)
                 } else {
-                    formatter.format_address(base)
+                    formatter.format_address(b_addr)
                 }
             },
         )
     }
 
+    /// Resolves `addr` to a [`Location`] relative to optional `site_loc`, honoring
+    /// same-region priority and pinned `target_region`.
+    #[must_use]
+    pub(crate) fn resolve_location_from_site(
+        &self,
+        site_loc: Option<Location>,
+        addr: Addr,
+    ) -> Option<Location> {
+        if let Some(site) = site_loc {
+            if let Location::External {
+                space: ExternalSpace::Isolated(rid),
+                ..
+            } = site
+            {
+                return Some(
+                    self.address_map
+                        .region_by_id(rid)
+                        .and_then(|r| r.addr_to_offset(addr))
+                        .map_or_else(|| Location::external_isolated(addr, rid), Location::Offset),
+                );
+            }
+            let pinned_space = self.annotations.get(site).and_then(|e| e.target_region);
+            return match self.address_map.resolve_target(
+                site.offset(),
+                addr,
+                pinned_space,
+                self.raw_data.len(),
+            ) {
+                ResolutionTarget::Location(loc) => Some(loc),
+                ResolutionTarget::PreLabel(_) | ResolutionTarget::Ambiguous(_) => None,
+            };
+        }
+        let candidates = self
+            .address_map
+            .candidates_for_addr(addr, self.raw_data.len());
+        match candidates.as_slice() {
+            [] => Some(Location::external_base(addr)),
+            &[candidate] => Some(Location::Offset(candidate.offset)),
+            _ => None,
+        }
+    }
+
+    /// Returns effective labels bound directly to `loc`, falling back to `system_labels` only
+    /// when `loc` belongs to Base Space.
+    #[must_use]
+    pub(super) fn effective_labels_at_location(&self, loc: Location) -> &[Label] {
+        if let Some(v) = self.labels.get(&loc).filter(|v| !v.is_empty()) {
+            return v.as_slice();
+        }
+        let base_addr = match loc {
+            Location::Offset(off) => {
+                if self.address_map.region_at_offset(off).is_some() {
+                    return &[];
+                }
+                self.address_map.offset_to_addr(off)
+            }
+            Location::External {
+                addr,
+                space: ExternalSpace::Base,
+            } => Some(addr),
+            Location::External {
+                space: ExternalSpace::Isolated(_),
+                ..
+            } => None,
+        };
+        if let Some(addr) = base_addr
+            && !self.excluded_addresses.contains(&addr)
+            && !self.user_excluded_addresses.contains(&loc)
+            && let Some(sys_v) = self.system_labels.get(&addr).filter(|v| !v.is_empty())
+        {
+            return sys_v.as_slice();
+        }
+        &[]
+    }
+
     /// Suggests a [`SymbolicOffsetSuggestion`] for `effective_addr` (optionally referenced from
     /// `site_addr`).
-    ///
-    /// Precedence:
-    ///
-    /// 1. Active Tier 1 `operand_offset` at `site_addr`, returning `default_is_global: false`.
-    /// 2. Active Tier 2 `address_offset` at `effective_addr`, returning `default_is_global: true`.
-    /// 3. Nearest candidate symbol (`effective_addr + 1` or preceding label within `$0400` bytes).
-    ///    Defaults `default_is_global` to `true` on external equates and positive-displacement
-    ///    memory instructions.
     #[must_use]
     pub fn suggest_symbolic_offset(
         &self,
@@ -1918,62 +3726,98 @@ impl AppState {
         effective_addr: Addr,
         addressing: OffsetAddressing,
     ) -> SymbolicOffsetSuggestion {
-        if let Some(site) = site_addr {
+        let site_loc = site_addr.and_then(|site| {
+            let candidates = self
+                .address_map
+                .candidates_for_addr(site, self.raw_data.len());
+            match candidates.as_slice() {
+                &[candidate] => Some(Location::Offset(candidate.offset)),
+                _ => None,
+            }
+        });
+        self.suggest_symbolic_offset_at(site_loc, effective_addr, addressing)
+    }
+
+    /// Suggests a [`SymbolicOffsetSuggestion`] for `effective_addr` at explicit `site_loc`.
+    #[must_use]
+    pub fn suggest_symbolic_offset_at(
+        &self,
+        site_loc: Option<Location>,
+        effective_addr: Addr,
+        addressing: OffsetAddressing,
+    ) -> SymbolicOffsetSuggestion {
+        if let Some(site_loc) = site_loc {
             let tier1 = self
                 .annotations
-                .get(site)
+                .get(site_loc)
                 .and_then(|e| e.operand_offset)
                 .filter(|sym| {
-                    sym.matches_target(effective_addr)
-                        && (!addressing.is_zero_page() || sym.base.0 <= 0x00FF)
+                    sym.matches_target(effective_addr, &self.address_map)
+                        && (!addressing.is_zero_page()
+                            || sym
+                                .base_addr(&self.address_map)
+                                .is_some_and(|a| a.0 <= 0x00FF))
                 })
                 .or_else(|| {
-                    self.split_table_pair_at_address(site).and_then(
-                        |(first_addr, second_addr, _)| {
+                    site_loc
+                        .offset()
+                        .and_then(|pc| self.split_table_pair_at_offset(pc))
+                        .and_then(|pair| {
+                            let first_loc = Location::Offset(pair.first_off);
+                            let second_loc = Location::Offset(pair.second_off);
                             self.annotations
-                                .get(first_addr)
+                                .get(first_loc)
                                 .and_then(|e| e.operand_offset)
                                 .or_else(|| {
                                     self.annotations
-                                        .get(second_addr)
+                                        .get(second_loc)
                                         .and_then(|e| e.operand_offset)
                                 })
                                 .filter(|sym| {
-                                    sym.matches_target(effective_addr)
-                                        && (!addressing.is_zero_page() || sym.base.0 <= 0x00FF)
+                                    sym.matches_target(effective_addr, &self.address_map)
+                                        && (!addressing.is_zero_page()
+                                            || sym
+                                                .base_addr(&self.address_map)
+                                                .is_some_and(|a| a.0 <= 0x00FF))
                                 })
-                        },
-                    )
+                        })
                 });
             if let Some(sym) = tier1 {
                 return SymbolicOffsetSuggestion {
-                    expression: self.format_symbolic_offset(sym, site_addr, addressing),
+                    expression: self.format_symbolic_offset_at(sym, Some(site_loc), addressing),
                     default_is_global: false,
                 };
             }
         }
 
-        if symbols::has_active_address_offset(effective_addr, &self.labels, &self.annotations)
+        let eff_loc_opt = self.resolve_location_from_site(site_loc, effective_addr);
+
+        if let Some(eff_loc) = eff_loc_opt
+            && symbols::has_active_address_offset(
+                eff_loc,
+                &self.labels,
+                &self.annotations,
+                &self.address_map,
+            )
             && let Some(sym) = self
                 .annotations
-                .get(effective_addr)
+                .get(eff_loc)
                 .and_then(|e| e.address_offset)
                 .filter(|sym| {
-                    sym.matches_target(effective_addr)
-                        && (!addressing.is_zero_page() || sym.base.0 <= 0x00FF)
+                    sym.matches_target(effective_addr, &self.address_map)
+                        && (!addressing.is_zero_page()
+                            || sym
+                                .base_addr(&self.address_map)
+                                .is_some_and(|a| a.0 <= 0x00FF))
                 })
         {
             return SymbolicOffsetSuggestion {
-                expression: self.format_symbolic_offset(sym, site_addr, addressing),
+                expression: self.format_symbolic_offset_at(sym, site_loc, addressing),
                 default_is_global: true,
             };
         }
 
-        let is_code_memory_site = site_addr.is_some_and(|site| {
-            if self.is_external(site) {
-                return false;
-            }
-            let pc = site.offset_from(self.origin);
+        let is_code_memory_site = site_loc.and_then(|l| l.offset()).is_some_and(|pc| {
             if self.block_types.get(pc) != Some(&BlockType::Code) {
                 return false;
             }
@@ -1984,53 +3828,191 @@ impl AppState {
                 .is_some_and(|op| op.mode != AddressingMode::Immediate)
         });
 
+        let site_region = site_loc.and_then(|loc| self.region_for_location(loc));
+        let is_outward_isolated = site_region.is_some_and(|r| r.disallow_outward);
+
+        let resolve_cand_loc =
+            |addr: Addr| -> Option<Location> { self.resolve_location_from_site(site_loc, addr) };
         let has_unsuppressed_label = |addr: Addr| -> bool {
-            !self.effective_labels_at(addr).is_empty()
-                && !symbols::has_active_address_offset(addr, &self.labels, &self.annotations)
+            let Some(loc) = resolve_cand_loc(addr) else {
+                return false;
+            };
+            !self.effective_labels_at_location(loc).is_empty()
+                && !symbols::has_active_address_offset(
+                    loc,
+                    &self.labels,
+                    &self.annotations,
+                    &self.address_map,
+                )
+        };
+        let has_user_or_system_label_at_loc = |loc: Location| -> bool {
+            !symbols::has_active_address_offset(
+                loc,
+                &self.labels,
+                &self.annotations,
+                &self.address_map,
+            ) && self
+                .effective_labels_at_location(loc)
+                .iter()
+                .any(|l| matches!(l.kind, LabelKind::User | LabelKind::System))
         };
         let has_user_or_system_label = |addr: Addr| -> bool {
-            !symbols::has_active_address_offset(addr, &self.labels, &self.annotations)
-                && self
-                    .effective_labels_at(addr)
-                    .iter()
-                    .any(|l| matches!(l.kind, LabelKind::User | LabelKind::System))
+            resolve_cand_loc(addr).is_some_and(has_user_or_system_label_at_loc)
         };
 
-        let plus1_candidate = (effective_addr.0 < 0xFFFF)
+        let plus1_pre_label = (!is_outward_isolated && effective_addr.0 < 0xFFFF)
             .then(|| Addr(effective_addr.0 + 1))
-            .filter(|&cand| {
-                (!addressing.is_zero_page() || cand.0 <= 0x00FF) && has_unsuppressed_label(cand)
-            })
-            .map(|cand| SymbolicOffset {
-                base: cand,
-                offset: -1,
-                radix: OffsetRadix::Decimal,
+            .filter(|&cand| !addressing.is_zero_page() || cand.0 <= 0x00FF)
+            .and_then(|cand| {
+                self.address_map
+                    .regions()
+                    .iter()
+                    .find(|r| {
+                        r.pre_label.is_some()
+                            && self.address_map.physical_addr(r.file_start) == cand
+                    })
+                    .map(|r| SymbolicOffset {
+                        base: SymbolicOffsetBase::PreLabel(r.id),
+                        offset: -1,
+                        radix: OffsetRadix::Decimal,
+                    })
             });
 
+        let plus1_candidate = plus1_pre_label.or_else(|| {
+            (effective_addr.0 < 0xFFFF)
+                .then(|| Addr(effective_addr.0 + 1))
+                .filter(|&cand| {
+                    (!addressing.is_zero_page() || cand.0 <= 0x00FF) && has_unsuppressed_label(cand)
+                })
+                .and_then(|cand| {
+                    resolve_cand_loc(cand).map(|loc| SymbolicOffset {
+                        base: SymbolicOffsetBase::Location(loc),
+                        offset: -1,
+                        radix: OffsetRadix::Decimal,
+                    })
+                })
+        });
+
+        let loc_in_isolated_region = |loc: Location, rid: RegionId| -> bool {
+            match loc {
+                Location::Offset(off) => self
+                    .address_map
+                    .region_at_offset(off)
+                    .is_some_and(|r| r.id == rid),
+                Location::External {
+                    space: ExternalSpace::Isolated(r),
+                    ..
+                } => r == rid,
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                } => false,
+            }
+        };
+
+        let site_region_id = site_region.map(|r| r.id);
         let prev_from_labels = self
             .labels
-            .range(..effective_addr)
-            .rev()
-            .map(|(&cand, _)| cand)
-            .take_while(|&cand| effective_addr.0 - cand.0 <= 0x0400)
-            .find(|&cand| {
-                (!addressing.is_zero_page() || cand.0 <= 0x00FF) && has_user_or_system_label(cand)
-            });
-        let prev_from_system = self
-            .system_labels
-            .range(..effective_addr)
-            .rev()
-            .map(|(&cand, _)| cand)
-            .take_while(|&cand| effective_addr.0 - cand.0 <= 0x0400)
-            .find(|&cand| {
-                (!addressing.is_zero_page() || cand.0 <= 0x00FF) && has_user_or_system_label(cand)
-            });
-        let prev_user_sys_candidate = prev_from_labels
+            .iter()
+            .filter(|&(&loc, _)| {
+                if let Some(region) = site_region
+                    && is_outward_isolated
+                {
+                    return loc_in_isolated_region(loc, region.id);
+                }
+                match loc {
+                    Location::External {
+                        space: ExternalSpace::Isolated(_),
+                        ..
+                    } => false,
+                    Location::Offset(off) => self
+                        .address_map
+                        .region_at_offset(off)
+                        .is_none_or(|r| !r.disallow_inward || site_region_id == Some(r.id)),
+                    Location::External {
+                        space: ExternalSpace::Base,
+                        ..
+                    } => true,
+                }
+            })
+            .filter_map(|(&loc, _)| {
+                let cand = self.location_to_addr(loc)?;
+                if cand < effective_addr
+                    && effective_addr.0 - cand.0 <= 0x0400
+                    && (!addressing.is_zero_page() || cand.0 <= 0x00FF)
+                    && has_user_or_system_label_at_loc(loc)
+                {
+                    let same_region = site_region_id.is_some_and(|rid| {
+                        self.region_for_location(loc).is_some_and(|r| r.id == rid)
+                    });
+                    Some((cand, same_region, loc))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|&(cand, same_region, _)| (cand, same_region))
+            .map(|(cand, _, loc)| (cand, loc));
+        let prev_from_system = (!is_outward_isolated)
+            .then(|| {
+                self.system_labels
+                    .range(..effective_addr)
+                    .rev()
+                    .map(|(&cand, _)| cand)
+                    .take_while(|&cand| effective_addr.0 - cand.0 <= 0x0400)
+                    .find_map(|cand| {
+                        let loc = resolve_cand_loc(cand)?;
+                        let is_base_loc = match loc {
+                            Location::Offset(off) => {
+                                self.address_map.region_at_offset(off).is_none()
+                            }
+                            Location::External {
+                                space: ExternalSpace::Base,
+                                ..
+                            } => true,
+                            Location::External {
+                                space: ExternalSpace::Isolated(_),
+                                ..
+                            } => false,
+                        };
+                        (is_base_loc
+                            && (!addressing.is_zero_page() || cand.0 <= 0x00FF)
+                            && has_user_or_system_label_at_loc(loc))
+                        .then_some((cand, loc))
+                    })
+            })
+            .flatten();
+        let prev_label_cand = prev_from_labels
             .into_iter()
             .chain(prev_from_system)
-            .max()
-            .and_then(|cand| {
-                SymbolicOffset::from_base_and_effective(cand, effective_addr, OffsetRadix::Decimal)
+            .max_by_key(|&(cand, _)| cand)
+            .map(|(cand, loc)| (cand, SymbolicOffsetBase::Location(loc)));
+        let prev_pre_label_cand = (!is_outward_isolated)
+            .then(|| {
+                self.address_map
+                    .regions()
+                    .iter()
+                    .filter(|r| r.pre_label.is_some())
+                    .map(|r| (self.address_map.physical_addr(r.file_start), r.id))
+                    .filter(|&(cand, _)| {
+                        cand < effective_addr
+                            && effective_addr.0 - cand.0 <= 0x0400
+                            && (!addressing.is_zero_page() || cand.0 <= 0x00FF)
+                    })
+                    .max_by_key(|&(cand, _)| cand)
+                    .map(|(cand, rid)| (cand, SymbolicOffsetBase::PreLabel(rid)))
+            })
+            .flatten();
+        let prev_user_sys_candidate = [prev_label_cand, prev_pre_label_cand]
+            .into_iter()
+            .flatten()
+            .max_by_key(|&(cand, _)| cand)
+            .and_then(|(_, base)| {
+                SymbolicOffset::from_base_and_effective(
+                    base,
+                    effective_addr,
+                    OffsetRadix::Decimal,
+                    &self.address_map,
+                )
             });
 
         let prev_adj_auto_candidate = (effective_addr.0 > 0)
@@ -2038,20 +4020,26 @@ impl AppState {
             .filter(|&cand| {
                 (!addressing.is_zero_page() || cand.0 <= 0x00FF) && has_unsuppressed_label(cand)
             })
-            .map(|cand| SymbolicOffset {
-                base: cand,
-                offset: 1,
-                radix: OffsetRadix::Decimal,
+            .and_then(|cand| {
+                resolve_cand_loc(cand).map(|loc| SymbolicOffset {
+                    base: SymbolicOffsetBase::Location(loc),
+                    offset: 1,
+                    radix: OffsetRadix::Decimal,
+                })
             });
 
-        let chosen = if site_addr.is_some() && !is_code_memory_site {
+        let chosen = if site_loc.is_some() && !is_code_memory_site {
             plus1_candidate
                 .or(prev_user_sys_candidate)
                 .or(prev_adj_auto_candidate)
         } else if prev_user_sys_candidate.is_some_and(|sym| sym.offset == 1) {
             prev_user_sys_candidate
         } else if plus1_candidate.is_some_and(|sym| {
-            has_user_or_system_label(sym.base) || prev_user_sys_candidate.is_none()
+            matches!(sym.base, SymbolicOffsetBase::PreLabel(_))
+                || sym
+                    .base_addr(&self.address_map)
+                    .is_some_and(has_user_or_system_label)
+                || prev_user_sys_candidate.is_none()
         }) {
             plus1_candidate
         } else {
@@ -2061,8 +4049,8 @@ impl AppState {
         };
 
         if let Some(sym) = chosen {
-            let default_is_global = site_addr.is_none() || (is_code_memory_site && sym.offset > 0);
-            let expression = self.format_symbolic_offset(sym, site_addr, addressing);
+            let default_is_global = site_loc.is_none() || (is_code_memory_site && sym.offset > 0);
+            let expression = self.format_symbolic_offset_at(sym, site_loc, addressing);
             SymbolicOffsetSuggestion {
                 expression,
                 default_is_global,
@@ -2070,7 +4058,7 @@ impl AppState {
         } else {
             SymbolicOffsetSuggestion {
                 expression: String::new(),
-                default_is_global: site_addr.is_none() || is_code_memory_site,
+                default_is_global: site_loc.is_none() || is_code_memory_site,
             }
         }
     }
@@ -2084,9 +4072,6 @@ impl AppState {
             let outcome = self.perform_analysis();
             commands.push(outcome.command);
         } else {
-            // Materialize non-excluded `system_labels` for newly bound `sym.base` addresses so
-            // `disassemble()` and `.asm` export emit the platform symbol and equate even when
-            // `auto_analyze` is disabled, while preserving exact undo/redo symmetry.
             let mut bases = BTreeSet::new();
             for cmd in &commands {
                 match cmd {
@@ -2098,23 +4083,32 @@ impl AppState {
                         new_offset: Some(sym),
                         ..
                     } => {
-                        bases.insert(sym.base);
+                        if let SymbolicOffsetBase::Location(loc) = sym.base {
+                            bases.insert(loc);
+                        }
                     }
                     _ => {}
                 }
             }
-            for base in bases {
-                if self.labels.get(&base).is_none_or(Vec::is_empty)
-                    && !self.excluded_addresses.contains(&base)
+            for base_loc in bases {
+                let is_base_space = match base_loc {
+                    Location::Offset(off) => self.address_map.region_at_offset(off).is_none(),
+                    Location::External { space, .. } => space == ExternalSpace::Base,
+                };
+                if is_base_space
+                    && let Some(base_addr) = self.location_to_addr(base_loc)
+                    && self.labels.get(&base_loc).is_none_or(Vec::is_empty)
+                    && !self.excluded_addresses.contains(&base_addr)
+                    && !self.user_excluded_addresses.contains(&base_loc)
                     && let Some(sys_vec) = self
                         .system_labels
-                        .get(&base)
+                        .get(&base_addr)
                         .filter(|v| !v.is_empty())
                         .cloned()
                 {
-                    let old_label = self.labels.get(&base).cloned();
+                    let old_label = self.labels.get(&base_loc).cloned();
                     let label_cmd = Command::SetLabel {
-                        address: base,
+                        location: base_loc,
                         new_label: Some(sys_vec),
                         old_label,
                     };
@@ -2133,17 +4127,21 @@ impl AppState {
         }
     }
 
-    /// Applies Tier 1 `operand_offset` updates and appends their undo commands to `commands`.
-    fn append_operand_offset_commands(
+    /// Applies Tier 1 `operand_offset` updates at explicit [`Location`]s and appends undo commands.
+    fn append_operand_offset_commands_at(
         &mut self,
-        updates: &[(Addr, Option<SymbolicOffset>)],
+        updates: &[SymbolicOffsetUpdate],
         commands: &mut Vec<Command>,
     ) {
-        for &(address, raw_new_offset) in updates {
+        for &SymbolicOffsetUpdate {
+            location: loc,
+            offset: raw_new_offset,
+        } in updates
+        {
             let new_offset = raw_new_offset.filter(|sym| sym.offset != 0);
-            let old_offset = self.annotations.get(address).and_then(|e| e.operand_offset);
+            let old_offset = self.annotations.get(loc).and_then(|e| e.operand_offset);
             let cmd = Command::SetOperandOffset {
-                address,
+                location: loc,
                 new_offset,
                 old_offset,
             };
@@ -2152,29 +4150,36 @@ impl AppState {
         }
     }
 
-    /// Applies Tier 2 `address_offset` updates and appends their undo commands to `commands`.
-    fn append_address_offset_commands(
+    /// Applies Tier 2 `address_offset` updates at explicit [`Location`]s and appends undo commands.
+    fn append_address_offset_commands_at(
         &mut self,
-        updates: &[(Addr, Option<SymbolicOffset>)],
-        site_addrs: &[Addr],
+        updates: &[SymbolicOffsetUpdate],
+        site_locs: &[Location],
         commands: &mut Vec<Command>,
     ) {
         let mut cleared_sites = BTreeSet::new();
         let mut candidate_set = BTreeSet::new();
-        for &site in site_addrs {
+        for &site in site_locs {
             candidate_set.insert(site);
-            if let Some((first_addr, second_addr, _)) = self.split_table_pair_at_address(site) {
-                candidate_set.insert(first_addr);
-                candidate_set.insert(second_addr);
+            if let Some(pc) = site.offset()
+                && let Some(pair) = self.split_table_pair_at_offset(pc)
+            {
+                candidate_set.insert(Location::Offset(pair.first_off));
+                candidate_set.insert(Location::Offset(pair.second_off));
             }
         }
-        let candidate_sites: Vec<Addr> = candidate_set.into_iter().collect();
+        let candidate_sites: Vec<Location> = candidate_set.into_iter().collect();
 
-        for &(target_addr, raw_new_offset) in updates {
+        for &SymbolicOffsetUpdate {
+            location: target_loc,
+            offset: raw_new_offset,
+        } in updates
+        {
+            let target_addr_opt = self.location_to_addr(target_loc);
             let new_offset = raw_new_offset.filter(|sym| sym.offset != 0);
 
             if new_offset.is_some() {
-                if let Some(old_vec) = self.labels.get(&target_addr).cloned()
+                if let Some(old_vec) = self.labels.get(&target_loc).cloned()
                     && old_vec.iter().any(|l| l.kind == LabelKind::User)
                 {
                     let retained_system: Vec<Label> = old_vec
@@ -2183,7 +4188,7 @@ impl AppState {
                         .cloned()
                         .collect();
                     let clear_label_cmd = Command::SetLabel {
-                        address: target_addr,
+                        location: target_loc,
                         new_label: (!retained_system.is_empty()).then_some(retained_system),
                         old_label: Some(old_vec),
                     };
@@ -2191,31 +4196,33 @@ impl AppState {
                     commands.push(clear_label_cmd);
                 }
 
-                for &cand_site in &candidate_sites {
-                    if let Some(old_op_offset) = self
-                        .annotations
-                        .get(cand_site)
-                        .and_then(|e| e.operand_offset)
-                        .filter(|sym| sym.matches_target(target_addr))
-                        && cleared_sites.insert(cand_site)
-                    {
-                        let clear_tier1_cmd = Command::SetOperandOffset {
-                            address: cand_site,
-                            new_offset: None,
-                            old_offset: Some(old_op_offset),
-                        };
-                        clear_tier1_cmd.apply(self);
-                        commands.push(clear_tier1_cmd);
+                if let Some(target_addr) = target_addr_opt {
+                    for &cand_loc in &candidate_sites {
+                        if let Some(old_op_offset) = self
+                            .annotations
+                            .get(cand_loc)
+                            .and_then(|e| e.operand_offset)
+                            .filter(|sym| sym.matches_target(target_addr, &self.address_map))
+                            && cleared_sites.insert(cand_loc)
+                        {
+                            let clear_tier1_cmd = Command::SetOperandOffset {
+                                location: cand_loc,
+                                new_offset: None,
+                                old_offset: Some(old_op_offset),
+                            };
+                            clear_tier1_cmd.apply(self);
+                            commands.push(clear_tier1_cmd);
+                        }
                     }
                 }
             }
 
             let old_offset = self
                 .annotations
-                .get(target_addr)
+                .get(target_loc)
                 .and_then(|e| e.address_offset);
             let set_addr_cmd = Command::SetAddressOffset {
-                address: target_addr,
+                location: target_loc,
                 new_offset,
                 old_offset,
             };
@@ -2224,13 +4231,41 @@ impl AppState {
         }
     }
 
-    /// Applies Tier 1 per-site `operand_offset` updates, runs analysis when `auto_analyze` is enabled, and records one undoable batch.
-    pub fn apply_operand_offsets(&mut self, updates: &[(Addr, Option<SymbolicOffset>)]) {
+    /// Applies Tier 1 per-site `operand_offset` updates at `Location`s, runs analysis when
+    /// `auto_analyze` is enabled, and records one undoable batch.
+    pub fn apply_operand_offsets_at(&mut self, updates: &[SymbolicOffsetUpdate]) {
         if updates.is_empty() {
             return;
         }
         let mut commands = Vec::with_capacity(updates.len() + 1);
-        self.append_operand_offset_commands(updates, &mut commands);
+        self.append_operand_offset_commands_at(updates, &mut commands);
+        self.finalize_symbolic_mutation_batch(commands);
+    }
+
+    /// Applies Tier 1 per-site `operand_offset` updates, runs analysis when `auto_analyze` is enabled, and records one undoable batch.
+    pub fn apply_operand_offsets(&mut self, updates: &[(Addr, Option<SymbolicOffset>)]) {
+        let loc_updates: Vec<SymbolicOffsetUpdate> = updates
+            .iter()
+            .map(|&(addr, offset)| SymbolicOffsetUpdate {
+                location: self.addr_to_location_fallback(addr),
+                offset,
+            })
+            .collect();
+        self.apply_operand_offsets_at(&loc_updates);
+    }
+
+    /// Applies Tier 2 global `address_offset` updates at `Location`s and clears shadowing Tier 1
+    /// offsets across `site_locs`.
+    pub fn apply_address_offsets_for_sites_at(
+        &mut self,
+        updates: &[SymbolicOffsetUpdate],
+        site_locs: &[Location],
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut commands = Vec::with_capacity(updates.len() * 2 + site_locs.len() + 1);
+        self.append_address_offset_commands_at(updates, site_locs, &mut commands);
         self.finalize_symbolic_mutation_batch(commands);
     }
 
@@ -2240,17 +4275,21 @@ impl AppState {
         updates: &[(Addr, Option<SymbolicOffset>)],
         site_addrs: &[Addr],
     ) {
-        if updates.is_empty() {
-            return;
-        }
-        let mut commands = Vec::with_capacity(updates.len() * 2 + site_addrs.len() + 1);
-        self.append_address_offset_commands(updates, site_addrs, &mut commands);
-        self.finalize_symbolic_mutation_batch(commands);
+        let loc_updates: Vec<SymbolicOffsetUpdate> = updates
+            .iter()
+            .map(|&(addr, offset)| SymbolicOffsetUpdate {
+                location: self.addr_to_location_fallback(addr),
+                offset,
+            })
+            .collect();
+        let loc_sites: Vec<Location> = site_addrs
+            .iter()
+            .map(|&addr| self.addr_to_location_fallback(addr))
+            .collect();
+        self.apply_address_offsets_for_sites_at(&loc_updates, &loc_sites);
     }
 
     /// Applies Tier 2 global `address_offset` updates and clears conflicting user labels and shadowing Tier 1 offsets at `site_addr`.
-    ///
-    /// Runs analysis when `auto_analyze` is enabled and records one chronological undoable batch.
     pub fn apply_address_offsets(
         &mut self,
         updates: &[(Addr, Option<SymbolicOffset>)],
@@ -2259,37 +4298,46 @@ impl AppState {
         self.apply_address_offsets_for_sites(updates, site_addr.as_slice());
     }
 
-    /// Applies mixed Tier 1 `operand_offset` and Tier 2 `address_offset` updates in one undoable batch.
-    pub fn apply_combined_symbolic_offsets(
+    /// Applies mixed Tier 1 `operand_offset` and Tier 2 `address_offset` updates at `Location`s
+    /// in one undoable batch.
+    pub fn apply_combined_symbolic_offsets_at(
         &mut self,
-        operand_updates: &[(Addr, Option<SymbolicOffset>)],
-        address_updates: &[(Addr, Option<SymbolicOffset>)],
-        site_addrs: &[Addr],
+        operand_updates: &[SymbolicOffsetUpdate],
+        address_updates: &[SymbolicOffsetUpdate],
+        site_locs: &[Location],
     ) {
         if operand_updates.is_empty() && address_updates.is_empty() {
             return;
         }
         let mut commands =
             Vec::with_capacity(operand_updates.len() + address_updates.len() * 2 + 2);
-        self.append_operand_offset_commands(operand_updates, &mut commands);
-        self.append_address_offset_commands(address_updates, site_addrs, &mut commands);
+        self.append_operand_offset_commands_at(operand_updates, &mut commands);
+        self.append_address_offset_commands_at(address_updates, site_locs, &mut commands);
         self.finalize_symbolic_mutation_batch(commands);
     }
 
-    /// Checks and plans a user label or Tier 2 symbolic offset submission without mutating state.
-    fn plan_user_label_or_address_offset(
+    /// Checks and plans a user label or Tier 2 symbolic offset submission at `target_loc`
+    /// without mutating state.
+    fn plan_user_label_or_address_offset_at(
         &self,
+        target_loc: Location,
         address: Addr,
         name: &str,
         locality: LabelLocality,
-        site_addr: Option<Addr>,
+        site_loc: Option<Location>,
     ) -> Result<LabelOrAddressOffsetPlan, String> {
         let trimmed = name.trim();
         if trimmed.contains(['+', '-']) {
-            let scope = site_addr
-                .and_then(|sa| self.enclosing_scope_for_address(sa))
-                .or_else(|| self.enclosing_scope_for_address(address));
-            let parsed = self.parse_symbolic_offset_input(
+            let scope = site_loc
+                .and_then(Location::offset)
+                .and_then(|off| self.enclosing_scope_for_offset(off))
+                .or_else(|| {
+                    target_loc
+                        .offset()
+                        .and_then(|off| self.enclosing_scope_for_offset(off))
+                });
+            let parsed = self.parse_symbolic_offset_input_at(
+                site_loc,
                 trimmed,
                 address,
                 OffsetAddressing::for_address(address),
@@ -2298,31 +4346,46 @@ impl AppState {
             return Ok(LabelOrAddressOffsetPlan::AddressOffset(parsed));
         }
 
-        let _ = self.normalize_and_validate_plain_user_label(address, trimmed, locality)?;
+        let _ = self.normalize_and_validate_plain_user_label_at(target_loc, trimmed, locality)?;
         Ok(LabelOrAddressOffsetPlan::PlainLabel)
     }
 
-    /// Checks a `LabelDialog` (`l`) or `r2000_set_label_name` submission without mutating [`AppState`].
-    ///
-    /// Parses symbolic offset expressions when `name` contains `'+'` or `'-'`. Enforces assembler
-    /// identifier syntax and rejects duplicate names for non-empty plain labels. Empty or
-    /// whitespace-only inputs pass (`Ok(())`) as label clears.
+    /// Checks a `LabelDialog` (`l`) or `r2000_set_label_name` submission at `target_loc` without
+    /// mutating [`AppState`].
     ///
     /// # Errors
     ///
     /// Returns a diagnostic message if `name` is an invalid identifier, collides with an existing
-    /// label at another address, or fails symbolic offset expression parsing.
+    /// label at another location or a region `pre_label`, or fails symbolic offset parsing.
+    pub fn validate_user_label_or_address_offset_at(
+        &self,
+        target_loc: Location,
+        address: Addr,
+        name: &str,
+        locality: LabelLocality,
+        site_loc: Option<Location>,
+    ) -> Result<(), String> {
+        self.plan_user_label_or_address_offset_at(target_loc, address, name, locality, site_loc)
+            .map(|_| ())
+    }
+
+    /// Checks a `LabelDialog` (`l`) or `r2000_set_label_name` submission without mutating [`AppState`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message if `name` is an invalid identifier, collides with an existing
+    /// label at another location or a region `pre_label`, or fails symbolic offset parsing.
     ///
     /// # Examples
     ///
     /// ```
     /// use regenerator2000_core::state::{
-    ///     Addr, AppState, Label, LabelKind, LabelLocality, LabelType,
+    ///     Addr, AppState, Label, LabelKind, LabelLocality, LabelType, Location,
     /// };
     ///
     /// let mut state = AppState::new();
     /// state.labels.insert(
-    ///     Addr(0x00FB),
+    ///     Location::external_base(Addr(0x00FB)),
     ///     vec![Label {
     ///         name: "zp_ptr".to_string(),
     ///         kind: LabelKind::User,
@@ -2345,46 +4408,53 @@ impl AppState {
         locality: LabelLocality,
         site_addr: Option<Addr>,
     ) -> Result<(), String> {
-        self.plan_user_label_or_address_offset(address, name, locality, site_addr)
-            .map(|_| ())
+        let target_loc = self.addr_to_location_fallback(address);
+        let site_loc = site_addr.map(|sa| self.addr_to_location_fallback(sa));
+        self.validate_user_label_or_address_offset_at(target_loc, address, name, locality, site_loc)
     }
 
-    /// Applies or clears a user label or Tier 2 `address_offset` at `address` with mutual exclusion:
-    ///
-    /// - When `name` contains `'+'` or `'-'`, parses it via [`AppState::parse_symbolic_offset_input`]
-    ///   and sets a Tier 2 `address_offset` at `address`. Clears any user label at `address` and any
-    ///   shadowing Tier 1 `operand_offset` at `site_addr`.
-    /// - When `name` is a plain identifier or `""`, sets or clears the [`LabelKind::User`] label at
-    ///   `address` and clears any active Tier 2 `address_offset`. Runs analysis when `auto_analyze` is
-    ///   `true` and records one [`Command::Batch`].
+    /// Applies or clears a user label or Tier 2 `address_offset` at `target_loc` with mutual
+    /// exclusion.
     ///
     /// # Errors
     ///
     /// Returns a diagnostic message without mutating state if `name` fails expression parsing,
     /// contains invalid plain-label characters, or duplicates an existing label name.
-    pub fn apply_user_label_or_address_offset(
+    pub fn apply_user_label_or_address_offset_at(
         &mut self,
+        target_loc: Location,
         address: Addr,
         name: &str,
         locality: LabelLocality,
-        site_addr: Option<Addr>,
+        site_loc: Option<Location>,
     ) -> Result<Option<SymbolicOffset>, String> {
-        match self.plan_user_label_or_address_offset(address, name, locality, site_addr)? {
+        match self
+            .plan_user_label_or_address_offset_at(target_loc, address, name, locality, site_loc)?
+        {
             LabelOrAddressOffsetPlan::AddressOffset(parsed) => {
-                self.apply_address_offsets(&[(address, parsed)], site_addr);
+                self.apply_address_offsets_for_sites_at(
+                    &[SymbolicOffsetUpdate {
+                        location: target_loc,
+                        offset: parsed,
+                    }],
+                    site_loc.as_slice(),
+                );
                 Ok(parsed)
             }
             LabelOrAddressOffsetPlan::PlainLabel => {
-                let label_cmd = self.create_set_user_label_command(address, name, locality)?;
+                let label_cmd =
+                    self.create_set_user_label_command_at(target_loc, name, locality)?;
                 let mut commands = Vec::with_capacity(3);
                 label_cmd.apply(self);
                 commands.push(label_cmd);
 
-                if let Some(old_offset) =
-                    self.annotations.get(address).and_then(|e| e.address_offset)
+                if let Some(old_offset) = self
+                    .annotations
+                    .get(target_loc)
+                    .and_then(|e| e.address_offset)
                 {
                     let clear_offset_cmd = Command::SetAddressOffset {
-                        address,
+                        location: target_loc,
                         new_offset: None,
                         old_offset: Some(old_offset),
                     };
@@ -2397,6 +4467,155 @@ impl AppState {
             }
         }
     }
+
+    /// Applies or clears a user label or Tier 2 `address_offset` at `address` with mutual exclusion.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic message without mutating state if `name` fails expression parsing,
+    /// contains invalid plain-label characters, or duplicates an existing label name.
+    pub fn apply_user_label_or_address_offset(
+        &mut self,
+        address: Addr,
+        name: &str,
+        locality: LabelLocality,
+        site_addr: Option<Addr>,
+    ) -> Result<Option<SymbolicOffset>, String> {
+        let target_loc = self.addr_to_location_fallback(address);
+        let site_loc = site_addr.map(|sa| self.addr_to_location_fallback(sa));
+        self.apply_user_label_or_address_offset_at(target_loc, address, name, locality, site_loc)
+    }
+
+    /// Resolves a stopped VICE `pc` against non-`disallow_outward` candidates using `live_mem`
+    /// starting at `live_mem_start`.
+    #[must_use]
+    pub fn resolve_vice_pc_from_memory(
+        &self,
+        pc: Addr,
+        live_mem_start: u16,
+        live_mem: &[u8],
+    ) -> VicePcResolution {
+        #[derive(Clone, Copy)]
+        struct ScoredCandidate {
+            matched: usize,
+            total: usize,
+            offset: usize,
+        }
+
+        let candidates = self.address_map.vice_pc_candidates(pc, self.raw_data.len());
+        match candidates.as_slice() {
+            [] => VicePcResolution::Unmapped,
+            &[candidate] => VicePcResolution::Unique(candidate.offset),
+            _ => {
+                let pc_mem_idx =
+                    pc.0.checked_sub(live_mem_start)
+                        .map(usize::from)
+                        .filter(|&idx| idx < live_mem.len());
+
+                let mut scored: Vec<ScoredCandidate> = Vec::new();
+                if let Some(pc_idx) = pc_mem_idx {
+                    let live_pc_byte = live_mem[pc_idx];
+                    for candidate in &candidates {
+                        let cand_offset = candidate.offset;
+                        if self.raw_data.get(cand_offset) != Some(&live_pc_byte) {
+                            continue;
+                        }
+                        // Clamp the +/-32-byte RAM similarity window strictly inside each candidate
+                        // region's half-open `span_bounds` so adjacent overlays or Base Space bytes
+                        // never inflate or corrupt a region's score.
+                        let span_bounds = self
+                            .address_map
+                            .span_bounds_at(cand_offset, self.raw_data.len());
+                        let mut matched = 0usize;
+                        let mut total = 0usize;
+                        for delta in -32isize..=32isize {
+                            let Some(off) = cand_offset.checked_add_signed(delta) else {
+                                continue;
+                            };
+                            if !span_bounds.contains(&off) {
+                                continue;
+                            }
+                            let Some(mem_idx) = pc_idx.checked_add_signed(delta) else {
+                                continue;
+                            };
+                            if let (Some(&raw_b), Some(&mem_b)) =
+                                (self.raw_data.get(off), live_mem.get(mem_idx))
+                            {
+                                total += 1;
+                                if raw_b == mem_b {
+                                    matched += 1;
+                                }
+                            }
+                        }
+                        // Require at least 50% matching bytes across the clamped window.
+                        if total > 0 && matched * 2 >= total {
+                            scored.push(ScoredCandidate {
+                                matched,
+                                total,
+                                offset: cand_offset,
+                            });
+                        }
+                    }
+                }
+
+                let cmp_ratio = |a: &ScoredCandidate, b: &ScoredCandidate| {
+                    (a.matched * b.total)
+                        .cmp(&(b.matched * a.total))
+                        .then_with(|| a.matched.cmp(&b.matched))
+                };
+                if let Some(&best) = scored.iter().max_by(|a, b| cmp_ratio(a, b)) {
+                    let winners: Vec<usize> = scored
+                        .into_iter()
+                        .filter(|entry| cmp_ratio(entry, &best) == Ordering::Equal)
+                        .map(|entry| entry.offset)
+                        .collect();
+                    if winners.len() == 1 {
+                        return VicePcResolution::Unique(winners[0]);
+                    }
+                }
+
+                let names: Vec<String> = candidates
+                    .iter()
+                    .map(|candidate| match candidate.space {
+                        TargetSpace::Base => "Base".to_string(),
+                        TargetSpace::Region(rid) => format!("R{}", rid.0),
+                    })
+                    .collect();
+                VicePcResolution::Ambiguous {
+                    status: format!("Ambiguous PC (${:04X}: {})", pc.0, names.join(" / ")),
+                }
+            }
+        }
+    }
+}
+
+/// Outcome of resolving a paused VICE CPU `PC` against Base Space and overlay regions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VicePcResolution {
+    /// `PC` does not lie in Base Space or any non-`disallow_outward` region.
+    Unmapped,
+    /// Exactly one candidate or a unique top RAM-byte score identified this file offset.
+    Unique(usize),
+    /// Two or more candidates matched `PC` without a unique RAM-byte winner.
+    Ambiguous {
+        /// Status summary formatted as `"Ambiguous PC ($XXXX: R1 / R2)"`.
+        status: String,
+    },
+}
+
+/// Exact offsets and addresses for a 2-byte pair inside a `LoHiAddress` / `HiLoAddress` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SplitTablePair {
+    /// Byte offset of the first half (`lo` for `LoHiAddress`, `hi` for `HiLoAddress`).
+    pub first_off: usize,
+    /// Byte offset of the second half (`hi` for `LoHiAddress`, `lo` for `HiLoAddress`).
+    pub second_off: usize,
+    /// Runtime address of the first half.
+    pub first_addr: Addr,
+    /// Runtime address of the second half.
+    pub second_addr: Addr,
+    /// Combined 16-bit target address formed by the pair's bytes.
+    pub raw_target: Addr,
 }
 
 /// Result of running static analysis via [`AppState::perform_analysis`].
@@ -2408,7 +4627,7 @@ pub struct AnalysisOutcome {
     pub status_message: String,
 }
 
-/// Checked outcome of [`AppState::plan_user_label_or_address_offset`].
+/// Checked outcome of [`AppState::plan_user_label_or_address_offset_at`].
 enum LabelOrAddressOffsetPlan {
     AddressOffset(Option<SymbolicOffset>),
     PlainLabel,
@@ -2417,8 +4636,9 @@ enum LabelOrAddressOffsetPlan {
 #[derive(Debug)]
 struct CachedBaseLookup {
     token: String,
-    scope: Option<AddrSpan>,
-    result: Result<Addr, String>,
+    site_loc: Option<Location>,
+    scope: Option<OffsetSpan>,
+    result: Result<(SymbolicOffsetBase, Addr), String>,
 }
 
 /// Memoizes `(base_token, current_scope) -> Addr` across multi-address range evaluations
@@ -2503,7 +4723,7 @@ mod tests {
     #[test]
     fn test_perform_analysis_preserves_user_labels() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0xC000);
+        app_state.set_origin(Addr(0xC000));
         app_state.raw_data = vec![0x20, 0x10, 0xC0, 0xEA, 0xEA, 0xEA, 0x60];
         app_state.block_types = vec![BlockType::Code; 7];
         app_state.disassemble();
@@ -2511,7 +4731,7 @@ mod tests {
         // Add a user label
         app_state
             .labels
-            .entry(Addr(0xC000))
+            .entry(Location::Offset(0))
             .or_default()
             .push(Label {
                 name: "my_routine".to_string(),
@@ -2524,7 +4744,7 @@ mod tests {
         // User label should still be there
         let labels_at_c000 = app_state
             .labels
-            .get(&Addr(0xC000))
+            .get(&Location::Offset(0))
             .expect("user label should exist at $C000");
         let has_user = labels_at_c000
             .iter()
@@ -2535,7 +4755,7 @@ mod tests {
     #[test]
     fn test_perform_analysis_preserves_system_labels() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0xC000);
+        app_state.set_origin(Addr(0xC000));
         app_state.raw_data = vec![0xA9, 0x00, 0x85, 0xFB, 0x60];
         app_state.block_types = vec![BlockType::Code; 5];
         app_state.disassemble();
@@ -2543,7 +4763,7 @@ mod tests {
         // Add a system label (simulating loaded from assets)
         app_state
             .labels
-            .entry(Addr(0x00FB))
+            .entry(Location::external_base(Addr(0x00FB)))
             .or_default()
             .push(Label {
                 name: "SYS_LABEL".to_string(),
@@ -2556,7 +4776,7 @@ mod tests {
         // System label should still be preserved
         let labels_at_fb = app_state
             .labels
-            .get(&Addr(0x00FB))
+            .get(&Location::external_base(Addr(0x00FB)))
             .expect("system label should exist at $00FB");
         let has_system = labels_at_fb
             .iter()
@@ -2575,7 +4795,9 @@ mod tests {
         let d020 = Addr(0xD020);
         assert!(app_state.excluded_addresses.contains(&d020));
         assert!(
-            !app_state.labels.contains_key(&d020),
+            !app_state
+                .labels
+                .contains_key(&Location::external_base(d020)),
             "Label for D020 should be excluded"
         );
     }
@@ -2600,13 +4822,13 @@ mod tests {
     #[test]
     fn test_perform_analysis_undo_restores_exact_labels() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0xC000);
+        app_state.set_origin(Addr(0xC000));
         // JSR $C005 ; NOP ; NOP ; RTS
         app_state.raw_data = vec![0x20, 0x05, 0xC0, 0xEA, 0xEA, 0x60];
         app_state.block_types = vec![BlockType::Code; 6];
         // Pre-existing stale auto label at $C003 that analyze() will remove
         app_state.labels.insert(
-            Addr(0xC003),
+            Location::Offset(3),
             vec![Label {
                 name: "s_c003".to_string(),
                 kind: LabelKind::Auto,
@@ -2617,18 +4839,18 @@ mod tests {
 
         let outcome = app_state.perform_analysis();
         app_state.push_command(outcome.command);
-        assert!(app_state.labels.contains_key(&Addr(0xC005)));
-        assert!(!app_state.labels.contains_key(&Addr(0xC003)));
+        assert!(app_state.labels.contains_key(&Location::Offset(5)));
+        assert!(!app_state.labels.contains_key(&Location::Offset(3)));
 
         app_state.undo_last_command();
         assert_eq!(app_state.labels, original_labels);
-        assert!(!app_state.labels.contains_key(&Addr(0xC005)));
+        assert!(!app_state.labels.contains_key(&Location::Offset(5)));
     }
 
     #[test]
     fn test_file_info_unpacked_without_sys_stub() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         app_state.entry_point = Some(Addr(0x8100));
         app_state.raw_data = vec![0xEA; 100];
         let info = app_state.file_info();
@@ -2641,7 +4863,7 @@ mod tests {
     #[test]
     fn test_file_info_with_sys_stub() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         // 10 SYS 2061 (header: $0801: 0B 08 0A 00 9E 20 32 30 36 31 00 00 00)
         app_state.raw_data = vec![
             0x0E, 0x08, 0x0A, 0x00, 0x9E, 0x20, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00,
@@ -2657,7 +4879,7 @@ mod tests {
     #[test]
     fn test_file_info_full_64k() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0000);
+        app_state.set_origin(Addr(0x0000));
         app_state.raw_data = vec![0xEA; 65536];
         let info = app_state.file_info();
         assert_eq!(info.start_addr, Addr(0x0000));
@@ -2668,7 +4890,7 @@ mod tests {
     #[test]
     fn test_is_external_full_64k() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0000);
+        app_state.set_origin(Addr(0x0000));
         app_state.raw_data = vec![0xEA; 65536];
         assert!(!app_state.is_external(Addr(0x0000)));
         assert!(!app_state.is_external(Addr(0x0810)));
@@ -2698,7 +4920,7 @@ mod tests {
                 fs::read(fixture_dir.join(filename)).unwrap_or_else(|e| panic!("{filename}: {e}"));
             let load_addr = u16::from_le_bytes([prg[0], prg[1]]);
             let mut app_state = AppState::new();
-            app_state.origin = Addr(load_addr);
+            app_state.set_origin(Addr(load_addr));
             app_state.raw_data = prg[2..].to_vec();
 
             let info = app_state.file_info();
@@ -2772,7 +4994,7 @@ mod tests {
         // 2. `AppState::file_info()` allocates only the single 64 KB working buffer (1 allocation),
         // and never allocates per spec.
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         app_state.raw_data = vec![0xEA; 512];
         app_state.entropy = Some(app_state.entropy());
 
@@ -2796,7 +5018,7 @@ mod tests {
 
         let mut c64_cbm80 = AppState::new();
         c64_cbm80.settings.system = System::C64;
-        c64_cbm80.origin = Addr(0x8000);
+        c64_cbm80.set_origin(Addr(0x8000));
         c64_cbm80.raw_data = cbm80_buf.clone();
         assert_eq!(
             c64_cbm80.file_info().entry_point,
@@ -2811,7 +5033,7 @@ mod tests {
 
         let mut c64_ultimax = AppState::new();
         c64_ultimax.settings.system = System::C64;
-        c64_ultimax.origin = Addr(0xE000);
+        c64_ultimax.set_origin(Addr(0xE000));
         c64_ultimax.raw_data = ultimax_buf.clone();
         assert_eq!(
             c64_ultimax.file_info().entry_point,
@@ -2823,7 +5045,7 @@ mod tests {
         for non_c64 in [System::Vic20, System::C128, System::Plus4] {
             let mut state_cbm80 = AppState::new();
             state_cbm80.settings.system = non_c64.clone();
-            state_cbm80.origin = Addr(0x8000);
+            state_cbm80.set_origin(Addr(0x8000));
             state_cbm80.raw_data = cbm80_buf.clone();
             assert_eq!(
                 state_cbm80.file_info().entry_point,
@@ -2833,7 +5055,7 @@ mod tests {
 
             let mut state_ultimax = AppState::new();
             state_ultimax.settings.system = non_c64.clone();
-            state_ultimax.origin = Addr(0xE000);
+            state_ultimax.set_origin(Addr(0xE000));
             state_ultimax.raw_data = ultimax_buf.clone();
             assert_eq!(
                 state_ultimax.file_info().entry_point,
@@ -2852,7 +5074,7 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0xFFD2))
+                .get(Location::external_base(Addr(0xFFD2)))
                 .and_then(|e| e.system_comment.as_deref())
                 .is_some(),
             "C64 KERNAL comment at $FFD2 must load by default"
@@ -2875,7 +5097,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xFFD2))
+                .get(Location::external_base(Addr(0xFFD2)))
                 .and_then(|e| e.system_comment.as_deref()),
             None,
             "disabling KERNAL must clear prior $FFD2 system comment"
@@ -2883,7 +5105,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xFFFC))
+                .get(Location::external_base(Addr(0xFFFC)))
                 .and_then(|e| e.system_comment.as_deref()),
             Some("Hardware Reset"),
             "disabling KERNAL must preserve $FFFC hardware vector comment"
@@ -2907,7 +5129,7 @@ mod tests {
         c128.load_system_assets();
         assert_eq!(
             c128.annotations
-                .get(Addr(0xD000))
+                .get(Location::external_base(Addr(0xD000)))
                 .and_then(|e| e.system_comment.as_deref()),
             Some("Sprite 0 X Pos"),
             "disabling KERNAL on C128 must preserve $D000 I/O register comments"
@@ -2918,13 +5140,14 @@ mod tests {
     fn test_create_set_comment_command() {
         let mut app_state = AppState::new();
         let addr = Addr(0x1000);
+        let loc = app_state.addr_to_location_fallback(addr);
 
         let set_cmd =
             app_state.create_set_comment_command(addr, Some("side note"), CommentKind::Side);
         assert_eq!(
             set_cmd,
             Command::SetUserSideComment {
-                address: addr,
+                location: loc,
                 new_comment: Some("side note".to_string()),
                 old_comment: None,
             }
@@ -2936,13 +5159,13 @@ mod tests {
         assert_eq!(
             clear_cmd,
             Command::SetUserSideComment {
-                address: addr,
+                location: loc,
                 new_comment: None,
                 old_comment: Some("side note".to_string()),
             }
         );
         clear_cmd.apply(&mut app_state);
-        assert!(app_state.annotations.get(addr).is_none());
+        assert!(app_state.annotations.get(loc).is_none());
     }
 
     #[test]
@@ -2950,12 +5173,14 @@ mod tests {
         use super::super::types::{XRef, XRefKind};
 
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: STA $FB (85 FB), $1002: STA $FC (85 FC)
         state.raw_data = vec![0x85, 0xFB, 0x85, 0xFC];
         state.block_types = vec![BlockType::Code; 4];
+        let loc_fb = Location::external_base(Addr(0x00FB));
+        let loc_fc = Location::external_base(Addr(0x00FC));
         state.labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -2981,28 +5206,28 @@ mod tests {
         };
 
         let assert_step_0 = |s: &AppState, label: &str| {
-            let fc_labels = s.labels.get(&Addr(0x00FC)).expect(label);
+            let fc_labels = s.labels.get(&loc_fc).expect(label);
             assert_eq!(fc_labels[0].name, "zpa_FC", "{label}");
             assert_eq!(fc_labels[0].kind, LabelKind::Auto, "{label}");
             assert!(
                 s.annotations
-                    .get(Addr(0x00FC))
+                    .get(loc_fc)
                     .and_then(|e| e.address_offset)
                     .is_none(),
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FB))
+                    .get(&loc_fb)
                     .expect("cross-references for $00FB should exist"),
-                &vec![XRef::new(Addr(0x1000), XRefKind::Write)],
+                &vec![XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Write)],
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FC))
+                    .get(&loc_fc)
                     .expect("cross-references for $00FC should exist"),
-                &vec![XRef::new(Addr(0x1002), XRefKind::Write)],
+                &vec![XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Write)],
                 "{label}"
             );
             assert!(has_preamble_fc(s), "{label}");
@@ -3010,21 +5235,21 @@ mod tests {
         };
 
         let assert_step_1 = |s: &AppState, label: &str| {
-            let fc_labels = s.labels.get(&Addr(0x00FC)).expect(label);
+            let fc_labels = s.labels.get(&loc_fc).expect(label);
             assert_eq!(fc_labels[0].name, "temp_fc", "{label}");
             assert_eq!(fc_labels[0].kind, LabelKind::User, "{label}");
             assert!(
                 s.annotations
-                    .get(Addr(0x00FC))
+                    .get(loc_fc)
                     .and_then(|e| e.address_offset)
                     .is_none(),
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FC))
+                    .get(&loc_fc)
                     .expect("cross-references for $00FC should exist"),
-                &vec![XRef::new(Addr(0x1002), XRefKind::Write)],
+                &vec![XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Write)],
                 "{label}"
             );
             assert!(has_preamble_fc(s), "{label}");
@@ -3032,60 +5257,58 @@ mod tests {
         };
 
         let expected_sym = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(loc_fb),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
         let assert_step_2 = |s: &AppState, label: &str| {
             assert!(
-                !s.labels.contains_key(&Addr(0x00FC)),
+                !s.labels.contains_key(&loc_fc),
                 "{label}: user label must be cleared before perform_analysis"
             );
             assert_eq!(
-                s.annotations
-                    .get(Addr(0x00FC))
-                    .and_then(|e| e.address_offset),
+                s.annotations.get(loc_fc).and_then(|e| e.address_offset),
                 Some(expected_sym),
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FB))
+                    .get(&loc_fb)
                     .expect("cross-references for $00FB should exist"),
                 &vec![
-                    XRef::new(Addr(0x1000), XRefKind::Write),
-                    XRef::new(Addr(0x1002), XRefKind::Write),
+                    XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Write),
+                    XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Write),
                 ],
                 "{label}"
             );
-            assert!(!s.cross_refs.contains_key(&Addr(0x00FC)), "{label}");
+            assert!(!s.cross_refs.contains_key(&loc_fc), "{label}");
             assert!(!has_preamble_fc(s), "{label}");
             assert_eq!(operand_at_1002(s), "zp_ptr + 1", "{label}");
         };
 
         let assert_step_3 = |s: &AppState, label: &str| {
-            let fc_labels = s.labels.get(&Addr(0x00FC)).expect(label);
+            let fc_labels = s.labels.get(&loc_fc).expect(label);
             assert_eq!(fc_labels[0].name, "ptr_hi", "{label}");
             assert_eq!(fc_labels[0].kind, LabelKind::User, "{label}");
             assert!(
                 s.annotations
-                    .get(Addr(0x00FC))
+                    .get(loc_fc)
                     .and_then(|e| e.address_offset)
                     .is_none(),
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FB))
+                    .get(&loc_fb)
                     .expect("cross-references for $00FB should exist"),
-                &vec![XRef::new(Addr(0x1000), XRefKind::Write)],
+                &vec![XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Write)],
                 "{label}"
             );
             assert_eq!(
                 s.cross_refs
-                    .get(&Addr(0x00FC))
+                    .get(&loc_fc)
                     .expect("cross-references for $00FC should exist"),
-                &vec![XRef::new(Addr(0x1002), XRefKind::Write)],
+                &vec![XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Write)],
                 "{label}"
             );
             assert!(has_preamble_fc(s), "{label}");
@@ -3154,12 +5377,18 @@ mod tests {
     #[test]
     fn test_apply_global_address_offset_from_site_clears_shadowing_tier1_operand_offset() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: STA $FB (85 FB), $1002: STA $FC (85 FC)
         state.raw_data = vec![0x85, 0xFB, 0x85, 0xFC];
         state.block_types = vec![BlockType::Code; 4];
+        let loc_fa = Location::external_base(Addr(0x00FA));
+        let loc_fb = Location::external_base(Addr(0x00FB));
+        let loc_fc = Location::external_base(Addr(0x00FC));
+        let loc_fd = Location::external_base(Addr(0x00FD));
+        let loc_1000 = Location::Offset(0);
+        let loc_1002 = Location::Offset(2);
         state.labels.insert(
-            Addr(0x00FA),
+            loc_fa,
             vec![Label {
                 name: "alt_base".to_string(),
                 kind: LabelKind::User,
@@ -3167,7 +5396,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -3178,7 +5407,7 @@ mod tests {
         state.undo_stack = UndoStack::new();
 
         let tier1_sym = SymbolicOffset {
-            base: Addr(0x00FA),
+            base: SymbolicOffsetBase::Location(loc_fa),
             offset: 2,
             radix: OffsetRadix::Decimal,
         };
@@ -3192,7 +5421,7 @@ mod tests {
 
         // Apply Tier 2 address_offset on $00FC from site_addr = Some($1002)
         let tier2_sym = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(loc_fb),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
@@ -3201,16 +5430,13 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x1002))
+                .get(loc_1002)
                 .and_then(|e| e.operand_offset)
                 .is_none(),
             "Shadowing Tier 1 operand_offset at $1002 must be cleared"
         );
         assert_eq!(
-            state
-                .annotations
-                .get(Addr(0x00FC))
-                .and_then(|e| e.address_offset),
+            state.annotations.get(loc_fc).and_then(|e| e.address_offset),
             Some(tier2_sym)
         );
         assert_eq!(
@@ -3228,14 +5454,14 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1002))
+                .get(loc_1002)
                 .and_then(|e| e.operand_offset),
             Some(tier1_sym)
         );
         assert!(
             state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(loc_fc)
                 .and_then(|e| e.address_offset)
                 .is_none()
         );
@@ -3254,7 +5480,7 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x1002))
+                .get(loc_1002)
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -3272,13 +5498,13 @@ mod tests {
         // clobbered when setting a Tier 2 `address_offset` on a different target ($00FD) with
         // `site_addr = Some($1000)`!
         let unrelated_tier1 = SymbolicOffset {
-            base: Addr(0x00FA),
+            base: SymbolicOffsetBase::Location(loc_fa),
             offset: 1,
             radix: OffsetRadix::Decimal,
         };
         state.apply_operand_offsets(&[(Addr(0x1000), Some(unrelated_tier1))]);
         let fd_tier2 = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(loc_fb),
             offset: 2,
             radix: OffsetRadix::Decimal,
         };
@@ -3286,7 +5512,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset),
             Some(unrelated_tier1),
             "Unrelated Tier 1 operand_offset targeting $00FB must be preserved when setting Tier 2 on $00FD"
@@ -3294,12 +5520,12 @@ mod tests {
 
         // Multi-update slice where the SECOND target ($00FB) matches $1000's Tier 1 offset still clears it
         let fe_tier2 = SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(loc_fb),
             offset: 3,
             radix: OffsetRadix::Decimal,
         };
         let fb_tier2 = SymbolicOffset {
-            base: Addr(0x00FA),
+            base: SymbolicOffsetBase::Location(loc_fa),
             offset: 1,
             radix: OffsetRadix::Hex,
         };
@@ -3313,22 +5539,25 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset)
                 .is_none(),
             "Multi-update batch must still clear Tier 1 on $1000 when a later target_addr ($00FB) matches"
         );
+        let _ = loc_fd;
     }
 
     #[test]
     fn test_apply_immediate_format_clears_stale_operand_offset_and_preserves_matching() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: LDA #$FF (A9 FF)
         state.raw_data = vec![0xA9, 0xFF];
         state.block_types = vec![BlockType::Code; 2];
+        let loc_c100 = Location::external_base(Addr(0xC100));
+        let loc_1000 = Location::Offset(0);
         state.labels.insert(
-            Addr(0xC100),
+            loc_c100,
             vec![Label {
                 name: "sub_C100".to_string(),
                 kind: LabelKind::User,
@@ -3339,7 +5568,7 @@ mod tests {
         state.undo_stack = UndoStack::new();
 
         let sym = SymbolicOffset {
-            base: Addr(0xC100),
+            base: SymbolicOffsetBase::Location(loc_c100),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
@@ -3355,7 +5584,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset),
             Some(sym)
         );
@@ -3365,7 +5594,7 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -3376,7 +5605,7 @@ mod tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset),
             Some(sym)
         );
@@ -3387,7 +5616,7 @@ mod tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -3396,7 +5625,7 @@ mod tests {
     #[test]
     fn test_parse_symbolic_offset_input_valid_forms_and_radices() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 0x30];
         state.block_types = vec![BlockType::Code; 0x30];
 
@@ -3409,8 +5638,9 @@ mod tests {
             (0x00FD, "loop_var", LabelType::LocalUserDefined),
             (0x1010, "scoped_local", LabelType::LocalUserDefined),
         ] {
+            let loc = state.addr_to_location_fallback(Addr(addr));
             state.labels.insert(
-                Addr(addr),
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -3420,7 +5650,9 @@ mod tests {
         }
         state
             .annotations
-            .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1020)));
+            .update(Location::Offset(0), |e| e.scope = Some(0x20));
+
+        let ext_base = |a: u16| SymbolicOffsetBase::Location(Location::external_base(Addr(a)));
 
         // 1. Decimal positive
         assert_eq!(
@@ -3433,7 +5665,7 @@ mod tests {
                 )
                 .expect("valid zero-page symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x00FB),
+                base: ext_base(0x00FB),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3450,7 +5682,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -16,
                 radix: OffsetRadix::Hex,
             })
@@ -3467,7 +5699,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x0400),
+                base: ext_base(0x0400),
                 offset: 40,
                 radix: OffsetRadix::Hex,
             })
@@ -3484,7 +5716,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x0400),
+                base: ext_base(0x0400),
                 offset: 40,
                 radix: OffsetRadix::Decimal,
             })
@@ -3499,7 +5731,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3527,7 +5759,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3542,7 +5774,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3557,7 +5789,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x0400),
+                base: ext_base(0x0400),
                 offset: 40,
                 radix: OffsetRadix::Decimal,
             })
@@ -3569,7 +5801,7 @@ mod tests {
                 .parse_symbolic_offset_input("+1", Addr(0x00FC), OffsetAddressing::ZeroPage, None)
                 .expect("valid zero-page symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x00FB),
+                base: ext_base(0x00FB),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3584,7 +5816,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: ext_base(0xC100),
                 offset: -16,
                 radix: OffsetRadix::Hex,
             })
@@ -3607,7 +5839,7 @@ mod tests {
                     )
                     .expect("scoped zero-page symbolic offset should parse"),
                 Some(SymbolicOffset {
-                    base: Addr(0x00FD),
+                    base: ext_base(0x00FD),
                     offset: 1,
                     radix: OffsetRadix::Decimal,
                 }),
@@ -3625,7 +5857,7 @@ mod tests {
                     )
                     .expect("valid absolute symbolic offset should parse"),
                 Some(SymbolicOffset {
-                    base: Addr(0x1010),
+                    base: SymbolicOffsetBase::Location(Location::Offset(0x10)),
                     offset: 1,
                     radix: OffsetRadix::Decimal,
                 }),
@@ -3666,7 +5898,7 @@ mod tests {
         let mut state = AppState::new();
         for (addr, name) in [(0x00FB, "zp_ptr"), (0x0100, "stack_tab")] {
             state.labels.insert(
-                Addr(addr),
+                Location::external_base(Addr(addr)),
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -3739,7 +5971,7 @@ mod tests {
                 .parse_symbolic_offset_input("-1", Addr(0x0000), OffsetAddressing::Absolute, None)
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x0001),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0001))),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3749,7 +5981,7 @@ mod tests {
                 .parse_symbolic_offset_input("+1", Addr(0xFFFF), OffsetAddressing::Absolute, None)
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0xFFFE),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xFFFE))),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3788,7 +6020,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x0100),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0100))),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3820,13 +6052,17 @@ mod tests {
         );
 
         // 7. Cross-scope `LocalUserDefined` isolation (`irq_a` at $1000..=$1020 vs `irq_b` at $2000..=$2020)
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0xEA; 0x1030];
+        state.block_types = vec![BlockType::Code; 0x1030];
         for (addr, name, ltype) in [
             (0x1000, "irq_a", LabelType::Subroutine),
             (0x1010, "inner_local", LabelType::LocalUserDefined),
             (0x2000, "irq_b", LabelType::Subroutine),
         ] {
+            let loc = state.addr_to_location_fallback(Addr(addr));
             state.labels.insert(
-                Addr(addr),
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -3836,10 +6072,10 @@ mod tests {
         }
         state
             .annotations
-            .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1020)));
+            .update(Location::Offset(0x0000), |e| e.scope = Some(0x0020));
         state
             .annotations
-            .update(Addr(0x2000), |e| e.scope = Some(Addr(0x2020)));
+            .update(Location::Offset(0x1000), |e| e.scope = Some(0x1020));
 
         // Valid inside owning scope `irq_a` and via `irq_a.inner_local`
         assert_eq!(
@@ -3855,7 +6091,7 @@ mod tests {
                 )
                 .expect("scoped symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x1010),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x0010)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3870,7 +6106,7 @@ mod tests {
                 )
                 .expect("valid absolute symbolic offset should parse"),
             Some(SymbolicOffset {
-                base: Addr(0x1010),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x0010)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3918,7 +6154,7 @@ mod tests {
     #[test]
     fn test_effective_target_at_address_and_in_range_code_modes_and_relative_exclusion() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: A5 FB       LDA $FB          (ZeroPage -> is_zp = true)
         // $1002: B1 FB       LDA ($FB),Y      (IndirectY -> is_zp = true)
         // $1004: BD FF 1F    LDA $1FFF,X      (AbsoluteX -> is_zp = false)
@@ -3940,7 +6176,7 @@ mod tests {
             0xD0, 0xEE, // $1010
         ];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
-        state.annotations.update(Addr(0x100C), |e| {
+        state.annotations.update(Location::Offset(0x000C), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0xC0FF)));
         });
 
@@ -4028,7 +6264,7 @@ mod tests {
     #[test]
     fn test_effective_targets_in_range_address_and_split_tables_backward_scan_and_dedup() {
         let mut state = AppState::new();
-        state.origin = Addr(0x2000);
+        state.set_origin(Addr(0x2000));
         // 1. $2000..=$2005: BlockType::Address (3 words: $C0FF, $C1FF, $C2FF)
         // 2. $2006..=$2009: LoHiAddress Sub-block 1 (2 pairs: $D0FF, $D1FF)
         // 3. $200A..=$200F: LoHiAddress Sub-block 2 (splitter at $200A, 3 pairs: $E0FF, $E1FF, $E2FF)
@@ -4043,12 +6279,12 @@ mod tests {
         block_types.extend(vec![BlockType::LoHiAddress; 10]);
         block_types.extend(vec![BlockType::HiLoAddress; 4]);
         state.block_types = block_types;
-        state.splitters.insert(Addr(0x200A));
+        state.splitters.insert(Location::Offset(0x0A));
 
         // Add a midpoint label `table_hi` on the high-byte half ($200D) of Sub-block 2 to verify
         // standard 6502 `LDA table_hi,X` labels do not split `LoHiAddress` pairing.
         state.labels.insert(
-            Addr(0x200D),
+            Location::Offset(0x0D),
             vec![Label {
                 name: "table_hi".to_string(),
                 kind: LabelKind::User,
@@ -4139,7 +6375,7 @@ mod tests {
     #[test]
     fn test_suggest_symbolic_offset_across_idioms_and_existing_tiers() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: STA $FC (85 FC)
         // $1002: LDA $0428,X (BD 28 04)
         // $1005: LoHiAddress 1 pair ($C0FF -> FF C0)
@@ -4199,9 +6435,9 @@ mod tests {
         );
 
         // 4. Existing Tier 1 overrides heuristic with global = false
-        state.annotations.update(Addr(0x1002), |e| {
+        state.annotations.update(Location::Offset(2), |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0400),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0400))),
                 offset: 40,
                 radix: OffsetRadix::Hex,
             });
@@ -4222,7 +6458,7 @@ mod tests {
     #[test]
     fn test_plain_user_label_validation_rejects_corrupt_syntax_and_normalizes_local_prefixes() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA; 0x30];
         state.block_types = vec![BlockType::Code; 0x30];
         state.insert_typed_user_labels(&[
@@ -4232,7 +6468,7 @@ mod tests {
         ]);
         state
             .annotations
-            .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1020)));
+            .update(Location::Offset(0), |e| e.scope = Some(0x20));
 
         // 1. Corrupt plain global labels (`is_local = false`) rejected by both validator & mutator
         for bad_global in [
@@ -4276,7 +6512,7 @@ mod tests {
                 "apply_user_label_or_address_offset should reject '{bad_global}'"
             );
             assert!(
-                !state.labels.contains_key(&Addr(0x1004)),
+                !state.labels.contains_key(&Location::Offset(4)),
                 "Failed label '{bad_global}' must not mutate state.labels"
             );
         }
@@ -4336,7 +6572,7 @@ mod tests {
                 .expect("valid local label should apply");
             let applied = &state
                 .labels
-                .get(&Addr(0x1004))
+                .get(&Location::Offset(4))
                 .expect("local label should exist at $1004")[0];
             assert_eq!(applied.name, "loop_1");
             assert_eq!(applied.label_type, LabelType::LocalUserDefined);
@@ -4349,7 +6585,7 @@ mod tests {
         state
             .apply_user_label_or_address_offset(Addr(0x1004), "   ", LabelLocality::Global, None)
             .expect("whitespace input should clear label");
-        assert!(!state.labels.contains_key(&Addr(0x1004)));
+        assert!(!state.labels.contains_key(&Location::Offset(4)));
 
         // 6. `validate_user_label_or_address_offset` honors `site_addr` scope for offset expressions
         assert!(
@@ -4448,18 +6684,22 @@ mod tests {
         assert_eq!(
             split_targets[0],
             OperandTargetSite {
+                site_location: Location::Offset(0x4000),
                 site_addr: Addr(0x4000),
                 raw_target: Addr(0x7FFF),
                 is_zero_page_mode: false,
+                second_pair_location: Some(Location::Offset(0x4100)),
                 second_pair_addr: Some(Addr(0x4100)),
             }
         );
         assert_eq!(
             split_targets[255],
             OperandTargetSite {
+                site_location: Location::Offset(0x40FF),
                 site_addr: Addr(0x40FF),
                 raw_target: Addr(0x8FEF),
                 is_zero_page_mode: false,
+                second_pair_location: Some(Location::Offset(0x41FF)),
                 second_pair_addr: Some(Addr(0x41FF)),
             }
         );
@@ -4471,7 +6711,7 @@ mod tests {
                 .parse_symbolic_offset_input_cached(
                     "big_struct",
                     Addr(0x6000),
-                    false,
+                    OffsetAddressing::Absolute,
                     zero_scope,
                     &mut cache,
                 )
@@ -4484,12 +6724,18 @@ mod tests {
             let addr = Addr(addr_u16);
             let scope = state.enclosing_scope_for_address(addr);
             let parsed = state
-                .parse_symbolic_offset_input_cached("big_struct", addr, false, scope, &mut cache)
+                .parse_symbolic_offset_input_cached(
+                    "big_struct",
+                    addr,
+                    OffsetAddressing::Absolute,
+                    scope,
+                    &mut cache,
+                )
                 .expect("cached symbolic offset lookup should succeed");
             assert_eq!(
                 parsed,
                 Some(SymbolicOffset {
-                    base: Addr(0x6000),
+                    base: SymbolicOffsetBase::Location(Location::Offset(0x6000)),
                     offset: (addr_u16 - 0x6000) as i16,
                     radix: OffsetRadix::Decimal,
                 })
@@ -4502,7 +6748,7 @@ mod tests {
     #[test]
     fn test_system_labels_suggest_resolve_and_restore_on_offset_clear() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.all_labels = true;
         state
             .settings
@@ -4514,13 +6760,18 @@ mod tests {
         state.load_system_assets();
         let _ = state.perform_analysis();
 
+        let loc_0400 = Location::external_base(Addr(0x0400));
+        let loc_ff81 = Location::external_base(Addr(0xFF81));
+        let loc_ff84 = Location::external_base(Addr(0xFF84));
+        let loc_ffd2 = Location::external_base(Addr(0xFFD2));
+
         // Unreferenced `$0400` (`SCREEN_MEM`) and `$FF81` (`KERNAL_CINT`) stay out of `state.labels`.
-        assert!(!state.labels.contains_key(&Addr(0x0400)));
-        assert!(!state.labels.contains_key(&Addr(0xFF81)));
+        assert!(!state.labels.contains_key(&loc_0400));
+        assert!(!state.labels.contains_key(&loc_ff81));
         assert_eq!(
             state
                 .labels
-                .get(&Addr(0xFF84))
+                .get(&loc_ff84)
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("KERNAL_IOINIT")
@@ -4537,7 +6788,7 @@ mod tests {
             )
             .expect("label/offset validation should succeed")
             .expect("non-empty clearing action should return command");
-        assert!(!state.labels.contains_key(&Addr(0xFFD2)));
+        assert!(!state.labels.contains_key(&loc_ffd2));
         assert_eq!(
             state.format_symbolic_offset(unref_sym, None, OffsetAddressing::Absolute),
             "KERNAL_CHROUT + 1"
@@ -4629,7 +6880,7 @@ mod tests {
         assert_eq!(
             state
                 .labels
-                .get(&Addr(0xFF84))
+                .get(&loc_ff84)
                 .and_then(|v| v.first())
                 .map(|l| (&l.name as &str, &l.kind)),
             Some(("KERNAL_IOINIT", &LabelKind::System))
@@ -4644,14 +6895,14 @@ mod tests {
         // With `auto_analyze = false`, binding `KERNAL_CHROUT + 1` materializes `KERNAL_CHROUT = $ffd2`
         // for disassembly and reverses cleanly on undo/redo.
         let mut manual = AppState::new();
-        manual.origin = Addr(0x1000);
+        manual.set_origin(Addr(0x1000));
         manual.settings.all_labels = true;
         manual.raw_data = vec![0x20, 0xD3, 0xFF, 0x60]; // JSR $FFD3; RTS
         manual.block_types = vec![BlockType::Code; 4];
         manual.load_system_assets();
         let _ = manual.perform_analysis();
         manual.settings.auto_analyze = false;
-        assert!(!manual.labels.contains_key(&Addr(0xFFD2)));
+        assert!(!manual.labels.contains_key(&loc_ffd2));
 
         let ffd3_sym = manual
             .parse_symbolic_offset_input(
@@ -4673,8 +6924,1660 @@ mod tests {
         assert_eq!(manual_jsr.operand, "KERNAL_CHROUT + 1");
 
         manual.undo_last_command();
-        assert!(!manual.labels.contains_key(&Addr(0xFFD2)));
+        assert!(!manual.labels.contains_key(&loc_ffd2));
         manual.redo_last_command();
-        assert!(manual.labels.contains_key(&Addr(0xFFD2)));
+        assert!(manual.labels.contains_key(&loc_ffd2));
+    }
+
+    #[test]
+    fn test_origin_setter_sync_invariant() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.raw_data = vec![0xEA; 0x100];
+        state.block_types = vec![BlockType::Code; 0x100];
+
+        state.set_origin(Addr(0x1000));
+        assert_eq!(state.origin(), Addr(0x1000));
+        assert_eq!(state.address_map.base_origin, Addr(0x1000));
+
+        // Add a relocated region R1 and user label at Location::Offset(0x40).
+        let region = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x40,
+            file_end: 0x80,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("drive".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let add_cmd = state
+            .create_add_region_command(region)
+            .expect("valid region should build add command");
+        add_cmd.apply(&mut state);
+        state.labels.insert(
+            Location::Offset(0x40),
+            vec![Label {
+                name: "reloc_entry".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+
+        let change_cmd = Command::ChangeOrigin {
+            new_origin: Addr(0x2000),
+            old_origin: state.origin(),
+        };
+        change_cmd.apply(&mut state);
+        assert_eq!(state.origin(), Addr(0x2000));
+        assert_eq!(state.address_map.base_origin, Addr(0x2000));
+        assert_eq!(
+            state.address_map.region_by_id(RegionId(1)).map(|r| r.kind),
+            Some(RegionKind::Relocated {
+                runtime_origin: Addr(0x0334)
+            }),
+            "ChangeOrigin must preserve Relocated runtime_origin"
+        );
+        assert!(
+            state.labels.contains_key(&Location::Offset(0x40)),
+            "ChangeOrigin must keep Location::Offset keys untouched"
+        );
+
+        change_cmd.undo(&mut state);
+        assert_eq!(state.origin(), Addr(0x1000));
+        assert_eq!(state.address_map.base_origin, Addr(0x1000));
+    }
+
+    #[test]
+    fn test_load_system_assets_isolation_and_refresh() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.settings.system = System::C64;
+        state.settings.all_labels = true;
+        state.settings.show_system_comments = true;
+        state
+            .settings
+            .enabled_features
+            .insert("Lower Page".to_string(), true);
+        // Binary starts at $0300, length $0300 -> $0300..$0600 (covers $0334 and $0400).
+        state.set_origin(Addr(0x0300));
+        state.raw_data = vec![0xEA; 0x300];
+        state.block_types = vec![BlockType::Code; 0x300];
+
+        // Add R1 ($0334 overlay at 0x000..0x040), R2 ($0334 at 0x040..0x080),
+        // R3 ($0500, disallow_outward at 0x080..0x0C0), and R4 (NonAddressable at 0x200..0x240).
+        for reg in [
+            AddressRegion {
+                id: RegionId(1),
+                file_start: 0x000,
+                file_end: 0x040,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+            AddressRegion {
+                id: RegionId(2),
+                file_start: 0x040,
+                file_end: 0x080,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+            AddressRegion {
+                id: RegionId(3),
+                file_start: 0x080,
+                file_end: 0x0C0,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0500),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: true,
+                disallow_outward: true,
+            },
+            AddressRegion {
+                id: RegionId(4),
+                file_start: 0x200,
+                file_end: 0x240,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+        ] {
+            let cmd = state
+                .create_add_region_command(reg)
+                .expect("region should be valid");
+            cmd.apply(&mut state);
+        }
+
+        state.load_system_assets();
+
+        // No system labels or system comments inside R1, R2, R3, or R4 offsets.
+        for off in (0x000..0x0C0).chain(0x200..0x240) {
+            let loc = Location::Offset(off);
+            assert!(
+                !state
+                    .labels
+                    .get(&loc)
+                    .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::System)),
+                "region offset {off:#x} must not receive Base system labels"
+            );
+            assert!(
+                state
+                    .annotations
+                    .get(loc)
+                    .and_then(|e| e.system_comment.as_ref())
+                    .is_none(),
+                "region offset {off:#x} must not receive Base system comments"
+            );
+        }
+
+        // ExternalSpace::Isolated(R3) must contain zero host system labels or comments.
+        assert!(
+            state.labels.keys().all(|loc| !matches!(
+                loc,
+                Location::External {
+                    space: ExternalSpace::Isolated(RegionId(3)),
+                    ..
+                }
+            )),
+            "Isolated(R3) must not receive host system labels"
+        );
+        assert!(state.annotations.iter().all(|(loc, e)| {
+            !matches!(
+                loc,
+                Location::External {
+                    space: ExternalSpace::Isolated(RegionId(3)),
+                    ..
+                }
+            ) || e.system_comment.is_none()
+        }));
+
+        // Before covering offset 0x100 ($0400 in Base Space), it has SCREEN_MEM system assets.
+        let off_0400 = Location::Offset(0x100);
+        assert!(
+            state
+                .labels
+                .get(&off_0400)
+                .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::System)),
+            "Base Space $0400 must have system label before overlay covers it"
+        );
+
+        // Cover offset 0x100..0x140 with R5 -> system assets at Offset(0x100) are cleared!
+        let r5 = AddressRegion {
+            id: RegionId(5),
+            file_start: 0x100,
+            file_end: 0x140,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0400),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let add_r5 = state
+            .create_add_region_command(r5)
+            .expect("R5 command should build");
+        add_r5.apply(&mut state);
+        state.push_command(add_r5);
+        assert!(
+            !state
+                .labels
+                .get(&off_0400)
+                .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::System)),
+            "covering Base Space $0400 with R5 must clear system labels at Offset(0x100)"
+        );
+
+        state.undo_last_command();
+        assert!(
+            state
+                .labels
+                .get(&off_0400)
+                .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::System)),
+            "undoing R5 must restore Base Space system labels at Offset(0x100)"
+        );
+    }
+
+    #[test]
+    fn test_create_add_region_command_splits_straddling_scopes_and_collapsed_blocks() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0800));
+        state.raw_data = vec![0xEA; 0x80];
+        state.block_types = vec![BlockType::Code; 0x80];
+        state
+            .annotations
+            .add_scope(
+                Location::Offset(0x10),
+                0x30,
+                &state.address_map,
+                state.raw_data.len(),
+            )
+            .expect("initial test scope should be valid");
+        state.collapsed_blocks.push((0x10, 0x30));
+
+        let region = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x20,
+            file_end: 0x40,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let cmd = state
+            .create_add_region_command(region)
+            .expect("straddling scope/collapsed block should split cleanly");
+        cmd.apply(&mut state);
+        state.push_command(cmd);
+
+        assert_eq!(state.annotations.scopes().get(&0x10), Some(&0x1F));
+        assert_eq!(state.annotations.scopes().get(&0x20), Some(&0x30));
+        assert_eq!(state.collapsed_blocks, vec![(0x10, 0x1F), (0x20, 0x30)]);
+
+        state.undo_last_command();
+        assert_eq!(state.annotations.scopes().get(&0x10), Some(&0x30));
+        assert!(!state.annotations.scopes().contains_key(&0x20));
+        assert_eq!(state.collapsed_blocks, vec![(0x10, 0x30)]);
+    }
+
+    #[test]
+    fn test_create_add_region_rejects_duplicate_pre_label_and_user_label() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0800));
+        state.raw_data = vec![0xEA; 0x80];
+        state.block_types = vec![BlockType::Code; 0x80];
+
+        // 1. Existing user label "stub_src" -> reject region pre_label "stub_src".
+        let set_label = state
+            .create_set_user_label_command(Addr(0x0810), "stub_src", LabelLocality::Global)
+            .expect("label command should succeed");
+        set_label.apply(&mut state);
+
+        let dup_region = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x20,
+            file_end: 0x40,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: Some("stub_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        assert!(
+            state.create_add_region_command(dup_region).is_err(),
+            "region pre_label colliding with user label must fail"
+        );
+
+        // 2. Clear user label, add region with pre_label = "stub_src", then reject user label "stub_src".
+        let clear_label = state
+            .create_set_user_label_command(Addr(0x0810), "", LabelLocality::Global)
+            .expect("clearing label should succeed");
+        clear_label.apply(&mut state);
+
+        let valid_region = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x20,
+            file_end: 0x40,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: Some("stub_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let add_cmd = state
+            .create_add_region_command(valid_region)
+            .expect("region pre_label should succeed once user label is cleared");
+        add_cmd.apply(&mut state);
+
+        assert!(
+            state
+                .create_set_user_label_command(Addr(0x0810), "stub_src", LabelLocality::Global)
+                .is_err(),
+            "user label colliding with existing region pre_label must fail"
+        );
+    }
+
+    #[test]
+    fn test_create_update_region_disallow_outward_migration() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0800));
+        state.raw_data = vec![0xEA; 0x80];
+        state.block_types = vec![BlockType::Code; 0x80];
+
+        let r3 = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x20,
+            file_end: 0x60,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0500),
+            },
+            name: Some("drive".to_string()),
+            pre_label: None,
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        state
+            .create_add_region_command(r3.clone())
+            .expect("add R3 should succeed")
+            .apply(&mut state);
+
+        let iso_loc = Location::External {
+            addr: Addr(0x1800),
+            space: ExternalSpace::Isolated(RegionId(3)),
+        };
+        let base_loc = Location::external_base(Addr(0x1800));
+
+        state.labels.insert(
+            iso_loc,
+            vec![Label {
+                name: "via_port".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state
+            .annotations
+            .update(iso_loc, |e| e.user_side_comment = Some("VIA".to_string()));
+
+        // Toggle disallow_outward = false -> migrates isolated entries to ExternalSpace::Base.
+        let mut r3_open = r3;
+        r3_open.disallow_outward = false;
+        let migrate_cmd = state
+            .create_update_region_command(r3_open.clone())
+            .expect("migrating Isolated(R3) -> Base without conflict should succeed");
+        migrate_cmd.apply(&mut state);
+        state.push_command(migrate_cmd);
+
+        assert!(!state.labels.contains_key(&iso_loc));
+        assert!(state.labels.contains_key(&base_loc));
+        assert!(state.annotations.get(iso_loc).is_none());
+        assert_eq!(
+            state
+                .annotations
+                .get(base_loc)
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("VIA")
+        );
+
+        // Undo restores Isolated(R3).
+        state.undo_last_command();
+        assert!(state.labels.contains_key(&iso_loc));
+        assert!(!state.labels.contains_key(&base_loc));
+        assert_eq!(
+            state
+                .annotations
+                .get(iso_loc)
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("VIA")
+        );
+
+        // Colliding Base label at $1800 produces a clean error without mutating state.
+        state.labels.insert(
+            base_loc,
+            vec![Label {
+                name: "base_1800".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        assert!(
+            state.create_update_region_command(r3_open).is_err(),
+            "colliding Base label at $1800 must fail migration cleanly"
+        );
+    }
+
+    #[test]
+    fn test_create_remove_region_prunes_dangling_state_and_undoes_cleanly() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0800));
+        state.raw_data = vec![0xEA; 0x80];
+        state.block_types = vec![BlockType::Code; 0x80];
+
+        let r3 = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x20,
+            file_end: 0x60,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0500),
+            },
+            name: Some("drive".to_string()),
+            pre_label: Some("drive_src".to_string()),
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        state
+            .create_add_region_command(r3)
+            .expect("add R3 should succeed")
+            .apply(&mut state);
+
+        let iso_loc = Location::External {
+            addr: Addr(0x1800),
+            space: ExternalSpace::Isolated(RegionId(3)),
+        };
+        state.labels.insert(
+            iso_loc,
+            vec![Label {
+                name: "drv_via".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state
+            .annotations
+            .update(iso_loc, |e| e.user_side_comment = Some("VIA".to_string()));
+        state.user_excluded_addresses.insert(iso_loc);
+        state.annotations.update(Location::Offset(0x02), |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(3)));
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(3)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+
+        let remove_cmd = state
+            .create_remove_region_command(RegionId(3))
+            .expect("remove R3 should build cleanup batch");
+        remove_cmd.apply(&mut state);
+        state.push_command(remove_cmd);
+
+        assert!(state.address_map.region_by_id(RegionId(3)).is_none());
+        assert!(!state.labels.contains_key(&iso_loc));
+        assert!(state.annotations.get(iso_loc).is_none());
+        assert!(!state.user_excluded_addresses.contains(&iso_loc));
+        assert!(state.annotations.get(Location::Offset(0x02)).is_none());
+
+        state.undo_last_command();
+        assert!(state.address_map.region_by_id(RegionId(3)).is_some());
+        assert!(state.labels.contains_key(&iso_loc));
+        assert!(state.annotations.get(iso_loc).is_some());
+        assert!(state.user_excluded_addresses.contains(&iso_loc));
+        let restored = state
+            .annotations
+            .get(Location::Offset(0x02))
+            .expect("restored annotation must exist");
+        assert_eq!(
+            restored.target_region,
+            Some(TargetSpace::Region(RegionId(3)))
+        );
+        assert_eq!(
+            restored.operand_offset.map(|s| s.base),
+            Some(SymbolicOffsetBase::PreLabel(RegionId(3)))
+        );
+    }
+
+    #[test]
+    fn test_create_remove_region_restores_base_system_labels_with_isolated_state() {
+        use super::super::address_map::RegionKind;
+        use super::super::types::XRefKind;
+
+        let mut state = AppState::new();
+        state.settings.system = System::C64;
+        state.settings.all_labels = true;
+        state
+            .settings
+            .enabled_features
+            .insert("Lower Page".to_string(), true);
+        state.set_origin(Addr(0x03E0));
+        state.raw_data = vec![0xEA; 0x40];
+        state.block_types = vec![BlockType::Code; 0x40];
+        state.load_system_assets();
+
+        // `$0400` is offset 0x20 from `$03E0` and should have a C64 system label initially.
+        let screen_loc = Location::Offset(0x20);
+        assert!(
+            state
+                .labels
+                .get(&screen_loc)
+                .is_some_and(|ls| ls.iter().any(|l| l.kind == LabelKind::System)),
+            "C64 Base Space $0400 must start with a system label"
+        );
+
+        let r3 = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x10,
+            file_end: 0x30,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0500),
+            },
+            name: Some("drive".to_string()),
+            pre_label: Some("drive_src".to_string()),
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        let add_cmd = state
+            .create_add_region_command(r3)
+            .expect("add R3 covering $0400 should succeed");
+        add_cmd.apply(&mut state);
+        assert!(
+            !state.labels.contains_key(&screen_loc),
+            "adding R3 over $0400 must clear Base Space system label"
+        );
+
+        // Seed Isolated(R3) label + pre_label_xrefs so SetAnalysisData runs inside remove batch.
+        let iso_loc = Location::External {
+            addr: Addr(0x1800),
+            space: ExternalSpace::Isolated(RegionId(3)),
+        };
+        state.labels.insert(
+            iso_loc,
+            vec![Label {
+                name: "drv_via".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.pre_label_xrefs.insert(
+            RegionId(3),
+            vec![XRef::new_with_offset(Addr(0x03E0), 0, XRefKind::Read)],
+        );
+
+        let remove_cmd = state
+            .create_remove_region_command(RegionId(3))
+            .expect("remove R3 should build cleanup batch");
+        remove_cmd.apply(&mut state);
+        state.push_command(remove_cmd);
+
+        assert!(!state.labels.contains_key(&iso_loc));
+        assert!(!state.pre_label_xrefs.contains_key(&RegionId(3)));
+        assert!(
+            state
+                .labels
+                .get(&screen_loc)
+                .is_some_and(|ls| ls.iter().any(|l| l.kind == LabelKind::System)),
+            "removing R3 with Isolated state must still restore Base Space $0400 system label"
+        );
+
+        state.undo_last_command();
+        assert!(state.labels.contains_key(&iso_loc));
+        assert!(state.pre_label_xrefs.contains_key(&RegionId(3)));
+        assert!(
+            !state.labels.contains_key(&screen_loc),
+            "undoing remove R3 must strip Base Space $0400 system label again"
+        );
+    }
+
+    #[test]
+    fn test_disallow_outward_migration_preserves_system_labels_and_rejects_all_field_conflicts() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state.settings.system = System::C64;
+        state.settings.all_labels = true;
+        state
+            .settings
+            .enabled_features
+            .insert("Lower Page".to_string(), true);
+        state.set_origin(Addr(0x0800));
+        state.raw_data = vec![0xEA; 0x80];
+        state.block_types = vec![BlockType::Code; 0x80];
+
+        let r3 = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x20,
+            file_end: 0x60,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0500),
+            },
+            name: Some("drive".to_string()),
+            pre_label: None,
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        state
+            .create_add_region_command(r3.clone())
+            .expect("add R3 should succeed")
+            .apply(&mut state);
+        state.load_system_assets();
+
+        let iso_loc = Location::External {
+            addr: Addr(0x0400),
+            space: ExternalSpace::Isolated(RegionId(3)),
+        };
+        let base_loc = Location::external_base(Addr(0x0400));
+
+        // Base already has a C64 Lower Page System label at $0400; Isolated has a User label.
+        let initial_sys_name = state
+            .labels
+            .get(&base_loc)
+            .and_then(|ls| ls.iter().find(|l| l.kind == LabelKind::System))
+            .map(|l| l.name.clone())
+            .expect("C64 Lower Page must populate system label at External($0400)");
+        state.labels.insert(
+            iso_loc,
+            vec![Label {
+                name: "drv_buf".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.annotations.update(iso_loc, |e| {
+            e.immediate_format = Some(ImmediateFormat::Hex);
+        });
+        state.annotations.update(base_loc, |e| {
+            e.immediate_format = Some(ImmediateFormat::Binary);
+        });
+
+        let mut r3_open = r3;
+        r3_open.disallow_outward = false;
+        assert!(
+            state.create_update_region_command(r3_open.clone()).is_err(),
+            "distinct immediate_format on destination must reject migration"
+        );
+
+        // Also verify operand_offset, enum_usage, and target_region conflict detection.
+        state
+            .annotations
+            .update(base_loc, |e| e.immediate_format = None);
+        state
+            .annotations
+            .update(iso_loc, |e| e.immediate_format = None);
+        state
+            .annotations
+            .update(iso_loc, |e| e.enum_usage = Some("Colors".to_string()));
+        state
+            .annotations
+            .update(base_loc, |e| e.enum_usage = Some("Other".to_string()));
+        assert!(
+            state.create_update_region_command(r3_open.clone()).is_err(),
+            "distinct enum_usage on destination must reject migration"
+        );
+
+        state.annotations.update(iso_loc, |e| e.enum_usage = None);
+        state.annotations.update(base_loc, |e| e.enum_usage = None);
+        state.annotations.update(iso_loc, |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::Offset(0)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+        state.annotations.update(base_loc, |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::Offset(0)),
+                offset: 2,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+        assert!(
+            state.create_update_region_command(r3_open.clone()).is_err(),
+            "distinct operand_offset on destination must reject migration"
+        );
+
+        state
+            .annotations
+            .update(iso_loc, |e| e.operand_offset = None);
+        state
+            .annotations
+            .update(base_loc, |e| e.operand_offset = None);
+        state
+            .annotations
+            .update(iso_loc, |e| e.target_region = Some(TargetSpace::Base));
+        state.annotations.update(base_loc, |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(3)))
+        });
+        assert!(
+            state.create_update_region_command(r3_open.clone()).is_err(),
+            "distinct target_region on destination must reject migration"
+        );
+
+        // Clear conflict -> migration preserves the System label alongside drv_buf (User).
+        state
+            .annotations
+            .update(iso_loc, |e| e.target_region = None);
+        state
+            .annotations
+            .update(base_loc, |e| e.target_region = None);
+        let cmd = state
+            .create_update_region_command(r3_open)
+            .expect("non-conflicting migration with System label on destination must succeed");
+        cmd.apply(&mut state);
+        state.push_command(cmd);
+
+        let merged = state
+            .labels
+            .get(&base_loc)
+            .expect("destination must contain merged labels");
+        assert!(
+            merged
+                .iter()
+                .any(|l| l.name == initial_sys_name && l.kind == LabelKind::System)
+        );
+        assert!(
+            merged
+                .iter()
+                .any(|l| l.name == "drv_buf" && l.kind == LabelKind::User)
+        );
+
+        state.undo_last_command();
+        let base_restored = state
+            .labels
+            .get(&base_loc)
+            .expect("undo must restore destination System label");
+        assert_eq!(base_restored.len(), 1);
+        assert_eq!(base_restored[0].name, initial_sys_name);
+        assert!(state.labels.contains_key(&iso_loc));
+    }
+
+    #[test]
+    fn test_symbolic_offset_pre_label_suggest_parse_and_format() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        // Base [0, 4) @ $0801: LDA $0804,X (BD 04 08), NOP -> physical R1 start is $0805!
+        // R1 [4, 8) @ $0334: pre_label = "stub_src", RTS
+        // R2 [8, 12) @ $0334: (ambiguous overlay)
+        state.raw_data = vec![
+            0xBD, 0x04, 0x08, 0xEA, // Base [0, 4) @ $0801..=$0804
+            0x60, 0xEA, 0xEA, 0xEA, // R1 [4, 8) @ $0334 (phys $0805)
+            0x60, 0xEA, 0xEA, 0xEA, // R2 [8, 12) @ $0334
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 8,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R1".to_string()),
+                    pre_label: Some("stub_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 8,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        // 1. Suggests `stub_src - 1` for LDA $0804,X at $0801
+        let suggestion = state.suggest_symbolic_offset(
+            Some(Addr(0x0801)),
+            Addr(0x0804),
+            OffsetAddressing::Absolute,
+        );
+        assert_eq!(suggestion.expression, "stub_src - 1");
+
+        // 2. Parses `stub_src - 1` into SymbolicOffsetBase::PreLabel(R1) and formats back
+        let parsed = state
+            .parse_symbolic_offset_input(
+                "stub_src - 1",
+                Addr(0x0804),
+                OffsetAddressing::Absolute,
+                None,
+            )
+            .expect("stub_src - 1 must parse")
+            .expect("non-zero offset");
+        assert_eq!(parsed.base, SymbolicOffsetBase::PreLabel(RegionId(1)));
+        assert_eq!(parsed.offset, -1);
+        assert_eq!(
+            state.format_symbolic_offset(parsed, Some(Addr(0x0801)), OffsetAddressing::Absolute),
+            "stub_src - 1"
+        );
+
+        // 3. Rejects ambiguous numeric base `$0334`
+        let ambig_err = state.parse_symbolic_offset_input(
+            "$0334 + 1",
+            Addr(0x0335),
+            OffsetAddressing::Absolute,
+            None,
+        );
+        assert!(ambig_err.is_err(), "Ambiguous numeric base $0334 must fail");
+
+        // 4. finalize_symbolic_mutation_batch with auto_analyze = false must NOT materialize host
+        //    system_labels onto Isolated external locations
+        state.settings.auto_analyze = false;
+        state.system_labels.insert(
+            Addr(0x0400),
+            vec![Label {
+                name: "SCREEN_MEM".to_string(),
+                kind: LabelKind::System,
+                label_type: LabelType::Predefined,
+            }],
+        );
+        let iso_400 = Location::external_isolated(Addr(0x0400), RegionId(1));
+        state.apply_operand_offsets(&[(
+            Addr(0x0801),
+            Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(iso_400),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            }),
+        )]);
+        assert!(
+            !state.labels.contains_key(&iso_400),
+            "Isolated location must not receive Base host system labels"
+        );
+    }
+
+    #[test]
+    fn test_resolve_vice_pc_from_memory_does_not_read_past_exclusive_span_end() {
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        // Base [0..2), R1 [2..4) @ $0334 ([A9 11]), R2 [4..6) @ $0400 ([FF FF]),
+        // R3 [6..8) @ $0334 ([A9 11]), R4 [8..10) @ $0500 ([22 33]).
+        // R1 and R3 contain identical bytes `[A9, 11]`; only the byte at `span_end` differs.
+        let raw = vec![0xEA, 0xEA, 0xA9, 0x11, 0xFF, 0xFF, 0xA9, 0x11, 0x22, 0x33];
+        state.load_binary(Addr(0x0800), raw).expect("load fixture");
+        state.block_types = vec![BlockType::Code; 10];
+        for (id, start, end, origin) in [
+            (1, 2, 4, 0x0334),
+            (2, 4, 6, 0x0400),
+            (3, 6, 8, 0x0334),
+            (4, 8, 10, 0x0500),
+        ] {
+            state
+                .create_add_region_command(AddressRegion {
+                    id: RegionId(id),
+                    file_start: start,
+                    file_end: end,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(origin),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                })
+                .expect("add region")
+                .apply(&mut state);
+        }
+
+        // Live RAM at $0334 has `[A9, 11, 22]`. Because `span_end` is exclusive, R3 must NOT
+        // read `raw_data[8]` (`0x22` in R4), so R1 and R3 must tie 2/2 as Ambiguous.
+        let res = state.resolve_vice_pc_from_memory(Addr(0x0334), 0x0334, &[0xA9, 0x11, 0x22]);
+        assert_eq!(
+            res,
+            VicePcResolution::Ambiguous {
+                status: "Ambiguous PC ($0334: R1 / R3)".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_disallow_outward_true_to_false_migrates_exclusions_and_symbolic_offsets_and_undoes() {
+        use crate::commands::Command;
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        // Base [0..10) @ $0800; R1 [10..20) @ $0334 with disallow_outward = true.
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 20])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 20];
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 10,
+            file_end: 20,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: true,
+        };
+        state
+            .create_add_region_command(r1.clone())
+            .expect("add R1")
+            .apply(&mut state);
+
+        let iso_0802 = Location::external_isolated(Addr(0x0802), RegionId(1));
+        let iso_0805 = Location::external_isolated(Addr(0x0805), RegionId(1));
+        state.user_excluded_addresses.insert(iso_0802);
+        state.annotations.update(Location::Offset(10), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(iso_0802),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+        state.annotations.update(iso_0805, |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(iso_0802),
+                offset: 3,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+
+        let mut r1_open = r1;
+        r1_open.disallow_outward = false;
+        let cmd = state
+            .create_update_region_command(r1_open)
+            .expect("update R1 disallow_outward -> false");
+        cmd.apply(&mut state);
+
+        // Excluded address & offset bases migrated from Isolated(R1) -> Base Offset(2) / Offset(5).
+        assert!(
+            !state.user_excluded_addresses.contains(&iso_0802)
+                && state.user_excluded_addresses.contains(&Location::Offset(2)),
+            "user_excluded_addresses must migrate from Isolated(R1) to Base Offset(2)"
+        );
+        assert_eq!(
+            state
+                .annotations
+                .get(Location::Offset(10))
+                .and_then(|e| e.operand_offset)
+                .map(|s| s.base),
+            Some(SymbolicOffsetBase::Location(Location::Offset(2)))
+        );
+        assert!(
+            state.annotations.get(iso_0805).is_none(),
+            "old Isolated key must be cleared"
+        );
+        let migrated_sym = state
+            .annotations
+            .get(Location::Offset(5))
+            .and_then(|e| e.address_offset)
+            .expect("address_offset must migrate to Base Offset(5)");
+        assert_eq!(
+            migrated_sym.base,
+            SymbolicOffsetBase::Location(Location::Offset(2))
+        );
+
+        // Undo must restore Isolated(R1) state cleanly.
+        if let Command::Batch(ref cmds) = cmd {
+            for c in cmds.iter().rev() {
+                c.undo(&mut state);
+            }
+        } else {
+            cmd.undo(&mut state);
+        }
+        assert!(
+            state.user_excluded_addresses.contains(&iso_0802)
+                && !state.user_excluded_addresses.contains(&Location::Offset(2))
+        );
+        assert!(state.annotations.get(iso_0805).is_some());
+    }
+
+    #[test]
+    fn test_non_addressable_region_removes_contained_scope() {
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 24])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 24];
+        state
+            .annotations
+            .add_scope(
+                Location::Offset(8),
+                12,
+                &state.address_map,
+                state.raw_data.len(),
+            )
+            .expect("scope in Base Space");
+
+        let cmd = state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 6,
+                file_end: 16,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("create NonAddressable region");
+        cmd.apply(&mut state);
+
+        assert!(
+            state.annotations.scopes().is_empty(),
+            "scope inside NonAddressable region must be removed"
+        );
+    }
+
+    #[test]
+    fn test_resolve_vice_pc_from_memory_prefers_higher_match_ratio() {
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        // R1 [0..4) @ $0334 (exact 4-byte match `[A9, 11, A2, 22]`)
+        // R2 [4..20) @ $0334 (16-byte region with 5 matching bytes and 11 mismatches)
+        let mut raw = vec![0xA9, 0x11, 0xA2, 0x22];
+        raw.extend_from_slice(&[0xA9, 0x11, 0xA2, 0x22, 0xEA]);
+        raw.extend_from_slice(&[0x00; 11]);
+        state.load_binary(Addr(0x0800), raw).expect("load fixture");
+        state.block_types = vec![BlockType::Code; 20];
+        for (id, s, e) in [(1, 0, 4), (2, 4, 20)] {
+            state
+                .create_add_region_command(AddressRegion {
+                    id: RegionId(id),
+                    file_start: s,
+                    file_end: e,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                })
+                .expect("add region")
+                .apply(&mut state);
+        }
+
+        let mut live = vec![0xFF; 16];
+        live[0..4].copy_from_slice(&[0xA9, 0x11, 0xA2, 0x22]);
+        live[4] = 0xEA;
+        let res = state.resolve_vice_pc_from_memory(Addr(0x0334), 0x0334, &live);
+        assert_eq!(
+            res,
+            VicePcResolution::Unique(0),
+            "4/4 (100%) match in R1 must beat 5/16 match in R2"
+        );
+    }
+
+    #[test]
+    fn test_resolve_addr_in_same_space_base_and_relocated_and_errors() {
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x30])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 0x30];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0x10,
+                file_end: 0x20,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 0x20,
+                file_end: 0x24,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R2")
+            .apply(&mut state);
+
+        // Base space gap [0x00..0x10)
+        assert_eq!(
+            state.resolve_addr_in_same_space(0x02, Addr(0x080F)),
+            Ok(0x0F)
+        );
+        assert!(
+            state
+                .resolve_addr_in_same_space(0x02, Addr(0x07FF))
+                .is_err_and(|e| e.contains("before binary origin"))
+        );
+        assert!(
+            state
+                .resolve_addr_in_same_space(0x02, Addr(0x0830))
+                .is_err_and(|e| e.contains("exceeds binary end"))
+        );
+        assert!(
+            state
+                .resolve_addr_in_same_space(0x02, Addr(0x0810))
+                .is_err_and(|e| e.contains("Address Region boundaries"))
+        );
+
+        // Relocated region R1 [0x10..0x20) mapped to $0334..=$0343
+        assert_eq!(
+            state.resolve_addr_in_same_space(0x10, Addr(0x0334)),
+            Ok(0x10)
+        );
+        assert_eq!(
+            state.resolve_addr_in_same_space(0x10, Addr(0x0343)),
+            Ok(0x1F)
+        );
+        assert!(
+            state
+                .resolve_addr_in_same_space(0x10, Addr(0x0344))
+                .is_err_and(|e| e.contains("outside region R1 ($0334-$0343)"))
+        );
+
+        // Non-addressable region R2
+        assert!(
+            state
+                .resolve_addr_in_same_space(0x20, Addr(0x0820))
+                .is_err_and(|e| e.contains("non-addressable"))
+        );
+    }
+
+    #[test]
+    fn test_create_update_scope_command_range_label_undo_and_validation() {
+        use crate::state::RegionKind;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x30])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 0x30];
+        state
+            .create_add_scope_command(0x04, 0x08)
+            .expect("add initial scope")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_scope_command(0x10, 0x14)
+            .expect("add second scope")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0x20,
+                file_end: 0x28,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+
+        // 1. No-op returns command = None.
+        let noop = state
+            .create_update_scope_command(0x04, 0x04, 0x08, &ScopeLabelUpdate::Unchanged)
+            .expect("noop update");
+        assert!(noop.command.is_none());
+        assert_eq!(noop.start_addr, Addr(0x0804));
+        assert_eq!(noop.end_addr, Addr(0x0808));
+
+        // 2. End-only update preserves existing label at old_start.
+        let end_only = state
+            .create_update_scope_command(0x04, 0x04, 0x0A, &ScopeLabelUpdate::Unchanged)
+            .expect("end-only update");
+        let cmd_end = end_only.command.expect("should produce AddScope command");
+        cmd_end.apply(&mut state);
+        assert_eq!(state.annotations.scopes().get(&0x04), Some(&0x0A));
+        assert_eq!(state.labels[&Location::Offset(0x04)][0].name, "scope_0804");
+        cmd_end.undo(&mut state);
+        assert_eq!(state.annotations.scopes().get(&0x04), Some(&0x08));
+
+        // 3. Moving start + setting label creates an atomic Command::Batch that undoes cleanly.
+        let move_and_label = state
+            .create_update_scope_command(
+                0x04,
+                0x02,
+                0x0C,
+                &ScopeLabelUpdate::Set(Some("main_loop".to_string())),
+            )
+            .expect("move and label update");
+        assert_eq!(move_and_label.start_addr, Addr(0x0802));
+        assert_eq!(move_and_label.end_addr, Addr(0x080C));
+        let cmd_batch = move_and_label.command.expect("should produce Batch");
+        cmd_batch.apply(&mut state);
+        assert!(!state.annotations.scopes().contains_key(&0x04));
+        assert_eq!(state.annotations.scopes().get(&0x02), Some(&0x0C));
+        assert_eq!(state.labels[&Location::Offset(0x02)][0].name, "main_loop");
+        cmd_batch.undo(&mut state);
+        assert_eq!(state.annotations.scopes().get(&0x04), Some(&0x08));
+        assert!(!state.annotations.scopes().contains_key(&0x02));
+        assert!(!state.labels.contains_key(&Location::Offset(0x02)));
+
+        // 4. Moving start with Unchanged auto-generates scope_XXXX when unlabeled,
+        //    or keeps existing label when target already has one.
+        let move_unlabeled = state
+            .create_update_scope_command(0x04, 0x03, 0x08, &ScopeLabelUpdate::Unchanged)
+            .expect("move to unlabeled start");
+        let cmd_unlabeled = move_unlabeled.command.expect("batch expected");
+        cmd_unlabeled.apply(&mut state);
+        assert_eq!(state.labels[&Location::Offset(0x03)][0].name, "scope_0803");
+        cmd_unlabeled.undo(&mut state);
+
+        state
+            .create_set_user_label_command_at(
+                Location::Offset(0x02),
+                "existing_entry",
+                LabelLocality::Global,
+            )
+            .expect("set label at 0x02")
+            .apply(&mut state);
+        let move_labeled = state
+            .create_update_scope_command(0x04, 0x02, 0x08, &ScopeLabelUpdate::Unchanged)
+            .expect("move to already labeled start");
+        let cmd_labeled = move_labeled.command.expect("move command");
+        cmd_labeled.apply(&mut state);
+        assert_eq!(
+            state.labels[&Location::Offset(0x02)][0].name,
+            "existing_entry"
+        );
+        cmd_labeled.undo(&mut state);
+
+        // 5. Validation errors: inverted, overlap, region boundary, duplicate label, invalid label.
+        assert!(
+            state
+                .create_update_scope_command(0x04, 0x09, 0x08, &ScopeLabelUpdate::Unchanged)
+                .is_err_and(|e| e.contains("invalid"))
+        );
+        assert!(
+            state
+                .create_update_scope_command(0x04, 0x04, 0x10, &ScopeLabelUpdate::Unchanged)
+                .is_err_and(|e| e.contains("overlaps"))
+        );
+        assert!(
+            state
+                .create_update_scope_command(0x04, 0x04, 0x22, &ScopeLabelUpdate::Unchanged)
+                .is_err_and(|e| e.contains("Address Region boundaries"))
+        );
+        assert!(
+            state
+                .create_update_scope_command(
+                    0x04,
+                    0x04,
+                    0x08,
+                    &ScopeLabelUpdate::Set(Some("scope_0810".to_string()))
+                )
+                .is_err_and(|e| e.contains("already exists"))
+        );
+        assert!(
+            state
+                .create_update_scope_command(
+                    0x04,
+                    0x04,
+                    0x08,
+                    &ScopeLabelUpdate::Set(Some("1bad".to_string()))
+                )
+                .is_err_and(|e| e.contains("Invalid label"))
+        );
+    }
+
+    #[test]
+    fn test_default_scope_label_avoids_overlay_collision() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0801), vec![0xEA; 0x40])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 0x40];
+        for (id, s, e) in [(1, 0x10, 0x20), (2, 0x20, 0x30)] {
+            state
+                .create_add_region_command(AddressRegion {
+                    id: RegionId(id),
+                    file_start: s,
+                    file_end: e,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                })
+                .expect("add region")
+                .apply(&mut state);
+        }
+
+        state
+            .create_add_scope_command(0x10, 0x18)
+            .expect("scope in R1")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_scope_command(0x20, 0x28)
+            .expect("scope in R2 at same runtime address must disambiguate")
+            .command
+            .apply(&mut state);
+
+        assert_eq!(state.labels[&Location::Offset(0x10)][0].name, "scope_0334");
+        assert_eq!(
+            state.labels[&Location::Offset(0x20)][0].name,
+            "scope_0334_r2"
+        );
+    }
+
+    #[test]
+    fn test_update_region_excludes_system_labels_prunes_dangling_and_migrates_new_bounds() {
+        use super::super::address_map::RegionKind;
+
+        // (a) `true -> false` migration with `user_excluded_addresses` at C64 `$D020` clears C64 system label and restores on Undo.
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x8D, 0x20, 0xD0, 0x60, 0xEA, 0xEA])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 6];
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0,
+            file_end: 4,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: Some("stub_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: true,
+        };
+        state
+            .create_add_region_command(r1.clone())
+            .expect("add R1")
+            .apply(&mut state);
+
+        let iso_d020 = Location::external_isolated(Addr(0xD020), RegionId(1));
+        let base_d020 = Location::external_base(Addr(0xD020));
+        state.user_excluded_addresses.insert(iso_d020);
+
+        let mut r1_open = r1;
+        r1_open.disallow_outward = false;
+        let open_cmd = state
+            .create_update_region_command(r1_open)
+            .expect("toggle disallow_outward false");
+        open_cmd.apply(&mut state);
+        state.push_command(open_cmd);
+        assert!(state.user_excluded_addresses.contains(&base_d020));
+        assert!(state.excluded_addresses.contains(&Addr(0xD020)));
+        assert!(!state.labels.contains_key(&base_d020));
+
+        state.undo_last_command();
+        assert!(state.user_excluded_addresses.contains(&iso_d020));
+        assert!(!state.user_excluded_addresses.contains(&base_d020));
+
+        // (b) Clearing `pre_label` / converting to `NonAddressable` prunes PreLabel + TargetSpace::Region + Isolated and restores on Undo.
+        let iso_1800 = Location::external_isolated(Addr(0x1800), RegionId(1));
+        state.annotations.update(Location::Offset(4), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(1)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+            e.target_region = Some(TargetSpace::Region(RegionId(1)));
+        });
+        state.annotations.update(Location::Offset(0), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(iso_1800),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+        let r1_na = AddressRegion {
+            id: RegionId(1),
+            file_start: 0,
+            file_end: 4,
+            kind: RegionKind::NonAddressable,
+            name: None,
+            pre_label: None,
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        let na_cmd = state
+            .create_update_region_command(r1_na)
+            .expect("convert R1 to NonAddressable");
+        na_cmd.apply(&mut state);
+        state.push_command(na_cmd);
+        let updated_r1 = state.address_map.region_by_id(RegionId(1)).expect("R1");
+        assert!(!updated_r1.disallow_inward && !updated_r1.disallow_outward);
+        assert!(
+            state
+                .annotations
+                .get(Location::Offset(4))
+                .is_none_or(|e| e.operand_offset.is_none() && e.target_region.is_none())
+        );
+        assert!(
+            state
+                .annotations
+                .get(Location::Offset(0))
+                .is_none_or(|e| e.operand_offset.is_none())
+        );
+        state.undo_last_command();
+        assert!(
+            state
+                .annotations
+                .get(Location::Offset(4))
+                .and_then(|e| e.target_region)
+                == Some(TargetSpace::Region(RegionId(1)))
+        );
+
+        // (c) `false -> true` combined with resize migrates externals referenced by `new` bounds (not `old`).
+        let mut s2 = AppState::new();
+        // [0..4): STA $1800; [4..8): STA $1801
+        s2.load_binary(
+            Addr(0x0800),
+            vec![0x8D, 0x00, 0x18, 0x60, 0x8D, 0x01, 0x18, 0x60],
+        )
+        .expect("load fixture");
+        s2.block_types = vec![BlockType::Code; 8];
+        let r_move = AddressRegion {
+            id: RegionId(1),
+            file_start: 0,
+            file_end: 4,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        s2.create_add_region_command(r_move.clone())
+            .expect("add R1")
+            .apply(&mut s2);
+        s2.perform_analysis();
+        s2.create_set_user_label_command_at(
+            Location::external_base(Addr(0x1800)),
+            "old_ext",
+            LabelLocality::Global,
+        )
+        .expect("label 1800")
+        .apply(&mut s2);
+        s2.create_set_user_label_command_at(
+            Location::external_base(Addr(0x1801)),
+            "new_ext",
+            LabelLocality::Global,
+        )
+        .expect("label 1801")
+        .apply(&mut s2);
+
+        let mut r_moved_iso = r_move;
+        r_moved_iso.file_start = 4;
+        r_moved_iso.file_end = 8;
+        r_moved_iso.disallow_outward = true;
+        s2.create_update_region_command(r_moved_iso)
+            .expect("move R1 to [4..8) with disallow_outward=true")
+            .apply(&mut s2);
+        assert!(
+            s2.labels
+                .contains_key(&Location::external_base(Addr(0x1800))),
+            "old span external $1800 must stay in Base Space"
+        );
+        assert!(
+            s2.labels
+                .contains_key(&Location::external_isolated(Addr(0x1801), RegionId(1))),
+            "new span external $1801 must migrate to Isolated(R1)"
+        );
+    }
+
+    #[test]
+    fn test_validate_target_region_pin_rejects_isolated_and_non_addressable() {
+        use super::super::address_map::RegionKind;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 24])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 24];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: true,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 8,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0400),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: true,
+            })
+            .expect("add R2")
+            .apply(&mut state);
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(3),
+                file_start: 12,
+                file_end: 16,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R3")
+            .apply(&mut state);
+
+        assert!(
+            state
+                .validate_target_region_pin(
+                    Location::Offset(0),
+                    Some(TargetSpace::Region(RegionId(1)))
+                )
+                .is_err_and(|e| e.contains("inward-isolated"))
+        );
+        assert!(
+            state
+                .validate_target_region_pin(Location::Offset(8), Some(TargetSpace::Base))
+                .is_err_and(|e| e.contains("outward-isolated"))
+        );
+        assert!(
+            state
+                .validate_target_region_pin(
+                    Location::Offset(0),
+                    Some(TargetSpace::Region(RegionId(3)))
+                )
+                .is_err_and(|e| e.contains("non-addressable"))
+        );
+        assert!(
+            state
+                .validate_target_region_pin(Location::Offset(12), Some(TargetSpace::Base))
+                .is_err_and(|e| e.contains("non-addressable"))
+        );
+        assert!(
+            state
+                .validate_target_region_pin(
+                    Location::Offset(0),
+                    Some(TargetSpace::Region(RegionId(2)))
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_resolve_addr_in_same_space_supports_wrapped_base_origin_and_multi_byte_scope_end() {
+        let mut state = AppState::new();
+        // 16 bytes @ $FFF0: [0..4) NonAddressable header, [4..16) Base Space ($FFF4..$FFFF, wraps past $FFFF at len=16 -> $FFF4..=$FFFF, or test len=24 -> $FFF0 + 16 = $0000..$0007).
+        let mut raw = vec![0x00; 4];
+        // Base Space at offset 4 ($FFF4): JMP $0002 (3 bytes at offset 4..=6) .. NOPs .. RTS
+        raw.extend_from_slice(&[0xEA; 16]);
+        // Wait: 16 bytes at offset 4..20: offset 4=$FFF4 .. offset 15=$FFFF, offset 16=$0000 .. offset 19=$0003.
+        raw.extend_from_slice(&[0x4C, 0x00, 0x00, 0x60]);
+        state.load_binary(Addr(0xFFF0), raw).expect("load wrapped");
+        state.block_types = vec![BlockType::Code; 24];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 4,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add NA")
+            .apply(&mut state);
+
+        // Wrapped Base Space $0002 corresponds to offset 18 inside [4..24).
+        let off = state
+            .resolve_addr_in_same_space(4, Addr(0x0002))
+            .expect("wrapped Base Space address must resolve");
+        assert_eq!(off, 18);
+
+        // Scope ending inside the 3-byte `JMP $0000` instruction at offsets 20..=22.
+        state
+            .create_add_scope_command(16, 22)
+            .expect("add scope ending on multi-byte instruction")
+            .command
+            .apply(&mut state);
+        state.disassemble();
+
+        let jmp_idx = state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(20))
+            .expect("JMP line at offset 20");
+        assert_eq!(state.scope_for_disassembly_index(jmp_idx), Some(16));
     }
 }

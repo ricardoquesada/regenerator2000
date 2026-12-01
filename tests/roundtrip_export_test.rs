@@ -17,8 +17,12 @@
 //! (not failed).
 
 use regenerator2000_core::exporter::{verify_all_assemblers, verify_roundtrip};
-use regenerator2000_core::state::{AppState, Assembler};
+use regenerator2000_core::state::{
+    Addr, AddressMap, AddressRegion, AppState, Assembler, BlockType, GlobalConfigUpdate, Location,
+    ProjectSaveContext, RegionId, RegionKind, TargetSpace,
+};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Helper: Load a PRG file and set up an `AppState` suitable for verification.
 /// Returns the `AppState` with disassembly populated.
@@ -70,34 +74,6 @@ fn verify_project_all_assemblers(proj_path: &str) {
             "{} roundtrip failed for {proj_path}: {}",
             r.assembler, r.message
         );
-    }
-}
-
-/// Check if an assembler is available by trying to run it.
-#[allow(dead_code)]
-fn assembler_available(asm: Assembler) -> bool {
-    use std::process::Command;
-    match asm {
-        Assembler::Tass64 => Command::new("64tass")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false),
-        Assembler::Acme => Command::new("acme")
-            .arg("--version")
-            .output()
-            // ACME prints version to stderr and exits 0 or 1 depending on version
-            .is_ok(),
-        Assembler::Ca65 => Command::new("cl65")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false),
-        Assembler::Kick => Command::new("java")
-            .arg("-version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false),
     }
 }
 
@@ -171,7 +147,7 @@ fn test_roundtrip_test_dispatch_table_project_all_assemblers() {
 fn test_cli_verify_test_text_project() {
     let proj_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/6502/test_text.regen2000proj");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_regenerator2000"))
+    let output = Command::new(env!("CARGO_BIN_EXE_regenerator2000"))
         .arg("--verify")
         .arg(&proj_path)
         .output()
@@ -189,6 +165,104 @@ fn test_cli_verify_test_text_project() {
         output.status.success(),
         "regenerator2000 --verify failed for {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
         proj_path.display()
+    );
+    assert!(
+        stdout.contains("All roundtrip verifications passed."),
+        "Unexpected --verify output:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn test_cli_verify_v2_multi_region_project() {
+    let mut state = AppState::new();
+    state.set_origin(Addr(0x0801));
+    // [0..6)   Base ($0801): LDA $0807,X (BD 07 08 -> R1 PreLabel), JSR $0334 (20 34 03 -> R1)
+    // [6..10)  R1 ($0334):   LDA #$01 (A9 01), JMP $0334 (4C 34 03) -> wait: 2+3=5 bytes!
+    // Adjust offsets:
+    //   [0..7)   Base ($0801): LDA $0808,X (BD 08 08), JSR $0334 (20 34 03), RTS (60) -> phys R1 = $0808
+    //   [7..12)  R1 ($0334):   LDA #$01 (A9 01), JMP $0334 (4C 34 03)
+    //   [12..17) R2 ($0334):   LDA #$02 (A9 02), JMP $0334 (4C 34 03)
+    //   [17..20) R3 (NonAddressable): DE AD BE
+    state.raw_data = vec![
+        0xBD, 0x08, 0x08, 0x20, 0x34, 0x03, 0x60, 0xA9, 0x01, 0x4C, 0x34, 0x03, 0xA9, 0x02, 0x4C,
+        0x34, 0x03, 0xDE, 0xAD, 0xBE,
+    ];
+    state.block_types = vec![BlockType::Code; state.raw_data.len()];
+    state.address_map = AddressMap::try_new(
+        Addr(0x0801),
+        vec![
+            AddressRegion {
+                id: RegionId(1),
+                file_start: 7,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("r1".to_string()),
+                pre_label: Some("r1_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+            AddressRegion {
+                id: RegionId(2),
+                file_start: 12,
+                file_end: 17,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("r2".to_string()),
+                pre_label: Some("r2_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+            AddressRegion {
+                id: RegionId(3),
+                file_start: 17,
+                file_end: 20,
+                kind: RegionKind::NonAddressable,
+                name: Some("na_pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            },
+        ],
+        state.raw_data.len(),
+    )
+    .expect("valid address map");
+    state.annotations.update(Location::Offset(3), |e| {
+        e.target_region = Some(TargetSpace::Region(RegionId(1)));
+    });
+    state.perform_analysis();
+
+    let proj_path = std::env::temp_dir().join(format!(
+        "regen2000_cli_verify_v2_regions_{}.regen2000proj",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&proj_path);
+    state.project_path = Some(proj_path.clone());
+    state
+        .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+        .expect("save v2 multi-region project should succeed");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_regenerator2000"))
+        .arg("--verify")
+        .arg(&proj_path)
+        .output()
+        .expect("failed to execute regenerator2000 --verify");
+
+    let _ = std::fs::remove_file(&proj_path);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if !output.status.success() && stderr.contains("No assemblers found") {
+        println!("Skipping CLI --verify v2 test: no assemblers installed");
+        return;
+    }
+
+    assert!(
+        output.status.success(),
+        "regenerator2000 --verify failed for v2 multi-region project:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("All roundtrip verifications passed."),
@@ -234,7 +308,7 @@ fn test_roundtrip_sprmux32_all_assemblers() {
 #[test]
 fn test_roundtrip_synthetic_code() {
     let mut state = AppState::new();
-    state.origin = regenerator2000_core::state::Addr(0x0801);
+    state.set_origin(Addr(0x0801));
     // LDA #$00; STA $D020; STA $D021; RTS
     state.raw_data = vec![
         0xA9, 0x00, // LDA #$00
@@ -242,7 +316,7 @@ fn test_roundtrip_synthetic_code() {
         0x8D, 0x21, 0xD0, // STA $D021
         0x60, // RTS
     ];
-    state.block_types = vec![regenerator2000_core::state::BlockType::Code; state.raw_data.len()];
+    state.block_types = vec![BlockType::Code; state.raw_data.len()];
     state.disassemble();
 
     for asm in Assembler::all() {
@@ -268,10 +342,8 @@ fn test_roundtrip_synthetic_code() {
 
 #[test]
 fn test_roundtrip_synthetic_mixed_code_data() {
-    use regenerator2000_core::state::BlockType;
-
     let mut state = AppState::new();
-    state.origin = regenerator2000_core::state::Addr(0xC000);
+    state.set_origin(Addr(0xC000));
     state.raw_data = vec![
         0xA9, 0x01, // LDA #$01
         0x8D, 0x20, 0xD0, // STA $D020
@@ -315,10 +387,8 @@ fn test_roundtrip_synthetic_mixed_code_data() {
 
 #[test]
 fn test_roundtrip_synthetic_data_words() {
-    use regenerator2000_core::state::BlockType;
-
     let mut state = AppState::new();
-    state.origin = regenerator2000_core::state::Addr(0x0800);
+    state.set_origin(Addr(0x0800));
     state.raw_data = vec![
         0xA9, 0x42, // LDA #$42
         0x60, // RTS

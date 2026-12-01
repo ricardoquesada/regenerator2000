@@ -191,5 +191,5 @@ Start VICE with `x64 -binarymonitor my_program.prg`, launch Regenerator 2000 wit
 /// details | How do I connect an AI assistant via MCP?
     type: question
 
-Start Regenerator 2000 with `--mcp-server` (HTTP/SSE on port `3000`, live alongside the TUI) or `--mcp-server-stdio` (headless subprocess), then register `http://127.0.0.1:3000/mcp` in Claude Code or Antigravity. See [MCP Integration](mcp.md) for all 29 tools and analysis skills.
+Start Regenerator 2000 with `--mcp-server` (HTTP/SSE on port `3000`, live alongside the TUI) or `--mcp-server-stdio` (headless subprocess), then register `http://127.0.0.1:3000/mcp` in Claude Code or Antigravity. See [MCP Integration](mcp.md) for all 33 tools and analysis skills.
 ///

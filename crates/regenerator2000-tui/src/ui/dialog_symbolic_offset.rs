@@ -10,7 +10,7 @@ use crate::action_handlers::disassembly_handler::{
     SymbolicOffsetSubmission, validate_symbolic_offset_submission,
 };
 use crate::state::actions::AppAction;
-use crate::state::{Addr, AddrSpan, AppState};
+use crate::state::{Addr, AddrSpan, AppState, Location, OffsetSpan};
 use crate::ui::scoped_input::{ScopeLock, ScopedInputEvent, ScopedInputModal};
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::UIState;
@@ -26,10 +26,16 @@ const HINT_TEXT: &str =
 pub struct SymbolicOffsetDialogParams<'input> {
     /// Referencing instruction or table-entry address for an operand site, or `None` for global items.
     pub site_address: Option<Addr>,
+    /// Canonical [`Location`] of the referencing instruction or table entry, when editing Tier 1.
+    pub site_location: Option<Location>,
     /// Primary effective target address under edit.
     pub target_address: Addr,
+    /// Optional canonical target [`Location`] when disambiguating an operand or Tier 2 target.
+    pub target_location: Option<Location>,
     /// Optional inclusive address span for visual-selection edits.
     pub address_range: Option<AddrSpan>,
+    /// Optional inclusive [`OffsetSpan`] byte range for visual-selection edits.
+    pub offset_range: Option<OffsetSpan>,
     /// Initial expression or base symbol text pre-populated in the single-line input.
     pub initial_input: &'input str,
     /// `true` selects Tier 2 (`address_offset`) globally; `false` selects Tier 1 (`operand_offset`) at the site.
@@ -47,10 +53,16 @@ pub struct SymbolicOffsetDialog {
     pub(crate) modal: ScopedInputModal,
     /// Referencing instruction or table-entry address for an operand site, or `None` for global items.
     pub site_address: Option<Addr>,
+    /// Canonical [`Location`] of the referencing instruction or table entry.
+    pub site_location: Option<Location>,
     /// Primary effective target address under edit.
     pub target_address: Addr,
+    /// Optional canonical target [`Location`].
+    pub target_location: Option<Location>,
     /// Optional inclusive address span for visual-selection edits.
     pub address_range: Option<AddrSpan>,
+    /// Optional inclusive [`OffsetSpan`] byte range for visual-selection edits.
+    pub offset_range: Option<OffsetSpan>,
     /// `true` applies Tier 2 (`address_offset`) globally, while `false` applies Tier 1
     /// (`operand_offset`) at the site.
     pub is_global: bool,
@@ -70,8 +82,11 @@ impl SymbolicOffsetDialog {
         Self {
             modal: ScopedInputModal::new(Some(params.initial_input), scope_lock),
             site_address: params.site_address,
+            site_location: params.site_location,
             target_address: params.target_address,
+            target_location: params.target_location,
             address_range: params.address_range,
+            offset_range: params.offset_range,
             is_global: params.lock_global || params.is_global,
             is_zero_page_mode: params.is_zero_page_mode,
         }
@@ -148,8 +163,11 @@ impl Widget for SymbolicOffsetDialog {
                 let address_range = self.address_range.map(|span| (span.start, span.end));
                 let submission = SymbolicOffsetSubmission {
                     site_address: self.site_address,
+                    site_location: self.site_location,
                     target_address: self.target_address,
+                    target_location: self.target_location,
                     address_range,
+                    offset_range: self.offset_range,
                     input: &expr,
                     is_global: effective_global,
                     is_zero_page_mode: self.is_zero_page_mode,
@@ -162,8 +180,11 @@ impl Widget for SymbolicOffsetDialog {
                 self.modal.error_message = None;
                 WidgetResult::Action(AppAction::ApplySymbolicOffset {
                     site_address: self.site_address,
+                    site_location: self.site_location,
                     target_address: self.target_address,
+                    target_location: self.target_location,
                     address_range,
+                    offset_range: self.offset_range,
                     input: expr,
                     is_global: effective_global,
                     is_zero_page_mode: self.is_zero_page_mode,
@@ -181,14 +202,14 @@ impl Widget for SymbolicOffsetDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{BlockType, Label, LabelKind, LabelType};
+    use crate::state::{BlockType, Label, LabelKind, LabelType, Location};
     use crate::ui::scoped_input::test_support::DialogHarness;
     use crossterm::event::{KeyCode, KeyModifiers};
 
     fn state_with_zp_ptr() -> AppState {
         let mut app_state = AppState::new();
         app_state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -203,8 +224,11 @@ mod tests {
         let mut h = DialogHarness::new(
             SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
                 site_address: Some(Addr(0x1020)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 initial_input: "",
                 is_global: false,
                 lock_global: false,
@@ -232,8 +256,11 @@ mod tests {
         let mut locked = DialogHarness::new(
             SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
                 site_address: None,
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 initial_input: "zp_ptr + 1",
                 is_global: true,
                 lock_global: true,
@@ -254,7 +281,7 @@ mod tests {
     fn test_symbolic_offset_dialog_non_destructive_validation_and_closes_dialog() {
         let mut app_state = state_with_zp_ptr();
         app_state.labels.insert(
-            Addr(0x0100),
+            Location::external_base(Addr(0x0100)),
             vec![Label {
                 name: "table_0100".to_string(),
                 kind: LabelKind::User,
@@ -264,8 +291,11 @@ mod tests {
         let mut h = DialogHarness::new(
             SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
                 site_address: Some(Addr(0x1020)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 initial_input: "",
                 is_global: false,
                 lock_global: false,
@@ -296,8 +326,11 @@ mod tests {
         h.type_str("zp_ptr + 1");
         let expected_action = AppAction::ApplySymbolicOffset {
             site_address: Some(Addr(0x1020)),
+            site_location: None,
             target_address: Addr(0x00FC),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: "zp_ptr + 1".to_string(),
             is_global: false,
             is_zero_page_mode: true,
@@ -310,8 +343,11 @@ mod tests {
     fn test_symbolic_offset_dialog_ignores_ctrl_j_m_o_newlines() {
         let sanitized = SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
             site_address: Some(Addr(0x1020)),
+            site_location: None,
             target_address: Addr(0x00FC),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             initial_input: "zp_ptr\r\n + 1",
             is_global: false,
             lock_global: false,
@@ -323,8 +359,11 @@ mod tests {
         let mut h = DialogHarness::new(
             SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
                 site_address: Some(Addr(0x1020)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 initial_input: "",
                 is_global: false,
                 lock_global: false,
@@ -348,8 +387,11 @@ mod tests {
             h.key(KeyCode::Enter),
             WidgetResult::Action(AppAction::ApplySymbolicOffset {
                 site_address: Some(Addr(0x1020)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: None,
+                offset_range: None,
                 input: "zp_ptr + 1".to_string(),
                 is_global: false,
                 is_zero_page_mode: true,
@@ -360,7 +402,7 @@ mod tests {
     #[test]
     fn test_symbolic_offset_dialog_range_render_and_inline_error_footer() {
         let mut app_state = state_with_zp_ptr();
-        app_state.origin = Addr(0x2000);
+        app_state.set_origin(Addr(0x2000));
         app_state.raw_data = vec![0x85, 0xFC, 0xEA, 0xEA, 0x85, 0xFC];
         app_state.block_types = vec![BlockType::Code; 6];
         app_state.disassemble();
@@ -368,11 +410,14 @@ mod tests {
         let mut h = DialogHarness::new(
             SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
                 site_address: Some(Addr(0x2000)),
+                site_location: None,
                 target_address: Addr(0x00FC),
+                target_location: None,
                 address_range: Some(AddrSpan {
                     start: Addr(0x2000),
                     end: Addr(0x2005),
                 }),
+                offset_range: Some(OffsetSpan { start: 0, end: 5 }),
                 initial_input: "",
                 is_global: false,
                 lock_global: false,

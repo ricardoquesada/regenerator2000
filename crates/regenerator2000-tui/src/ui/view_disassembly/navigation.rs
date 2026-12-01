@@ -313,7 +313,7 @@ pub fn jump_to_user_input(
 mod tests {
     use super::*;
     use crate::theme::Theme;
-    use regenerator2000_core::disassembler::DisassemblyLine;
+    use regenerator2000_core::disassembler::{DisassemblyLine, DisassemblyLineKind};
     use regenerator2000_core::state::Addr;
 
     fn make_multiline_test_app_state() -> AppState {
@@ -331,6 +331,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         let line1 = DisassemblyLine {
             address: Addr(0x1001),
@@ -345,6 +348,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(1),
+            region_id: None,
         };
         app_state.disassembly = vec![line0, line1];
         app_state
@@ -410,6 +416,9 @@ mod tests {
                 target_address: None,
                 external_label_address: None,
                 is_collapsed: false,
+                kind: DisassemblyLineKind::Instruction,
+                file_offset: Some(i),
+                region_id: None,
             });
         }
         let mut ui_state = UIState::new(Theme::default());
@@ -457,6 +466,13 @@ mod tests {
                 target_address: None,
                 external_label_address: None,
                 is_collapsed: false,
+                kind: if is_sep {
+                    DisassemblyLineKind::Blank
+                } else {
+                    DisassemblyLineKind::Instruction
+                },
+                file_offset: if is_sep { None } else { Some(i) },
+                region_id: None,
             });
         }
 

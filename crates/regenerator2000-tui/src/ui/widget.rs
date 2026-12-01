@@ -7,9 +7,9 @@ use crate::ui_state::UIState;
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// Outcome returned by widget key and mouse event handlers.
 #[derive(Debug, PartialEq)]
@@ -69,6 +69,107 @@ pub fn create_dialog_block<'title>(title: &'title str, theme: &Theme) -> Block<'
         .title_top(Line::from("[x]").alignment(Alignment::Right))
         .border_style(Style::default().fg(theme.dialog_border))
         .style(Style::default().bg(theme.dialog_bg).fg(theme.dialog_fg))
+}
+
+/// Strips whitespace and an optional leading `'$'` prefix from a hex address input.
+#[must_use]
+pub(crate) fn strip_hex_prefix(raw: &str) -> &str {
+    raw.trim().trim_start_matches('$')
+}
+
+/// Parses a 16-bit hexadecimal address string (with optional leading `'$'`).
+pub(crate) fn parse_hex_u16(raw: &str, field_name: &str) -> Result<u16, String> {
+    let trimmed = strip_hex_prefix(raw);
+    if trimmed.is_empty() {
+        return Err(format!(
+            "{field_name} cannot be empty (expected 4-digit hex)"
+        ));
+    }
+    u16::from_str_radix(trimmed, 16)
+        .map_err(|_| format!("Invalid {field_name} '{raw}' (expected 16-bit hexadecimal)"))
+}
+
+/// Advances or rewinds focus circularly across `fields`.
+///
+/// Returns `current` unchanged if `fields` is empty.
+#[must_use]
+pub(crate) fn step_focus<T: PartialEq + Copy>(fields: &[T], current: T, delta: isize) -> T {
+    if fields.is_empty() {
+        return current;
+    }
+    let Some(pos) = fields.iter().position(|&f| f == current) else {
+        return fields[0];
+    };
+    let len = fields.len();
+    let next = if delta >= 0 {
+        (pos + delta.cast_unsigned()) % len
+    } else {
+        let step = delta.unsigned_abs() % len;
+        (pos + len - step) % len
+    };
+    fields[next]
+}
+
+/// Descriptor for one button in a centered modal button row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DialogButton<'label> {
+    pub label: &'label str,
+    pub active: bool,
+    pub focused_fg: Color,
+    pub unfocused_fg: Color,
+}
+
+/// Terminal text-input cursor anchor inside a rendered dialog row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CursorTarget {
+    pub row_area: Rect,
+    pub col_offset: u16,
+}
+
+/// Renders a centered row of [`DialogButton`] entries separated by spaces.
+pub(crate) fn render_dialog_buttons(
+    f: &mut Frame,
+    area: Rect,
+    ui_state: &UIState,
+    buttons: &[DialogButton<'_>],
+) {
+    let theme = &ui_state.theme;
+    let mut spans = Vec::with_capacity(buttons.len().saturating_mul(2));
+    for (idx, btn) in buttons.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("   "));
+        }
+        let style = if btn.active {
+            Style::default()
+                .fg(btn.focused_fg)
+                .bg(theme.menu_selected_bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(btn.unfocused_fg)
+        };
+        spans.push(Span::styled(btn.label, style));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
+        area,
+    );
+}
+
+/// Places the blinking terminal cursor within `row_area` at `col_offset` clamped to its right edge.
+pub(crate) fn place_dialog_cursor(f: &mut Frame, cursor_target: Option<CursorTarget>) {
+    if let Some(CursorTarget {
+        row_area,
+        col_offset,
+    }) = cursor_target
+        && row_area.width > 0
+        && row_area.height > 0
+    {
+        let cursor_x = row_area
+            .x
+            .saturating_add(col_offset)
+            .min(row_area.right().saturating_sub(1));
+        f.set_cursor_position((cursor_x, row_area.y));
+    }
 }
 
 #[cfg(test)]

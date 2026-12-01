@@ -1,9 +1,9 @@
 //! Right-pane hexadecimal and PETSCII/screencode byte inspector widget.
 
-use crate::state::{AppState, HexdumpViewMode};
+use crate::state::{Addr, AppState, HexdumpViewMode, Location};
 use crate::ui::navigable::{
     AlignedGridRange, Navigable, SelectionExtend, VisualMode, compute_scroll_offset,
-    handle_nav_input, is_mouse_selection_extend, jump_to_disassembly_at_address,
+    handle_nav_input, is_mouse_selection_extend, jump_to_disassembly_at_location,
     right_pane_mouse_inner_area, sync_pane_to_disassembly,
 };
 use crate::ui::widget::{Widget, WidgetResult};
@@ -15,7 +15,39 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem};
-use regenerator2000_core::navigation::disassembly_selection_addr_span;
+use regenerator2000_core::disassembler::{DisassemblyLine, DisassemblyLineKind};
+use regenerator2000_core::navigation::{
+    disassembly_selection_addr_span, sync_hex_pane_from_disassembly,
+};
+
+/// Resolves the physical binary [`Addr`] to sync companion panes to for `line`, returning `None`
+/// for external equates, non-region zero-byte delimiters, or offsets beyond `$FFFF`.
+#[must_use]
+pub(crate) fn disassembly_line_sync_addr(
+    app_state: &AppState,
+    line: &DisassemblyLine,
+) -> Option<Addr> {
+    if line.external_label_address.is_some() {
+        return None;
+    }
+    let off = if let Some(off) = app_state.line_offset(line) {
+        off
+    } else if let Some(rid) = line.region_id
+        && let Some(region) = app_state.address_map.region_by_id(rid)
+    {
+        match line.kind {
+            DisassemblyLineKind::RegionStart(_)
+            | DisassemblyLineKind::PreLabel(_)
+            | DisassemblyLineKind::HeaderComment => region.file_start,
+            DisassemblyLineKind::RegionEnd(_) => region.file_end.saturating_sub(1),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    (usize::from(app_state.origin().0) + off < 0x10000)
+        .then(|| app_state.address_map.physical_addr(off))
+}
 
 /// Immediately mirror the hex cursor / selection into the disassembly view's
 /// `cursor_index` / `selection_start`.  Called eagerly from every input handler so
@@ -264,7 +296,6 @@ impl Widget for HexDumpView {
         let bytes_per_row = grid.stride;
         let max_col = bytes_per_row - 1;
         let origin = grid.origin;
-        let aligned_origin = grid.aligned_origin;
         let total_rows = grid.item_count();
 
         // Clamp column cursor when switching from 16-col to 8-col mode
@@ -281,14 +312,9 @@ impl Widget for HexDumpView {
             && app_state.system_config.sync_hex_dump
             && ui_state.selection_start.is_none()
             && let Some(dline) = app_state.disassembly.get(ui_state.cursor_index)
-            && dline.external_label_address.is_none()
         {
-            let addr = dline.address.0 as usize;
-            if addr >= aligned_origin {
-                let row = (addr - aligned_origin) / bytes_per_row;
-                ui_state.hex_cursor_index = row.min(total_rows.saturating_sub(1));
-                ui_state.hex_col_cursor = (addr - aligned_origin) % bytes_per_row;
-            }
+            let sync_target = disassembly_line_sync_addr(app_state, dline);
+            sync_hex_pane_from_disassembly(app_state, &mut ui_state.core, sync_target);
         }
 
         let offset = compute_scroll_offset(
@@ -551,7 +577,12 @@ impl Widget for HexDumpView {
                     + ui_state.hex_col_cursor.min(max_col);
                 grid.clamped_addr(cursor_addr)
                     .map_or(WidgetResult::Ignored, |addr| {
-                        jump_to_disassembly_at_address(app_state, ui_state, addr)
+                        let offset = usize::from(addr.0).saturating_sub(grid.origin);
+                        jump_to_disassembly_at_location(
+                            app_state,
+                            ui_state,
+                            Location::Offset(offset),
+                        )
                     })
             }
             _ => WidgetResult::Ignored,
@@ -566,7 +597,7 @@ impl Widget for HexDumpView {
 
 #[cfg(test)]
 mod tests {
-    use super::{HexDumpView, sync_hex_to_disassembly};
+    use super::{HexDumpView, disassembly_line_sync_addr, sync_hex_to_disassembly};
     use crate::theme::Theme;
     use crate::ui::widget::{Widget, WidgetResult};
     use crate::ui_state::{ActivePane, RightPane, UIState};
@@ -574,8 +605,12 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
+    use regenerator2000_core::disassembler::{DisassemblyLine, DisassemblyLineKind};
     use regenerator2000_core::state::project::Label;
-    use regenerator2000_core::state::{Addr, AppState, Assembler, BlockType, LabelKind, LabelType};
+    use regenerator2000_core::state::{
+        Addr, AddressRegion, AppState, Assembler, BlockType, LabelKind, LabelType, Location,
+        RegionId, RegionKind,
+    };
     use regenerator2000_core::view_state::CoreViewState;
 
     /// Regression test for: hex-dump right-arrow at the last column of a row
@@ -593,7 +628,7 @@ mod tests {
         // --- Build AppState ---
         // Origin $3A00; 48 bytes of identical data → emitted as one .fill block.
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x3A00);
+        app_state.set_origin(Addr(0x3A00));
         app_state.raw_data = vec![0x98u8; 48];
         app_state.block_types = vec![BlockType::DataByte; 48];
 
@@ -603,7 +638,7 @@ mod tests {
         // winner of the "first address >= target" third pass.
         app_state
             .labels
-            .entry(Addr(0x989A))
+            .entry(Location::external_base(Addr(0x989A)))
             .or_default()
             .push(Label {
                 name: "s_external_routine".to_string(),
@@ -805,7 +840,7 @@ mod tests {
     #[test]
     fn test_hexdump_empty_binary_ignores_shift_arrow_selection() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         let mut ui_state = UIState::new(Theme::default());
         ui_state.active_pane = ActivePane::HexDump;
         ui_state.right_pane = RightPane::HexDump16;
@@ -834,9 +869,11 @@ mod tests {
         app_state.settings.assembler = Assembler::Kick;
         // Collapsed block covers $2000..=$200F, and scope covers $2010..=$201F (closing `}` at $2020).
         app_state.collapsed_blocks.push((0, 15));
-        app_state.annotations.update(Addr(0x2010), |entry| {
-            entry.scope = Some(Addr(0x201F));
-        });
+        app_state
+            .annotations
+            .update(Location::Offset(0x10), |entry| {
+                entry.scope = Some(0x1F);
+            });
         app_state.disassemble();
 
         let collapsed_index = app_state
@@ -953,5 +990,115 @@ mod tests {
         assert_eq!(ui_state.hex_col_cursor, 5);
         assert_eq!(ui_state.hex_selection_start, Some(0));
         assert_eq!(ui_state.hex_selection_start_col, 4);
+    }
+
+    #[test]
+    fn test_hexdump_enter_jumps_to_relocated_offset_not_base_space() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 32])
+            .expect("load 32-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 32];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 16,
+                file_end: 32,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0800),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add relocated R1 @ $0800")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.active_pane = ActivePane::HexDump;
+        ui_state.right_pane = RightPane::HexDump16;
+        // Row 1, col 0 = physical $0810 = file_offset 16 inside R1 ($0800).
+        ui_state.hex_cursor_index = 1;
+        ui_state.hex_col_cursor = 0;
+
+        let res = HexDumpView.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(res, WidgetResult::Handled);
+        assert_eq!(ui_state.active_pane, ActivePane::Disassembly);
+        let landed = &app_state.disassembly[ui_state.cursor_index];
+        assert_eq!(landed.file_offset, Some(16));
+        assert_eq!(landed.region_id, Some(RegionId(1)));
+    }
+
+    #[test]
+    fn test_disassembly_line_sync_addr_uses_physical_storage_on_region_banners() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x30])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 0x30];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0x20,
+                file_end: 0x28,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("rel".to_string()),
+                pre_label: Some("rel_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut app_state);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 0x28,
+                file_end: 0x30,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R2")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let find_line = |pred: &dyn Fn(&DisassemblyLine) -> bool| {
+            app_state
+                .disassembly
+                .iter()
+                .find(|l| pred(l))
+                .expect("expected line")
+        };
+
+        let r1_start =
+            find_line(&|l| matches!(l.kind, DisassemblyLineKind::RegionStart(id) if id.0 == 1));
+        assert_eq!(
+            disassembly_line_sync_addr(&app_state, r1_start),
+            Some(Addr(0x0820))
+        );
+        let r1_end =
+            find_line(&|l| matches!(l.kind, DisassemblyLineKind::RegionEnd(id) if id.0 == 1));
+        assert_eq!(
+            disassembly_line_sync_addr(&app_state, r1_end),
+            Some(Addr(0x0827))
+        );
+        let r2_banner = find_line(&|l| {
+            l.region_id.is_some_and(|r| r.0 == 2)
+                && matches!(l.kind, DisassemblyLineKind::HeaderComment)
+        });
+        assert_eq!(
+            disassembly_line_sync_addr(&app_state, r2_banner),
+            Some(Addr(0x0828))
+        );
     }
 }

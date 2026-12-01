@@ -6,7 +6,7 @@
 //! (`[render_start, render_end)`) and uses 1-line placeholders outside the viewport to preserve
 //! [`ratatui::widgets::ListState`] scroll offsets.
 
-use crate::state::{Addr, AppState, BlockItem, BlockType};
+use crate::state::{AppState, BlockItem, BlockType, RegionKind};
 use crate::ui::navigable::{self, Navigable, handle_nav_input};
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::{ActivePane, AppAction, UIState};
@@ -16,6 +16,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem};
+use regenerator2000_core::disassembler::DisassemblyLineKind;
 
 /// Side-pane widget that displays memory blocks, manual splitters, and lexical scopes.
 pub struct BlocksView;
@@ -31,26 +32,86 @@ impl BlocksView {
         ui_state.blocks_list_state.select(Some(index));
         ui_state.blocks_selected_index = Some(index);
 
-        let (target_addr, line_idx) = match block_item {
-            BlockItem::Block { start, .. } => {
-                let idx = app_state.disassembly.iter().position(|line| {
-                    line.address == *start && (!line.bytes.is_empty() || line.is_collapsed)
-                });
-                (*start, idx)
+        let (target_addr, line_idx, non_addr_offset) = match block_item {
+            BlockItem::RegionHeader(region) => {
+                let addr = app_state
+                    .address_map
+                    .offset_to_addr(region.file_start)
+                    .unwrap_or_else(|| app_state.address_map.physical_addr(region.file_start));
+                let idx = app_state
+                    .line_index_containing_offset(region.file_start)
+                    .or_else(|| {
+                        app_state.disassembly.iter().position(|line| {
+                            line.kind == DisassemblyLineKind::RegionStart(region.id)
+                        })
+                    });
+                let na_off =
+                    (region.kind == RegionKind::NonAddressable).then_some(region.file_start);
+                (addr, idx, na_off)
             }
-            BlockItem::Splitter(addr) => {
+            BlockItem::Block {
+                start, file_start, ..
+            } => {
                 let idx = app_state
                     .disassembly
                     .iter()
-                    .position(|line| line.address == *addr && line.is_splitter());
-                (*addr, idx)
+                    .position(|line| {
+                        line.file_offset == Some(*file_start)
+                            && (!line.bytes.is_empty() || line.is_collapsed)
+                    })
+                    .or_else(|| {
+                        app_state.disassembly.iter().position(|line| {
+                            line.address == *start && (!line.bytes.is_empty() || line.is_collapsed)
+                        })
+                    });
+                let na_off = app_state
+                    .address_map
+                    .region_at_offset(*file_start)
+                    .filter(|r| r.kind == RegionKind::NonAddressable)
+                    .map(|_| *file_start);
+                (*start, idx, na_off)
             }
-            BlockItem::Scope { start, .. } => {
-                (*start, app_state.line_index_containing_address(*start))
+            BlockItem::Splitter { addr, location } => {
+                let idx = app_state
+                    .disassembly
+                    .iter()
+                    .position(|line| {
+                        line.is_splitter()
+                            && location
+                                .offset()
+                                .map_or(line.address == *addr, |off| line.file_offset == Some(off))
+                    })
+                    .or_else(|| {
+                        app_state
+                            .disassembly
+                            .iter()
+                            .position(|line| line.address == *addr && line.is_splitter())
+                    });
+                let na_off = location.offset().filter(|&off| {
+                    app_state
+                        .address_map
+                        .region_at_offset(off)
+                        .is_some_and(|r| r.kind == RegionKind::NonAddressable)
+                });
+                (*addr, idx, na_off)
             }
+            BlockItem::Scope {
+                start, file_start, ..
+            } => (
+                *start,
+                app_state
+                    .line_index_containing_offset(*file_start)
+                    .or_else(|| app_state.line_index_containing_address(*start)),
+                None,
+            ),
         };
 
         navigable::jump_to_disassembly_at_line_idx(ui_state, line_idx, target_addr);
+        if line_idx.is_some()
+            && let Some(off) = non_addr_offset
+        {
+            ui_state.set_status_message(format!("Jumped to +${off:04X} [NA]"));
+        }
         true
     }
 }
@@ -190,17 +251,51 @@ impl Widget for BlocksView {
             .saturating_add(1)
             .min(total_items);
 
-        // Update `current_scope_end` across all items before the visibility check.
+        // Update `current_scope_end_offset` across all items before the visibility check.
         // Visible `Block` and `Splitter` rows keep 2-space indentation when their `Scope` header scrolls off screen.
-        let mut current_scope_end: Option<Addr> = None;
+        let mut current_scope_end_offset: Option<usize> = None;
         let items: Vec<ListItem> = block_items
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let is_visible = idx >= render_start && idx < render_end;
                 match item {
-                    BlockItem::Scope { start, end, name } => {
-                        current_scope_end = Some(*end);
+                    BlockItem::RegionHeader(region) => {
+                        current_scope_end_offset = None;
+                        if !is_visible {
+                            return ListItem::new(Line::default());
+                        }
+                        let name_str = region.name.as_deref().unwrap_or("Region");
+                        let span_str = match region.kind {
+                            RegionKind::Relocated { runtime_origin } => {
+                                let runtime_end = runtime_origin
+                                    .wrapping_add(region.len().saturating_sub(1) as u16);
+                                format!("${:04X}-${:04X}", runtime_origin.0, runtime_end.0)
+                            }
+                            RegionKind::NonAddressable => {
+                                format!(
+                                    "+${:04X}-+${:04X} [NA]",
+                                    region.file_start,
+                                    region.file_end.saturating_sub(1)
+                                )
+                            }
+                        };
+                        let text = format!(" Region #{}: {span_str} [{name_str}]", region.id.0);
+                        ListItem::new(Line::from(Span::styled(
+                            text,
+                            Style::default()
+                                .fg(ui_state.theme.label_def)
+                                .add_modifier(Modifier::BOLD),
+                        )))
+                    }
+                    BlockItem::Scope {
+                        start,
+                        end,
+                        file_end,
+                        name,
+                        ..
+                    } => {
+                        current_scope_end_offset = Some(*file_end);
                         if !is_visible {
                             return ListItem::new(Line::default());
                         }
@@ -216,18 +311,21 @@ impl Widget for BlocksView {
                     BlockItem::Block {
                         start,
                         end,
+                        file_start,
+                        file_end,
                         type_,
                         collapsed,
+                        ..
                     } => {
-                        if let Some(scope_end) = current_scope_end
-                            && *start > scope_end
+                        if let Some(scope_end) = current_scope_end_offset
+                            && *file_start > scope_end
                         {
-                            current_scope_end = None;
+                            current_scope_end_offset = None;
                         }
                         if !is_visible {
                             return ListItem::new(Line::default());
                         }
-                        let indent = if current_scope_end.is_some() {
+                        let indent = if current_scope_end_offset.is_some() {
                             "  "
                         } else {
                             ""
@@ -250,26 +348,43 @@ impl Widget for BlocksView {
                         };
 
                         let collapse_char = if *collapsed { "+" } else { " " };
-                        let text = format!(
-                            "{indent}{collapse_char} ${start_addr:04X} - ${end_addr:04X} [{type_}]"
-                        );
+                        let span_text = if app_state
+                            .address_map
+                            .region_at_offset(*file_start)
+                            .is_some_and(|r| r.kind == RegionKind::NonAddressable)
+                        {
+                            format!("+${file_start:04X} - +${file_end:04X} [NA]")
+                        } else {
+                            format!("${start_addr:04X} - ${end_addr:04X} [{type_}]")
+                        };
+                        let text = format!("{indent}{collapse_char} {span_text}");
                         ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
                     }
-                    BlockItem::Splitter(addr) => {
-                        if let Some(scope_end) = current_scope_end
-                            && *addr > scope_end
+                    BlockItem::Splitter { addr, location } => {
+                        if let Some(scope_end) = current_scope_end_offset
+                            && location.offset().is_some_and(|off| off > scope_end)
                         {
-                            current_scope_end = None;
+                            current_scope_end_offset = None;
                         }
                         if !is_visible {
                             return ListItem::new(Line::default());
                         }
-                        let indent = if current_scope_end.is_some() {
+                        let indent = if current_scope_end_offset.is_some() {
                             "  "
                         } else {
                             ""
                         };
-                        let text = format!("{indent}  ${addr:04X} -----------------");
+                        let addr_text = if let Some(off) = location.offset().filter(|&off| {
+                            app_state
+                                .address_map
+                                .region_at_offset(off)
+                                .is_some_and(|r| r.kind == RegionKind::NonAddressable)
+                        }) {
+                            format!("+${off:04X}")
+                        } else {
+                            format!("${addr:04X}")
+                        };
+                        let text = format!("{indent}  {addr_text} -----------------");
                         ListItem::new(Line::from(Span::styled(
                             text,
                             Style::default().fg(ui_state.theme.block_splitter_fg),
@@ -321,6 +436,7 @@ impl Widget for BlocksView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Addr, Location};
     use crate::theme::Theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -336,14 +452,16 @@ mod tests {
         app_state.block_types = vec![BlockType::Code; 0x200];
 
         // Define a scope $1000..=$10FF and 30 split sub-blocks inside it
-        app_state.annotations.update(Addr(0x1000), |e| {
-            e.scope = Some(Addr(0x10FF));
+        app_state.annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(0xFF);
         });
         for i in 1..30u16 {
-            app_state.splitters.insert(Addr(0x1000 + i * 4));
+            app_state
+                .splitters
+                .insert(Location::Offset(usize::from(i * 4)));
         }
         // Also add a splitter outside the scope at $1120
-        app_state.splitters.insert(Addr(0x1120));
+        app_state.splitters.insert(Location::Offset(0x120));
         app_state.disassemble();
 
         let items = app_state.blocks_view_items();
@@ -439,10 +557,10 @@ mod tests {
             .load_binary(Addr(0x1000), vec![0xEA; 16])
             .expect("loading 16-byte test binary should succeed");
         app_state.block_types = vec![BlockType::Code; 16];
-        app_state.annotations.update(Addr(0x1000), |e| {
-            e.scope = Some(Addr(0x1007));
+        app_state.annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(7);
         });
-        app_state.splitters.insert(Addr(0x1008));
+        app_state.splitters.insert(Location::Offset(8));
         app_state.disassemble();
 
         let mut ui_state = UIState::new(Theme::default());
@@ -477,5 +595,122 @@ mod tests {
             assert_eq!(res, WidgetResult::Handled);
             assert_eq!(ui_state.active_pane, ActivePane::Disassembly);
         }
+    }
+
+    #[test]
+    fn test_blocks_view_jumps_to_exact_overlay_by_file_offset() {
+        use regenerator2000_core::state::{AddressRegion, RegionId};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load 16-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 16];
+        for (id, start, end) in [(1, 4, 8), (2, 8, 12)] {
+            app_state
+                .create_add_region_command(AddressRegion {
+                    id: RegionId(id),
+                    file_start: start,
+                    file_end: end,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some(format!("ovl{id}")),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                })
+                .expect("add overlay")
+                .apply(&mut app_state);
+        }
+        app_state.disassemble();
+
+        let items = app_state.blocks_view_items();
+        let r2_header_idx = items
+            .iter()
+            .position(|it| matches!(it, BlockItem::RegionHeader(r) if r.id == RegionId(2)))
+            .expect("RegionHeader(R2)");
+        let r2_block_idx = items
+            .iter()
+            .position(|it| matches!(it, BlockItem::Block { file_start: 8, .. }))
+            .expect("R2 Block at file_start 8");
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut view = BlocksView;
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+
+        for idx in [r2_header_idx, r2_block_idx] {
+            ui_state.blocks_list_state.select(Some(idx));
+            ui_state.active_pane = ActivePane::Blocks;
+            let res = view.handle_input(enter, &mut app_state, &mut ui_state);
+            assert_eq!(res, WidgetResult::Handled);
+            assert_eq!(ui_state.active_pane, ActivePane::Disassembly);
+            assert_eq!(
+                app_state.disassembly[ui_state.cursor_index].file_offset,
+                Some(8),
+                "BlocksView index {idx} must jump to R2 offset 8, not R1 offset 4"
+            );
+            assert_eq!(
+                app_state.disassembly[ui_state.cursor_index].region_id,
+                Some(RegionId(2))
+            );
+        }
+    }
+
+    #[test]
+    fn test_blocks_view_renders_and_jumps_non_addressable_blocks_with_file_offsets() {
+        use crate::state::{AddressRegion, RegionId};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::DataByte; 8];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let items = app_state.blocks_view_items();
+        let na_block_idx = items
+            .iter()
+            .position(|it| matches!(it, BlockItem::Block { file_start: 4, .. }))
+            .expect("NA block item");
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.blocks_list_state.select(Some(na_block_idx));
+        let view = BlocksView;
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("terminal");
+        terminal
+            .draw(|f| view.render(f, Rect::new(0, 0, 60, 10), &app_state, &mut ui_state))
+            .expect("draw blocks view");
+        let buf = terminal.backend().buffer();
+        let mut screen = String::new();
+        for y in 0..10 {
+            for x in 0..60 {
+                screen.push_str(buf[(x, y)].symbol());
+            }
+            screen.push('\n');
+        }
+        assert!(
+            screen.contains("+$0004 - +$0007 [NA]"),
+            "BlocksView must render file offsets + [NA] for NonAddressable blocks:\n{screen}"
+        );
+
+        let mut mut_view = BlocksView;
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+        let res = mut_view.handle_input(enter, &mut app_state, &mut ui_state);
+        assert_eq!(res, WidgetResult::Handled);
+        assert_eq!(ui_state.status_bar.message, "Jumped to +$0004 [NA]");
     }
 }

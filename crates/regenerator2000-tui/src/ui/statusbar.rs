@@ -1,6 +1,6 @@
 //! Single-row status bar widget showing transient messages or search input and cursor context.
 
-use crate::state::{Addr, AppState};
+use crate::state::{Addr, AddressRegion, AppState, RegionKind};
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::{ActivePane, UIState};
 use crossterm::event::KeyEvent;
@@ -9,7 +9,23 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
+use regenerator2000_core::disassembler::DisassemblyLineKind;
 use regenerator2000_core::navigation::AlignedGridRange;
+
+/// Formats a compact status-bar tag for an explicit [`AddressRegion`].
+#[must_use]
+fn format_region_tag(region: &AddressRegion) -> String {
+    match region.kind {
+        RegionKind::Relocated { .. } => match region.name.as_deref() {
+            Some(name) => format!("R{}: {name}", region.id.0),
+            None => format!("R{}", region.id.0),
+        },
+        RegionKind::NonAddressable => match region.name.as_deref() {
+            Some(name) => format!("NA/R{}: {name}", region.id.0),
+            None => "NA".to_string(),
+        },
+    }
+}
 
 /// Persistent status bar message buffer rendered on the left side of [`StatusBar`].
 #[derive(Debug, Clone)]
@@ -77,29 +93,88 @@ impl Widget for StatusBar {
         f.render_widget(status_msg, chunks[0]);
 
         // Right: Info
-        let cursor_addr = app_state
-            .disassembly
-            .get(ui_state.cursor_index)
-            .map_or(Addr(0), |l| l.address);
+        let current_line = app_state.disassembly.get(ui_state.cursor_index);
+        let cursor_addr = current_line.map_or(Addr(0), |l| l.address);
+        let cursor_offset = current_line.and_then(|l| app_state.line_offset(l));
 
-        let block_info = if let Some(offset) =
-            (cursor_addr.0 as isize).checked_sub(app_state.origin.0 as isize)
+        let (block_info, cursor_text) = if let Some(off) = cursor_offset
+            && off < app_state.block_types.len()
         {
-            if offset >= 0 && (offset as usize) < app_state.block_types.len() {
-                let block_type = app_state.block_types[offset as usize];
-                if let Some(span) = app_state.block_range(cursor_addr) {
-                    format!(
-                        "{} | {}: ${:04X}-${:04X} | ",
+            let block_type = app_state.block_types[off];
+            let block_str = if let Some(span) = app_state.block_range_at_offset(off) {
+                match (
+                    app_state.address_map.offset_to_addr(span.start),
+                    app_state.address_map.offset_to_addr(span.end),
+                ) {
+                    (Some(s_addr), Some(e_addr)) => {
+                        format!(
+                            "{} | {}: ${:04X}-${:04X} | ",
+                            app_state.settings.assembler, block_type, s_addr, e_addr
+                        )
+                    }
+                    _ => format!(
+                        "{} | {}: +${:04X}-+${:04X} | ",
                         app_state.settings.assembler, block_type, span.start, span.end
-                    )
-                } else {
-                    format!("{} | {}: ??? | ", app_state.settings.assembler, block_type)
+                    ),
                 }
             } else {
-                format!("{} | ", app_state.settings.assembler)
-            }
+                format!("{} | {}: ??? | ", app_state.settings.assembler, block_type)
+            };
+
+            let cur_str = match app_state.address_map.region_at_offset(off) {
+                Some(region) => {
+                    let tag = format_region_tag(region);
+                    match region.kind {
+                        RegionKind::Relocated { .. } => {
+                            let phys = app_state.address_map.physical_addr(off);
+                            format!(
+                                "Addr: ${:04X} (File: +${off:04X} / ${:04X}) [{tag}]",
+                                cursor_addr.0, phys.0
+                            )
+                        }
+                        RegionKind::NonAddressable => {
+                            format!("Non-Addressable (File: +${off:04X}) [{tag}]")
+                        }
+                    }
+                }
+                None => format!("Cursor: ${cursor_addr:04X}"),
+            };
+            (block_str, cur_str)
+        } else if let Some(region) = current_line
+            .and_then(|l| l.region_id)
+            .and_then(|rid| app_state.address_map.region_by_id(rid))
+        {
+            let banner_off = if current_line
+                .is_some_and(|l| matches!(l.kind, DisassemblyLineKind::RegionEnd(_)))
+            {
+                region.file_end.saturating_sub(1)
+            } else {
+                region.file_start
+            };
+            let tag = format_region_tag(region);
+            let cur_str = match region.kind {
+                RegionKind::NonAddressable => {
+                    format!("Non-Addressable (File: +${banner_off:04X}) [{tag}]")
+                }
+                RegionKind::Relocated { .. } => {
+                    let phys = app_state.address_map.physical_addr(banner_off);
+                    format!(
+                        "Addr: ${:04X} (File: +${banner_off:04X} / ${:04X}) [{tag}]",
+                        cursor_addr.0, phys.0
+                    )
+                }
+            };
+            (format!("{} | ", app_state.settings.assembler), cur_str)
+        } else if current_line.is_some_and(|l| app_state.is_line_non_addressable(l)) {
+            (
+                format!("{} | ", app_state.settings.assembler),
+                "Non-Addressable [NA]".to_string(),
+            )
         } else {
-            format!("{} | ", app_state.settings.assembler)
+            (
+                format!("{} | ", app_state.settings.assembler),
+                format!("Cursor: ${cursor_addr:04X}"),
+            )
         };
 
         let file_name = app_state
@@ -139,10 +214,8 @@ impl Widget for StatusBar {
         };
 
         let info = format!(
-            "{} | {}Cursor: ${:04X} | File: {file_name}{}",
+            "{} | {block_info}{cursor_text} | File: {file_name}{}",
             app_state.settings.system,
-            block_info,
-            cursor_addr,
             if let Some(count) = selection_count {
                 format!(" | Selected: {count}")
             } else {
@@ -350,5 +423,109 @@ mod tests {
 
         ui_state.active_pane = ActivePane::Disassembly;
         assert!(render_row(&mut terminal, &app_state, &mut ui_state).contains("Selected: 5"));
+    }
+
+    #[test]
+    fn test_status_bar_renders_relocated_and_non_addressable_context() {
+        use regenerator2000_core::state::{AddressRegion, RegionId};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 12])
+            .expect("load 12-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 12];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("irq_stub".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("R1")
+            .apply(&mut app_state);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 8,
+                file_end: 12,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("R2")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(240, 1)).expect("create 240x1 terminal");
+        let bar = StatusBar;
+
+        let mut render_row = |app: &AppState, ui: &mut UIState| -> String {
+            terminal
+                .draw(|f| bar.render(f, Rect::new(0, 0, 240, 1), app, ui))
+                .expect("draw status bar");
+            (0..240)
+                .map(|x| {
+                    terminal
+                        .backend()
+                        .buffer()
+                        .cell((x, 0))
+                        .map_or("", |c| c.symbol())
+                })
+                .collect()
+        };
+
+        ui_state.cursor_index = app_state
+            .line_index_containing_offset(4)
+            .expect("R1 start line");
+        let r1_row = render_row(&app_state, &mut ui_state);
+        assert!(
+            r1_row.contains("Addr: $0334 (File: +$0004 / $0804) [R1: irq_stub]"),
+            "Expected relocated status info, got: '{r1_row}'"
+        );
+
+        ui_state.cursor_index = app_state
+            .line_index_containing_offset(8)
+            .expect("NA start line");
+        let na_row = render_row(&app_state, &mut ui_state);
+        assert!(
+            na_row.contains("Non-Addressable (File: +$0008) [NA]"),
+            "Expected non-addressable status info, got: '{na_row}'"
+        );
+
+        ui_state.cursor_index = app_state
+            .disassembly
+            .iter()
+            .position(|l| {
+                l.region_id == Some(RegionId(2))
+                    && matches!(l.kind, DisassemblyLineKind::HeaderComment)
+            })
+            .expect("NonAddressable banner");
+        let banner_row = render_row(&app_state, &mut ui_state);
+        assert!(
+            banner_row.contains("Non-Addressable (File: +$0008) [NA]"),
+            "Expected NonAddressable banner status info, got: '{banner_row}'"
+        );
+        assert!(!banner_row.contains("Cursor: $"));
+
+        // Relocated R1 banner (`RegionStart(1)`) must also include `[R1: irq_stub]` tag.
+        ui_state.cursor_index = app_state
+            .disassembly
+            .iter()
+            .position(|l| l.kind == DisassemblyLineKind::RegionStart(RegionId(1)))
+            .expect("R1 RegionStart banner");
+        let r1_banner_row = render_row(&app_state, &mut ui_state);
+        assert!(
+            r1_banner_row.contains("Addr: $0334 (File: +$0004 / $0804) [R1: irq_stub]"),
+            "Expected Relocated banner status info with region name, got: '{r1_banner_row}'"
+        );
     }
 }

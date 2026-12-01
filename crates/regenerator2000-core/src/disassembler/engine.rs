@@ -6,7 +6,10 @@ use super::{
     formatter, formatter_64tass, formatter_acme, formatter_ca65, formatter_kickasm, pipeline,
 };
 use crate::cpu::{self, Opcode};
-use crate::state::{Addr, AnnotationManager, Assembler, BlockType, DocumentSettings, Label, XRef};
+use crate::state::{
+    Addr, AddressMap, AnnotationManager, Assembler, BlockType, DocumentSettings, Label, Location,
+    XRef,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Stateless MOS 6502/6510 disassembler engine holding the 256-entry [`Opcode`] lookup table.
@@ -76,16 +79,41 @@ impl Disassembler {
         splitters: &BTreeSet<Addr>,
     ) -> Vec<DisassemblyLine> {
         let empty_enums = BTreeMap::new();
+        let empty_pre_xrefs = BTreeMap::new();
+        let address_map = AddressMap::new(origin);
+        let loc_labels: BTreeMap<Location, Vec<Label>> = labels
+            .iter()
+            .map(|(&addr, v)| {
+                (
+                    address_map.addr_to_location_fallback(addr, data.len()),
+                    v.clone(),
+                )
+            })
+            .collect();
+        let loc_xrefs: BTreeMap<Location, Vec<XRef>> = cross_refs
+            .iter()
+            .map(|(&addr, v)| {
+                (
+                    address_map.addr_to_location_fallback(addr, data.len()),
+                    v.clone(),
+                )
+            })
+            .collect();
+        let loc_splitters: BTreeSet<Location> = splitters
+            .iter()
+            .map(|&addr| address_map.addr_to_location_fallback(addr, data.len()))
+            .collect();
         let ctx = DisassemblyContext {
             data,
             block_types,
-            labels,
-            origin,
+            labels: &loc_labels,
+            address_map: &address_map,
             settings,
             annotations,
-            cross_refs,
+            cross_refs: &loc_xrefs,
+            pre_label_xrefs: &empty_pre_xrefs,
             collapsed_blocks,
-            splitters,
+            splitters: &loc_splitters,
             scope_ends: annotations.scope_ends_set(),
             enums: &empty_enums,
             user_global_enums: &empty_enums,
@@ -98,6 +126,17 @@ impl Disassembler {
     #[must_use]
     pub fn disassemble_ctx(&self, ctx: &DisassemblyContext) -> Vec<DisassemblyLine> {
         pipeline::disassemble_ctx(&self.opcodes, ctx)
+    }
+
+    /// Disassembles byte offsets `start_offset..end_offset` of `ctx.data` into [`DisassemblyLine`] rows.
+    #[must_use]
+    pub fn disassemble_range_ctx(
+        &self,
+        ctx: &DisassemblyContext,
+        start_offset: usize,
+        end_offset: usize,
+    ) -> Vec<DisassemblyLine> {
+        pipeline::disassemble_range_ctx(&self.opcodes, ctx, start_offset, end_offset)
     }
 }
 
@@ -147,8 +186,8 @@ mod tests {
             }],
         );
         let mut annotations = AnnotationManager::default();
-        annotations.update(Addr(0x1000), |e| {
-            e.scope = Some(Addr(0x1001));
+        annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(1);
             e.user_line_comment = Some("scope header".to_string());
         });
         let settings = DocumentSettings {

@@ -7,6 +7,7 @@ pub mod file_handler;
 pub mod navigation_handler;
 
 pub use crate::error::CoreError;
+#[cfg(feature = "mcp")]
 pub(crate) use context::DisassemblyViewAnchor;
 pub use context::{ActionContext, DomainActionHandler};
 pub use debug_handler::DebugActionHandler;

@@ -1,6 +1,7 @@
 //! Application state, project serialization, annotations, search, and core domain types.
 
 pub mod actions;
+pub mod address_map;
 pub mod annotations;
 pub mod app_state;
 mod blocks;
@@ -12,6 +13,7 @@ pub mod settings;
 pub mod types;
 
 pub use actions::*;
+pub use address_map::*;
 pub use annotations::*;
 pub use app_state::*;
 pub use file_io::*;

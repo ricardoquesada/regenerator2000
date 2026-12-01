@@ -215,10 +215,13 @@ impl Widget for DisassemblyView {
                 WidgetResult::Action(AppAction::NudgeSymbolicOffset { delta: -1 })
             }
             KeyCode::Char('c') if key.modifiers.is_empty() => WidgetResult::Action(AppAction::Code),
-            KeyCode::Char('r')
+            KeyCode::Char('r') if key.modifiers.is_empty() => {
+                WidgetResult::Action(AppAction::Scope)
+            }
+            KeyCode::Char('R')
                 if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
             {
-                WidgetResult::Action(AppAction::Scope)
+                WidgetResult::Action(AppAction::OpenAddressRegionDialog)
             }
             KeyCode::Char('b') if key.modifiers.is_empty() => WidgetResult::Action(AppAction::Byte),
             KeyCode::Char('w') if key.modifiers.is_empty() => WidgetResult::Action(AppAction::Word),
@@ -310,27 +313,12 @@ impl Widget for DisassemblyView {
                         return WidgetResult::Action(AppAction::ExcludeExternalAddress);
                     }
 
-                    // Priority 2: Scope removal
-                    let formatter = app_state.formatter();
-                    if !line.is_splitter()
-                        && line.external_label_address.is_none()
-                        && !line.is_enum_definition(formatter.comment_prefix())
+                    // Priority 2: Scope removal (delegated to core so RegionEnd `}` never triggers it)
+                    if app_state
+                        .scope_for_disassembly_index(ui_state.cursor_index)
+                        .is_some()
                     {
-                        let is_start = formatter
-                            .format_scope_start(None)
-                            .is_some_and(|(_, m, _)| m == line.mnemonic);
-                        let is_end = formatter
-                            .format_scope_end()
-                            .is_some_and(|m| m == line.mnemonic);
-                        let is_scope_boundary = app_state
-                            .annotations
-                            .scopes()
-                            .iter()
-                            .any(|(&s, &e)| line.address == s || line.address == e);
-
-                        if is_start || is_end || is_scope_boundary {
-                            return WidgetResult::Action(AppAction::RemoveScope);
-                        }
+                        return WidgetResult::Action(AppAction::RemoveScope);
                     }
                 }
                 WidgetResult::Ignored
@@ -361,7 +349,8 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
     use crossterm::event::{KeyEventKind, KeyEventState};
-    use regenerator2000_core::state::{Addr, Assembler, BlockType};
+    use regenerator2000_core::disassembler::DisassemblyLineKind;
+    use regenerator2000_core::state::{Addr, Assembler, BlockType, Location};
 
     #[test]
     fn test_handle_input_enter_jumps_to_operand() {
@@ -435,8 +424,8 @@ mod tests {
             .expect("load 4-byte NOP fixture");
         app_state.block_types = vec![BlockType::Code; 4];
         app_state.settings.assembler = Assembler::Acme;
-        app_state.annotations.update(Addr(0x1001), |e| {
-            e.scope = Some(Addr(0x1002));
+        app_state.annotations.update(Location::Offset(1), |e| {
+            e.scope = Some(2);
         });
         app_state.disassemble();
 
@@ -490,6 +479,9 @@ mod tests {
                 target_address: None,
                 external_label_address: None,
                 is_collapsed: false,
+                kind: DisassemblyLineKind::EnumDefinition,
+                file_offset: None,
+                region_id: None,
             },
         );
         ui_state.cursor_index = 0;

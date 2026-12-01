@@ -8,18 +8,21 @@
 //! - Escapes every interpolated string (`source_name`, `build_command_lines`, comments, labels,
 //!   mnemonics, and [`OperandToken`] text) with [`html_escape`]. Low-byte operands like `lda #<label`
 //!   never inject raw `<label>` tags into the DOM.
-//! - Tracks row anchor attributes (`id="L{:04X}"`) in a per-document `HashSet<Addr>`. It emits each
-//!   address anchor at most once on [`ExportRow::Equate`], [`super::ir::MidLabel`],
-//!   [`ExportRow::ExternalFile`], or the first instruction/data `<tr>` for that address.
+//! - Tracks row anchor attributes (`id="L{:04X}"`, `id="R{rid}_{:04X}"`, `id="E{rid}_{:04X}"`,
+//!   `id="P{rid}"`, `id="N{offset:04X}"`) in a per-document `HashSet<HtmlAnchor>`. It emits each
+//!   anchor at most once on [`ExportRow::Equate`], [`ExportRow::PreLabel`], [`super::ir::MidLabel`],
+//!   [`ExportRow::ExternalFile`], or the first instruction/data `<tr>` for that location.
 //! - Renders [`ExportRow::ExternalFile`] blocks into standalone HTML sidecar pages
-//!   (`{stem}_{start:04x}.html`) stored in [`ExportBundle::sidecars`].
+//!   (`{stem}_{start:04x}.html` or `{stem}_r{rid}_{start:04x}_{end:04x}.html`) stored in
+//!   [`ExportBundle::sidecars`].
 
 use super::ir::{
     ExportBundle, ExportComment, ExportDocument, ExportOptions, ExportRow, ExportSidecar,
-    LabelPlacement, OperandToken, build_export_document, html_escape,
+    HtmlAnchor, LabelPlacement, OperandToken, build_export_document, html_escape, html_escape_attr,
 };
 use crate::error::CoreError;
-use crate::state::{Addr, AppState};
+use crate::state::AppState;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -157,11 +160,36 @@ fn render_operand_tokens_html(tokens: &[OperandToken]) -> String {
             }
             OperandToken::InternalLink { text, target } => {
                 let escaped_text = html_escape(text);
-                let _ = write!(out, "<a href=\"#L{:04X}\">{escaped_text}</a>", target.0);
+                let _ = write!(out, "<a href=\"#{target}\">{escaped_text}</a>");
             }
         }
     }
     out
+}
+
+/// Percent-encodes URL delimiters (`%`, `#`, `?`) in a local sidecar filename for `href`.
+#[must_use]
+fn percent_encode_href_delimiters(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Formats an HTML ` id="..."` attribute the first time `anchor` is emitted in a document.
+#[must_use]
+fn tr_id_attr(emitted_anchors: &mut HashSet<HtmlAnchor>, anchor: HtmlAnchor) -> String {
+    if emitted_anchors.insert(anchor) {
+        format!(" id=\"{anchor}\"")
+    } else {
+        String::new()
+    }
 }
 
 fn render_rows_html(
@@ -169,7 +197,7 @@ fn render_rows_html(
     comment_prefix: &str,
     primary_path: &Path,
     sidecars: &mut Vec<ExportSidecar>,
-    emitted_anchors: &mut HashSet<Addr>,
+    emitted_anchors: &mut HashSet<HtmlAnchor>,
 ) -> String {
     let mut output = String::new();
     let escaped_cp = html_escape(comment_prefix);
@@ -198,15 +226,12 @@ fn render_rows_html(
                 );
             }
             ExportRow::Equate {
-                address,
+                anchor,
                 definition,
                 side_comment,
+                ..
             } => {
-                let tr_id = if emitted_anchors.insert(*address) {
-                    format!(" id=\"L{:04X}\"", address.0)
-                } else {
-                    String::new()
-                };
+                let tr_id = tr_id_attr(emitted_anchors, *anchor);
                 let escaped = html_escape(definition);
                 let comment_part = render_side_comment_html(side_comment.as_ref(), comment_prefix);
                 let _ = writeln!(
@@ -226,8 +251,37 @@ fn render_rows_html(
             ExportRow::Origin { .. } => {
                 // HTML table rows display `$XXXX` in column 1, so skip standalone origin rows.
             }
+            ExportRow::PreLabel {
+                region_id,
+                name,
+                address,
+                side_comment,
+            } => {
+                let anchor = HtmlAnchor::PreLabel(*region_id);
+                let tr_id = tr_id_attr(emitted_anchors, anchor);
+                let escaped_name = html_escape(name);
+                let comment_part = render_side_comment_html(side_comment.as_ref(), comment_prefix);
+                let _ = writeln!(
+                    output,
+                    "<tr{tr_id}><td class=\"ad\"><a href=\"#{anchor}\">${:04X}</a></td><td></td><td colspan=\"3\" class=\"cc as\"><span class=\"lb\">{escaped_name}</span>{comment_part}</td></tr>",
+                    address.0
+                );
+            }
+            ExportRow::RegionDirective { directive, operand } => {
+                let full_directive: Cow<'_, str> = if operand.is_empty() {
+                    Cow::Borrowed(directive)
+                } else {
+                    Cow::Owned(format!("{directive} {operand}"))
+                };
+                let escaped = html_escape(&full_directive);
+                let _ = writeln!(
+                    output,
+                    "<tr><td colspan=\"2\"></td><td colspan=\"3\" class=\"cc as\"><span class=\"lb\">{escaped}</span></td></tr>"
+                );
+            }
             ExportRow::ExternalFile {
                 start_address,
+                anchor,
                 html_filename,
                 inner_rows,
                 html_directive,
@@ -253,33 +307,27 @@ fn render_rows_html(
                     ext_doc.into_bytes(),
                 ));
 
-                let tr_id = if emitted_anchors.insert(*start_address) {
-                    format!(" id=\"L{:04X}\"", start_address.0)
-                } else {
-                    String::new()
-                };
+                let tr_id = tr_id_attr(emitted_anchors, *anchor);
                 let (mnemonic, operand) = html_directive;
                 let escaped_mnemonic = html_escape(mnemonic);
                 let escaped_filename = html_escape(html_filename);
+                let encoded_href = percent_encode_href_delimiters(html_filename);
+                let escaped_href = html_escape_attr(&encoded_href);
                 let escaped_operand = html_escape(operand);
                 let linked_operand = escaped_operand.replace(
                     &escaped_filename,
-                    &format!("<a href=\"{escaped_filename}\">{escaped_filename}</a>"),
+                    &format!("<a href=\"{escaped_href}\">{escaped_filename}</a>"),
                 );
                 let _ = writeln!(
                     output,
-                    "<tr{tr_id}><td class=\"ad\"><a href=\"#L{:04X}\">${:04X}</a></td><td></td><td colspan=\"3\" class=\"cc\"><span class=\"mn\">{escaped_mnemonic}</span><span class=\"op\">{linked_operand}</span></td></tr>",
-                    start_address.0, start_address.0
+                    "<tr{tr_id}><td class=\"ad\"><a href=\"#{anchor}\">${:04X}</a></td><td></td><td colspan=\"3\" class=\"cc\"><span class=\"mn\">{escaped_mnemonic}</span><span class=\"op\">{linked_operand}</span></td></tr>",
+                    start_address.0
                 );
             }
             ExportRow::Instruction(inst) => {
                 // 1. Mid-instruction relative labels
                 for mid in &inst.mid_labels {
-                    let mid_id = if emitted_anchors.insert(mid.address) {
-                        format!(" id=\"L{:04X}\"", mid.address.0)
-                    } else {
-                        String::new()
-                    };
+                    let mid_id = tr_id_attr(emitted_anchors, mid.anchor);
                     let escaped_def = html_escape(&mid.definition);
                     let mid_comment =
                         render_side_comment_html(mid.side_comment.as_ref(), comment_prefix);
@@ -321,21 +369,32 @@ fn render_rows_html(
 
                 // 4. Address cell and unique row anchor ID.
                 // Multi-line directives (such as `.encode`, `.text`, and `.endencode` in 64tass)
-                // emit multiple rows for the same `inst.address`. `emitted_anchors.insert` assigns
-                // `id="L{:04X}"` only to the first row with `has_addr`.
+                // emit multiple rows for the same address/location. `emitted_anchors.insert`
+                // assigns `id="..."` only to the first row with `has_addr`.
                 let has_addr = !inst.bytes.is_empty() || inst.label.is_some();
-                let address_td = if has_addr {
-                    format!(
-                        "<td class=\"ad\"><a href=\"#L{:04X}\">${:04X}</a></td>",
-                        inst.address.0, inst.address.0
-                    )
+                let (address_td, tr_id) = if has_addr {
+                    match inst.anchor {
+                        Some(a @ HtmlAnchor::NonAddressable(_)) => {
+                            let id_attr = tr_id_attr(emitted_anchors, a);
+                            (
+                                format!("<td class=\"ad\"><a href=\"#{a}\">----</a></td>"),
+                                id_attr,
+                            )
+                        }
+                        Some(a) => {
+                            let id_attr = tr_id_attr(emitted_anchors, a);
+                            (
+                                format!(
+                                    "<td class=\"ad\"><a href=\"#{a}\">${:04X}</a></td>",
+                                    inst.address.0
+                                ),
+                                id_attr,
+                            )
+                        }
+                        None => ("<td></td>".to_string(), String::new()),
+                    }
                 } else {
-                    "<td></td>".to_string()
-                };
-                let tr_id = if has_addr && emitted_anchors.insert(inst.address) {
-                    format!(" id=\"L{:04X}\"", inst.address.0)
-                } else {
-                    String::new()
+                    ("<td></td>".to_string(), String::new())
                 };
 
                 // 5. Bytes cell
@@ -495,7 +554,7 @@ mod tests {
     use super::*;
     use crate::state::{
         Addr, Assembler, BlockType, EnumDefinition, ImmediateFormat, Label, LabelKind, LabelType,
-        XRef, XRefKind,
+        Location, XRef, XRefKind,
     };
     use std::collections::{BTreeMap, HashSet};
     use std::path::{Path, PathBuf};
@@ -503,12 +562,12 @@ mod tests {
     #[test]
     fn test_export_html() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x60];
         state.block_types = vec![BlockType::Code; 6];
 
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "Start".to_string(),
                 kind: LabelKind::User,
@@ -544,19 +603,19 @@ mod tests {
     #[test]
     fn test_line_comment_aligns_with_label_column() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xA9, 0x00, 0x60];
         state.block_types = vec![BlockType::Code; 3];
 
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "my_routine".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some("Load accumulator".to_string())
         });
 
@@ -594,11 +653,11 @@ mod tests {
     #[test]
     fn test_line_comment_has_space_after_prefix() {
         let mut state = AppState::new();
-        state.origin = Addr(0x2000);
+        state.set_origin(Addr(0x2000));
         state.raw_data = vec![0x60];
         state.block_types = vec![BlockType::Code; 1];
 
-        state.annotations.update(Addr(0x2000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some("Return to caller".to_string())
         });
 
@@ -623,11 +682,11 @@ mod tests {
     #[test]
     fn test_side_comment_has_space_after_prefix() {
         let mut state = AppState::new();
-        state.origin = Addr(0x3000);
+        state.set_origin(Addr(0x3000));
         state.raw_data = vec![0x8D, 0x00, 0xD0];
         state.block_types = vec![BlockType::Code; 3];
 
-        state.annotations.update(Addr(0x3000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_side_comment = Some("Store to VIC".to_string())
         });
 
@@ -648,7 +707,7 @@ mod tests {
     #[test]
     fn test_css_block_header_has_zero_padding() {
         let mut state = AppState::new();
-        state.origin = Addr(0x4000);
+        state.set_origin(Addr(0x4000));
         state.raw_data = vec![0x60];
         state.block_types = vec![BlockType::Code; 1];
 
@@ -668,11 +727,11 @@ mod tests {
     #[test]
     fn test_multiline_comment_alignment() {
         let mut state = AppState::new();
-        state.origin = Addr(0x5000);
+        state.set_origin(Addr(0x5000));
         state.raw_data = vec![0xA9, 0x00, 0x60];
         state.block_types = vec![BlockType::Code; 3];
 
-        state.annotations.update(Addr(0x5000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some("First line\nSecond line\nThird line".to_string())
         });
 
@@ -708,7 +767,7 @@ mod tests {
     #[test]
     fn test_no_empty_inline_label_span() {
         let mut state = AppState::new();
-        state.origin = Addr(0x6000);
+        state.set_origin(Addr(0x6000));
         state.raw_data = vec![0xA9, 0x00, 0x60]; // LDA #$00 ; RTS
         state.block_types = vec![BlockType::Code; 3];
 
@@ -732,7 +791,7 @@ mod tests {
     #[test]
     fn test_html_escapes_low_high_byte_operands_strings_and_comments() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.file_path = Some(PathBuf::from("evil<name>&test.prg"));
         // $1000: LDA #<label   (A9 04)
         // $1002: LDA #>label   (A9 10)
@@ -759,7 +818,7 @@ mod tests {
 
         // Internal label `label` at $1004
         state.labels.insert(
-            Addr(0x1004),
+            Location::Offset(4),
             vec![Label {
                 name: "label".to_string(),
                 kind: LabelKind::User,
@@ -768,7 +827,7 @@ mod tests {
         );
         // External label `ext_lbl` at $D020
         state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "ext_lbl".to_string(),
                 kind: LabelKind::User,
@@ -776,15 +835,15 @@ mod tests {
             }],
         );
 
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x1004)));
             e.user_line_comment = Some("Line <script> & \"quote\"".to_string());
             e.user_side_comment = Some("Side a < b && b > c".to_string());
         });
-        state.annotations.update(Addr(0x1002), |e| {
+        state.annotations.update(Location::Offset(2), |e| {
             e.immediate_format = Some(ImmediateFormat::HighByte(Addr(0x1004)));
         });
-        state.annotations.update(Addr(0x1004), |e| {
+        state.annotations.update(Location::Offset(4), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0xD020)));
         });
 
@@ -837,7 +896,7 @@ mod tests {
     #[test]
     fn test_html_does_not_linkify_words_inside_string_or_hex_literals() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Tass64;
         // $1000..$100B: .text "press start" (11 bytes)
         // $100B..$100D: LDA #$A0 (A9 A0)
@@ -857,7 +916,7 @@ mod tests {
 
         // Define internal labels `start` ($1000), `a0` ($100B), `ff` ($100D), and local `loop` ($100E)
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "start".to_string(),
                 kind: LabelKind::User,
@@ -865,7 +924,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x100B),
+            Location::Offset(0x0B),
             vec![Label {
                 name: "a0".to_string(),
                 kind: LabelKind::User,
@@ -873,7 +932,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x100D),
+            Location::Offset(0x0D),
             vec![Label {
                 name: "ff".to_string(),
                 kind: LabelKind::User,
@@ -881,7 +940,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x100E),
+            Location::Offset(0x0E),
             vec![Label {
                 name: "loop".to_string(),
                 kind: LabelKind::User,
@@ -922,7 +981,7 @@ mod tests {
     #[test]
     fn test_html_no_duplicate_anchor_ids_on_enums_or_multiline_blocks() {
         let mut state = AppState::new();
-        state.origin = Addr(0x0000);
+        state.set_origin(Addr(0x0000));
         state.settings.assembler = Assembler::Tass64;
 
         // 20 bytes of DataByte at $0000 (wraps across multiple `.byte` lines at the same block)
@@ -951,13 +1010,13 @@ mod tests {
                 source_file: None,
             },
         );
-        state.annotations.update(Addr(0x0018), |e| {
+        state.annotations.update(Location::Offset(0x18), |e| {
             e.enum_usage = Some("Colors".to_string());
         });
 
         // Add a long label (>= 20 chars) at $0018 so `LabelPlacement::OwnLine` emits a separate label row
         state.labels.insert(
-            Addr(0x0018),
+            Location::Offset(0x18),
             vec![Label {
                 name: "very_long_label_name_at_0018".to_string(),
                 kind: LabelKind::User,
@@ -1011,7 +1070,7 @@ mod tests {
     #[test]
     fn test_html_scope_braces_and_20_char_label_overflow_and_css_width() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Kick;
         // $1000: JMP $1000 (4C 00 10)
         // $1003: RTS (60)
@@ -1019,11 +1078,11 @@ mod tests {
         state.block_types = vec![BlockType::Code; 4];
 
         // Scope at $1000..=$1002 with label `my_scope`
-        state.annotations.update(Addr(0x1000), |e| {
-            e.scope = Some(Addr(0x1002));
+        state.annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(2);
         });
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "my_scope".to_string(),
                 kind: LabelKind::User,
@@ -1033,20 +1092,21 @@ mod tests {
 
         // Mid-instruction label `rel1` at $1001 with cross-reference from $1000
         state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "rel1".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        state
-            .cross_refs
-            .insert(Addr(0x1001), vec![XRef::new(Addr(0x1000), XRefKind::Read)]);
+        state.cross_refs.insert(
+            Location::Offset(1),
+            vec![XRef::new(Addr(0x1000), XRefKind::Read)],
+        );
 
         // Exactly 19-char label name at $1003 -> formatted by KickAssembler as `"nineteen_char_label:"` (20 chars == LABEL_COLUMN_WIDTH)
         state.labels.insert(
-            Addr(0x1003),
+            Location::Offset(3),
             vec![Label {
                 name: "nineteen_char_label".to_string(),
                 kind: LabelKind::User,
@@ -1109,7 +1169,7 @@ mod tests {
     #[test]
     fn test_html_external_file_sidecar_and_link_row() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: NOP (EA)
         // $1001..=$1002: ExternalFile (11 22)
         // $1003: RTS (60)
@@ -1161,5 +1221,355 @@ mod tests {
         assert!(sidecar_html.contains("$11, $22"));
         assert!(!primary_path.exists());
         assert!(!sidecar.path.exists());
+    }
+
+    fn collect_html_ids_and_hash_hrefs(html: &str) -> (Vec<String>, Vec<String>) {
+        let mut ids = Vec::new();
+        let mut rest = html;
+        while let Some(pos) = rest.find("id=\"") {
+            let after = &rest[pos + 4..];
+            if let Some(end) = after.find('"') {
+                ids.push(after[..end].to_string());
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+
+        let mut hrefs = Vec::new();
+        let mut rest = html;
+        while let Some(pos) = rest.find("href=\"#") {
+            let after = &rest[pos + 7..];
+            if let Some(end) = after.find('"') {
+                hrefs.push(after[..end].to_string());
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+
+        (ids, hrefs)
+    }
+
+    #[test]
+    fn test_html_unique_anchors_and_links_across_overlays() {
+        use crate::state::{
+            AddressMap, AddressRegion, ExternalSpace, RegionId, RegionKind, TargetSpace,
+        };
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+
+        // Layout up to offset 0x1284 so NonAddressable starts at exact offset 0x1280:
+        // [0x0000..0x000D): Base ($0801..=$080D):
+        //   0x0000 ($0801): LDA $080D,X  (BD 0D 08) -> R1 PreLabel ("r1_src")
+        //   0x0003 ($0804): JSR $0334    (20 34 03) -> pinned to Region(R1)
+        //   0x0006 ($0807): LDA $D020    (AD 20 D0) -> Base External ($D020)
+        //   0x0009 ($080A): LDA $0813,X  (BD 13 08) -> R2 PreLabel ("r2_src")
+        //   0x000C ($080D): RTS          (60)
+        // Wait: make R1 at [0x0010..0x0016), R2 at [0x0016..0x001C), R3 at [0x001C..0x0020),
+        // Base padding [0x0020..0x1280), NonAddressable [0x1280..0x1284).
+        let mut raw_data = vec![0xEA; 0x1284];
+        raw_data[0x0000..0x000D].copy_from_slice(&[
+            0xBD, 0x11, 0x08, // 0x0000 ($0801): LDA $0811,X -> R1 PreLabel
+            0x20, 0x34, 0x03, // 0x0003 ($0804): JSR $0334 -> pinned R1
+            0xAD, 0x20, 0xD0, // 0x0006 ($0807): LDA $D020 -> Base External
+            0xBD, 0x17, 0x08, // 0x000A ($0809 -> wait: 0x0009!): LDA $0817,X -> R2 PreLabel
+            0x60, // 0x000C ($080D): RTS
+        ]);
+        // Wait: 0x0801 + 0x0010 = 0x0811 (R1 file_start = 0x10), 0x0801 + 0x0016 = 0x0817 (R2 file_start = 0x16).
+        // Make Base [0x000D..0x0010) = RTS (0x60)
+        raw_data[0x000D] = 0x60;
+        raw_data[0x000E] = 0x60;
+        raw_data[0x000F] = 0x60;
+
+        // R1 [0x0010..0x0016) @ $0334:
+        //   0x0010 ($0334): JMP $0335 (4C 35 03) -> targets MidLabel at $0335
+        //   0x0013 ($0337): RTS (60)
+        //   0x0014..0x0016 ($0338..=$0339): ExternalFile [0xAA, 0xBB]
+        raw_data[0x0010..0x0016].copy_from_slice(&[0x4C, 0x35, 0x03, 0x60, 0xAA, 0xBB]);
+
+        // R2 [0x0016..0x001C) @ $0334:
+        //   0x0016 ($0334): JMP $0335 (4C 35 03) -> targets R2 MidLabel at $0335
+        //   0x0019 ($0337): RTS (60)
+        //   0x001A..0x001C ($0338..=$0339): .byte $CC, $DD
+        raw_data[0x0016..0x001C].copy_from_slice(&[0x4C, 0x35, 0x03, 0x60, 0xCC, 0xDD]);
+
+        // R3 [0x001C..0x0020) @ $0500 (disallow_outward = true):
+        //   0x001C ($0500): LDA $1800 (AD 00 18) -> Isolated(R3) equate #E3_1800
+        //   0x001F ($0503): RTS (60)
+        raw_data[0x001C..0x0020].copy_from_slice(&[0xAD, 0x00, 0x18, 0x60]);
+
+        // NonAddressable [0x1280..0x1284): DE AD BE EF
+        raw_data[0x1280..0x1284].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+        let mut block_types = vec![BlockType::Code; raw_data.len()];
+        block_types[0x0014] = BlockType::ExternalFile;
+        block_types[0x0015] = BlockType::ExternalFile;
+        block_types[0x001A] = BlockType::DataByte;
+        block_types[0x001B] = BlockType::DataByte;
+        for b in &mut block_types[0x0020..0x1280] {
+            *b = BlockType::DataByte;
+        }
+
+        state.raw_data = raw_data;
+        state.block_types = block_types;
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 0x0010,
+                    file_end: 0x0016,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: Some("r1_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 0x0016,
+                    file_end: 0x001C,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 0x001C,
+                    file_end: 0x0020,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0500),
+                    },
+                    name: Some("r3_drive".to_string()),
+                    pre_label: None,
+                    disallow_inward: true,
+                    disallow_outward: true,
+                },
+                AddressRegion {
+                    id: RegionId(4),
+                    file_start: 0x1280,
+                    file_end: 0x1284,
+                    kind: RegionKind::NonAddressable,
+                    name: Some("na_pad".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        // Pin JSR $0334 at offset 3 to Region(R1)
+        state.annotations.update(Location::Offset(3), |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(1)));
+        });
+
+        // Base Space label, Base External label, R1/R2 labels & mid-labels, and Isolated(R3) label
+        state.labels.insert(
+            Location::Offset(0),
+            vec![Label {
+                name: "base_entry".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        state.labels.insert(
+            Location::external_base(Addr(0xD020)),
+            vec![Label {
+                name: "vic_border".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Field,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(0x0010),
+            vec![Label {
+                name: "r1_entry".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(0x0011),
+            vec![Label {
+                name: "r1_mid".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(0x0016),
+            vec![Label {
+                name: "r2_entry".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(0x0017),
+            vec![Label {
+                name: "r2_mid".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::External {
+                addr: Addr(0x1800),
+                space: ExternalSpace::Isolated(RegionId(3)),
+            },
+            vec![Label {
+                name: "via1_portb".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Field,
+            }],
+        );
+
+        state.perform_analysis();
+
+        let bundle = render_html(&state, Path::new("/tmp/nonexistent/overlays.html"));
+        let html = &bundle.primary_content;
+
+        // 1. Expected typed anchors present
+        assert!(html.contains("id=\"L0801\""), "Missing Base #L0801");
+        assert!(
+            html.contains("id=\"LD020\""),
+            "Missing Base External #LD020"
+        );
+        assert!(html.contains("id=\"P1\""), "Missing PreLabel #P1");
+        assert!(html.contains("id=\"P2\""), "Missing PreLabel #P2");
+        assert!(html.contains("id=\"R1_0334\""), "Missing R1 #R1_0334");
+        assert!(
+            html.contains("id=\"R1_0335\""),
+            "Missing R1 MidLabel #R1_0335"
+        );
+        assert!(html.contains("id=\"R2_0334\""), "Missing R2 #R2_0334");
+        assert!(
+            html.contains("id=\"R2_0335\""),
+            "Missing R2 MidLabel #R2_0335"
+        );
+        assert!(
+            html.contains("id=\"E3_1800\""),
+            "Missing Isolated Equate #E3_1800"
+        );
+        assert!(
+            html.contains("<tr id=\"N1280\"><td class=\"ad\"><a href=\"#N1280\">----</a></td>"),
+            "Missing NonAddressable #N1280 with ---- address column:\n{html}"
+        );
+
+        // 2. Verify sidecar filename & link for R1 ExternalFile
+        assert_eq!(bundle.sidecars.len(), 1);
+        assert_eq!(bundle.sidecars[0].filename, "overlays_r1_0338_0339.html");
+        assert!(html.contains("href=\"overlays_r1_0338_0339.html\""));
+
+        // 3. Verify operand links point to #P1, #P2, #R1_0334, #R1_0335, #R2_0335
+        assert!(html.contains("href=\"#P1\">r1_src</a>"));
+        assert!(html.contains("href=\"#P2\">r2_src</a>"));
+        assert!(html.contains("href=\"#R1_0334\">r1_entry</a>"));
+        assert!(html.contains("href=\"#R1_0335\">r1_mid</a>"));
+        assert!(html.contains("href=\"#R2_0335\">r2_mid</a>"));
+
+        // 4. Verify X-ref side comments link to #L0801 (on #P1), #R3_0500 (on #E3_1800)
+        assert!(html.contains("<a href=\"#R3_0500\">$0500</a>"));
+
+        // 5. Parse EVERY id="..." and href="#..." in primary HTML: zero duplicates, 100% resolution
+        let (ids, hrefs) = collect_html_ids_and_hash_hrefs(html);
+        let mut id_set = HashSet::new();
+        for id in &ids {
+            assert!(
+                id_set.insert(id.as_str()),
+                "Duplicate HTML id=\"{id}\" found in output"
+            );
+        }
+        assert!(
+            !hrefs.is_empty(),
+            "Expected hash href links in generated HTML"
+        );
+        for href in &hrefs {
+            assert!(
+                id_set.contains(href.as_str()),
+                "Dangling HTML link href=\"#{href}\" has no matching id=\"{href}\""
+            );
+        }
+
+        // 6. Verify sidecar HTML has zero duplicate IDs and resolves its own internal anchors
+        let sidecar_html = bundle.sidecars[0]
+            .content_utf8()
+            .expect("valid UTF-8 sidecar");
+        let (sidecar_ids, _) = collect_html_ids_and_hash_hrefs(sidecar_html);
+        let mut sidecar_id_set = HashSet::new();
+        for id in &sidecar_ids {
+            assert!(
+                sidecar_id_set.insert(id.as_str()),
+                "Duplicate HTML id=\"{id}\" in sidecar"
+            );
+        }
+        assert!(sidecar_id_set.contains("R1_0338"));
+    }
+
+    #[test]
+    fn test_html_href_attribute_escapes_quotes_and_angle_brackets() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x11, 0x22, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state.perform_analysis();
+
+        let options =
+            ExportOptions::for_assembler(&state, Path::new("bad\"name<x>.asm"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+        let bundle = render_html_document(&doc, Path::new("bad\"name<x>.html"));
+
+        assert!(
+            bundle
+                .primary_content
+                .contains("href=\"bad&quot;name&lt;x&gt;_0800.html\""),
+            "href attribute must HTML-escape quotes and angle brackets:\n{}",
+            bundle.primary_content
+        );
+        assert!(
+            !bundle.primary_content.contains("href=\"bad\"name<x>"),
+            "unescaped quotes/angle brackets must not appear in href"
+        );
+    }
+
+    #[test]
+    fn test_html_href_percent_encodes_fragment_and_query_delimiters() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x11, 0x22, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state.perform_analysis();
+
+        let options =
+            ExportOptions::for_assembler(&state, Path::new("demo#1?2%x.asm"), Assembler::Tass64);
+        let doc = build_export_document(&state, &options);
+        let bundle = render_html_document(&doc, Path::new("demo#1?2%x.html"));
+        assert!(
+            bundle
+                .primary_content
+                .contains("href=\"demo%231%3F2%25x_0800.html\""),
+            "href must percent-encode %, #, and ?:\n{}",
+            bundle.primary_content
+        );
     }
 }

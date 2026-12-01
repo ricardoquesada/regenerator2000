@@ -86,7 +86,7 @@ Inspect code, raw memory, graphics, and live execution side by side across seven
 | :material-package-up: **Built-in 6502 Binary Unpacker** | Emulates 26+ packer families (and custom stubs) in a sandboxed 6502 CPU to extract packed PRG binaries automatically. |
 | :material-memory: **Multi-System Cartridge Support** | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers automatically. |
 | :material-bug-outline: **Live VICE Debugger** | Sets breakpoints and watchpoints, steps instructions, and highlights changed registers, stack entries, and chip state. |
-| :material-robot-outline: **MCP Server & Skills** | Exposes 29 structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI. |
+| :material-robot-outline: **MCP Server & Skills** | Exposes 33 structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI. |
 | :material-palette-outline: **9 Built-in Themes** | Ships with Dracula, Solarized, Gruvbox, Monokai, Nord, and Catppuccin, plus TOML overrides for custom palettes. |
 | :material-export-variant: **Roundtrip ASM & HTML Export** | Exports clean source for **64tass**, **ACME**, **KickAssembler**, and **ca65** (with `--verify` byte-identical checks) plus interactive HTML. |
 

@@ -28,7 +28,7 @@ pub use asm::{export_asm, render_asm, render_asm_document, render_asm_with_optio
 pub use html::{export_html, render_html, render_html_document, render_html_with_options};
 pub use ir::{
     ExportBundle, ExportComment, ExportDocument, ExportHeader, ExportOptions, ExportRow,
-    ExportSidecar, InstructionRow, LabelPlacement, MidLabel, OperandToken, XrefTarget,
+    ExportSidecar, HtmlAnchor, InstructionRow, LabelPlacement, MidLabel, OperandToken, XrefTarget,
     build_export_document, build_label_lookup_map, html_escape, tokenize_operand,
 };
 pub use verify::{VerifyResult, verify_all_assemblers, verify_roundtrip};

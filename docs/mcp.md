@@ -1,6 +1,6 @@
 ---
 icon: material/robot-outline
-description: Connect AI assistants like Claude Code and Antigravity via HTTP/SSE or stdio MCP with 29 structured tools and 5 reverse-engineering skills.
+description: Connect AI assistants like Claude Code and Antigravity via HTTP/SSE or stdio MCP with 33 structured tools and 5 reverse-engineering skills.
 ---
 
 # MCP Integration
@@ -248,20 +248,20 @@ Determines the role of a memory address or label from its cross-references and u
 
 ## Available Tools
 
-The server exposes **29** tools across **5** categories. Expand any tool below to inspect its full description and argument schema.
+The server exposes **33** tools across **6** categories. Expand any tool below to inspect its full description and argument schema.
 
 ### Inspection & Reading
 
 | Tool | Summary |
 | :--- | :--- |
 | [`r2000_get_binary_info`](#r2000_get_binary_info) | Return origin address, size, target platform, filename, description, entropy (>7.2000003 suggests compression), and undocumented opcodes flag. |
-| [`r2000_get_blocks`](#r2000_get_blocks) | Return all memory blocks with their address ranges and types (Code, Byte, Word, Address, text, split tables, External File, Undefined). |
+| [`r2000_get_blocks`](#r2000_get_blocks) | Return all memory blocks with their address ranges, byte offsets, and types (Code, Byte, Word, Address, text, split tables, External File, Undefined). |
 | [`r2000_read_region`](#r2000_read_region) | Return disassembly or hexdump text for a specific memory range. |
 | [`r2000_read_selected`](#r2000_read_selected) | Return disassembly or hexdump text for the active UI selection, or the row under the cursor when no selection is active. |
-| [`r2000_get_address_details`](#r2000_get_address_details) | Return detailed information about a specific memory address: instruction semantics, cross-references, labels, comments, and block type. |
+| [`r2000_get_address_details`](#r2000_get_address_details) | Return detailed information about a specific memory address or byte offset: instruction semantics, cross-references, labels, comments, and block type. |
 | [`r2000_get_symbols`](#r2000_get_symbols) | Return defined labels (user, system, auto, and derived symbolic offsets) and their addresses. |
-| [`r2000_get_comments`](#r2000_get_comments) | Return user-defined comments and their addresses with optional filters. |
-| [`r2000_get_cross_references`](#r2000_get_cross_references) | Return a list of addresses that reference the given address (for example, JSR, JMP, or load/store instructions). |
+| [`r2000_get_comments`](#r2000_get_comments) | Return user-defined comments and their addresses with optional filters (including 'offset', 'region_id', 'start_offset', and 'end_offset'). |
+| [`r2000_get_cross_references`](#r2000_get_cross_references) | Return a list of addresses that reference the given address or byte offset (for example, JSR, JMP, or load/store instructions). |
 
 /// details | `r2000_get_binary_info` — Return origin address, size, target platform, filename, description, entropy (>7.2000003 suggests compression), and undocumented opcodes flag.
     type: abstract
@@ -272,27 +272,32 @@ Return origin address, size, target platform, filename, description, entropy (>7
 _No arguments._
 ///
 
-/// details | `r2000_get_blocks` — Return all memory blocks with their address ranges and types (Code, Byte, Word, Address, text, split tables, External File, Undefined).
+/// details | `r2000_get_blocks` — Return all memory blocks with their address ranges, byte offsets, and types (Code, Byte, Word, Address, text, split tables, External File, Undefined).
     type: abstract
     attrs: {id: r2000_get_blocks}
 
-Return all memory blocks with their address ranges and types (Code, Byte, Word, Address, text, split tables, External File, Undefined). Respects splitters.
+Return all memory blocks with their address ranges, byte offsets, and types (Code, Byte, Word, Address, text, split tables, External File, Undefined). Respects splitters and address region boundaries.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `block_type` | `string` | No | Optional filter to return only blocks of a specific type. Case-insensitive. |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to return only the block containing that offset. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to return only blocks inside that region. |
 ///
 
 /// details | `r2000_read_region` — Return disassembly or hexdump text for a specific memory range.
     type: abstract
     attrs: {id: r2000_read_region}
 
-Return disassembly or hexdump text for a specific memory range.
+Return disassembly or hexdump text for a specific memory range. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `end_address` | `integer` | Yes | End address (inclusive), decimal. |
-| `start_address` | `integer` | Yes | Start address (inclusive), decimal. |
+| `end_address` | `integer` | No | End address (inclusive), decimal. |
+| `end_offset` | `integer` | No | Optional inclusive end 0-based byte offset in raw_data. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
+| `start_address` | `integer` | No | Start address (inclusive), decimal. |
+| `start_offset` | `integer` | No | Optional inclusive start 0-based byte offset in raw_data. |
 | `view` | `string` | No | The view to return. Default: 'disasm'. |
 ///
 
@@ -307,131 +312,153 @@ Return disassembly or hexdump text for the active UI selection, or the row under
 | `view` | `string` | No | The view to return. Default: 'disasm'. |
 ///
 
-/// details | `r2000_get_address_details` — Return detailed information about a specific memory address: instruction semantics, cross-references, labels, comments, and block type.
+/// details | `r2000_get_address_details` — Return detailed information about a specific memory address or byte offset: instruction semantics, cross-references, labels, comments, and block type.
     type: abstract
     attrs: {id: r2000_get_address_details}
 
-Return detailed information about a specific memory address: instruction semantics, cross-references, labels, comments, and block type.
+Return detailed information about a specific memory address or byte offset: instruction semantics, cross-references, labels, comments, and block type. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The memory address to inspect (decimal). |
+| `address` | `integer` | No | The memory address to inspect (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays or inspect non-addressable bytes. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid or isolated external addresses. |
 ///
 
 /// details | `r2000_get_symbols` — Return defined labels (user, system, auto, and derived symbolic offsets) and their addresses.
     type: abstract
     attrs: {id: r2000_get_symbols}
 
-Return defined labels (user, system, auto, and derived symbolic offsets) and their addresses. Without arguments, this tool returns all symbols. Optional filters narrow results by 'names', 'name', 'start_address', 'end_address', and 'kind'. Active filters combine with logical AND.
+Return defined labels (user, system, auto, and derived symbolic offsets) and their addresses. Without arguments, this tool returns all symbols. Optional filters narrow results by 'names', 'name', 'start_address', 'end_address', 'start_offset', 'end_offset', 'region_id', and 'kind'. Active filters combine with logical AND.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `end_address` | `integer` | No | Optional upper bound (inclusive) of the address range to filter by (decimal). |
+| `end_offset` | `integer` | No | Optional upper bound (inclusive) 0-based byte offset in raw_data. |
 | `kind` | `string` | No | Optional filter to return only symbols of a given kind. 'user' = user-defined labels, 'system' = predefined system labels (e.g. KERNAL, hardware registers), 'auto' = auto-generated labels (e.g. s_C000), 'derived' = global address symbolic offset expressions (e.g. zp_ptr + 1). |
 | `name` | `string` | No | Optional substring filter matching label names (or expression text and base label name for derived symbolic offsets). Case-sensitive. |
 | `names` | `array` | No | Optional list of label names to look up. Case-sensitive. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to restrict results to a region or disambiguate address ranges. |
 | `start_address` | `integer` | No | Optional lower bound (inclusive) of the address range to filter by (decimal). |
+| `start_offset` | `integer` | No | Optional lower bound (inclusive) 0-based byte offset in raw_data. |
 ///
 
-/// details | `r2000_get_comments` — Return user-defined comments and their addresses with optional filters.
+/// details | `r2000_get_comments` — Return user-defined comments and their addresses with optional filters (including 'offset', 'region_id', 'start_offset', and 'end_offset').
     type: abstract
     attrs: {id: r2000_get_comments}
 
-Return user-defined comments and their addresses with optional filters.
+Return user-defined comments and their addresses with optional filters (including 'offset', 'region_id', 'start_offset', and 'end_offset').
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `addresses` | `array` | No | Optional list of memory addresses to query comments for (decimal). |
 | `end_address` | `integer` | No | Optional upper bound (inclusive) of the address range to filter by (decimal). |
+| `end_offset` | `integer` | No | Optional upper bound (inclusive) 0-based byte offset in raw_data. |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to query comments for. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to filter comments or disambiguate overlaid addresses. |
 | `start_address` | `integer` | No | Optional lower bound (inclusive) of the address range to filter by (decimal). |
+| `start_offset` | `integer` | No | Optional lower bound (inclusive) 0-based byte offset in raw_data. |
 | `type` | `string` | No | Optional filter for comment type ('line' or 'side'). |
 ///
 
-/// details | `r2000_get_cross_references` — Return a list of addresses that reference the given address (for example, JSR, JMP, or load/store instructions).
+/// details | `r2000_get_cross_references` — Return a list of addresses that reference the given address or byte offset (for example, JSR, JMP, or load/store instructions).
     type: abstract
     attrs: {id: r2000_get_cross_references}
 
-Return a list of addresses that reference the given address (for example, JSR, JMP, or load/store instructions).
+Return a list of addresses that reference the given address or byte offset (for example, JSR, JMP, or load/store instructions). Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The target address to find references to (decimal). |
+| `address` | `integer` | No | The target address to find references to (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid or isolated external addresses. |
 ///
 
 ### Disassembly & Editing
 
 | Tool | Summary |
 | :--- | :--- |
-| [`r2000_disassemble`](#r2000_disassemble) | Run recursive flow disassembly starting at a specified address. |
+| [`r2000_disassemble`](#r2000_disassemble) | Run recursive flow disassembly starting at a specified address or byte offset. |
 | [`r2000_set_data_type`](#r2000_set_data_type) | Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble). |
-| [`r2000_set_label_name`](#r2000_set_label_name) | Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address. |
-| [`r2000_set_comment`](#r2000_set_comment) | Set or delete a comment at a specific address. |
-| [`r2000_set_immediate_format`](#r2000_set_immediate_format) | Set the operand format for an immediate instruction at a specific address. |
+| [`r2000_set_label_name`](#r2000_set_label_name) | Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address or byte offset. |
+| [`r2000_set_comment`](#r2000_set_comment) | Set or delete a comment at a specific address or byte offset. |
+| [`r2000_set_immediate_format`](#r2000_set_immediate_format) | Set the operand format for an immediate instruction at a specific address or byte offset. |
 | [`r2000_set_symbolic_offset`](#r2000_set_symbolic_offset) | Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS target-1 tables), or target address as a symbolic offset (e.g. |
-| [`r2000_add_scope`](#r2000_add_scope) | Add a lexical scope that covers the specified memory range. |
-| [`r2000_toggle_splitter`](#r2000_toggle_splitter) | Toggle a block splitter at a specific address. |
+| [`r2000_add_scope`](#r2000_add_scope) | Add a lexical scope that covers the specified memory range within a single address space. |
+| [`r2000_toggle_splitter`](#r2000_toggle_splitter) | Toggle a block splitter at a specific address or byte offset. |
 
-/// details | `r2000_disassemble` — Run recursive flow disassembly starting at a specified address.
+/// details | `r2000_disassemble` — Run recursive flow disassembly starting at a specified address or byte offset.
     type: abstract
     attrs: {id: r2000_disassemble}
 
-Run recursive flow disassembly starting at a specified address.
+Run recursive flow disassembly starting at a specified address or byte offset. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | Start address to disassemble (decimal). |
+| `address` | `integer` | No | Start address to disassemble (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
 ///
 
 /// details | `r2000_set_data_type` — Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble).
     type: abstract
     attrs: {id: r2000_set_data_type}
 
-Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble). Use 'address', 'lo_hi_address', or 'hi_lo_address' for pointer and jump tables—including RTS (target - 1) dispatch tables paired with r2000_set_symbolic_offset (offset: -1, scope: 'operand'). Reserve 'word', 'lo_hi_word', and 'hi_lo_word' for non-pointer numeric 16-bit values.
+Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble). Use 'address', 'lo_hi_address', or 'hi_lo_address' for pointer and jump tables—including RTS (target - 1) dispatch tables paired with r2000_set_symbolic_offset (offset: -1, scope: 'operand'). Reserve 'word', 'lo_hi_word', and 'hi_lo_word' for non-pointer numeric 16-bit values. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `data_type` | `string` | Yes | Data type classification: 'address', 'lo_hi_address', or 'hi_lo_address' for 16-bit pointer or RTS (target - 1) tables (enables cross-references and r2000_set_symbolic_offset); 'word', 'lo_hi_word', or 'hi_lo_word' for numeric 16-bit constants; 'byte', 'petscii', 'screencode', 'external_file', 'undefined', or 'code'. |
-| `end_address` | `integer` | Yes | End of the memory region (inclusive), decimal. |
-| `start_address` | `integer` | Yes | Start of the memory region (inclusive), decimal. |
+| `end_address` | `integer` | No | End of the memory region (inclusive), decimal. |
+| `end_offset` | `integer` | No | Optional inclusive end 0-based byte offset in raw_data. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
+| `start_address` | `integer` | No | Start of the memory region (inclusive), decimal. |
+| `start_offset` | `integer` | No | Optional inclusive start 0-based byte offset in raw_data. |
 ///
 
-/// details | `r2000_set_label_name` — Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address.
+/// details | `r2000_set_label_name` — Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address or byte offset.
     type: abstract
     attrs: {id: r2000_set_label_name}
 
-Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address. Use this tool to name subroutines, variables, jump targets, or pointer/struct fields.
+Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address or byte offset. Use this tool to name subroutines, variables, jump targets, or pointer/struct fields. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The memory address where the label should be set (decimal, e.g. 4096 for $1000). |
+| `address` | `integer` | No | The memory address where the label should be set (decimal, e.g. 4096 for $1000). |
 | `name` | `string` | Yes | Label name (e.g. 'init_screen'), symbolic offset expression (e.g. 'zp_ptr + 1'), or '' to delete an existing user label or symbolic offset. |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid or isolated external addresses. |
 ///
 
-/// details | `r2000_set_comment` — Set or delete a comment at a specific address.
+/// details | `r2000_set_comment` — Set or delete a comment at a specific address or byte offset.
     type: abstract
     attrs: {id: r2000_set_comment}
 
-Set or delete a comment at a specific address. 'line' comments appear on their own line before the instruction (multi-line supported). 'side' comments appear inline on the instruction line. Pass an empty string (or omit 'comment') to delete an existing comment.
+Set or delete a comment at a specific address or byte offset. 'line' comments appear on their own line before the instruction (multi-line supported). 'side' comments appear inline on the instruction line. Pass an empty string (or omit 'comment') to delete an existing comment. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The memory address for the comment (decimal, e.g. 4096 for $1000). |
+| `address` | `integer` | No | The memory address for the comment (decimal, e.g. 4096 for $1000). |
 | `comment` | `string` | No | Comment text (omit the leading comment prefix character), or an empty string to delete the existing comment. |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays or comment non-addressable bytes. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid or isolated external addresses. |
 | `type` | `string` | Yes | 'line' = comment on its own line before the instruction. 'side' = inline comment on the same line. |
 ///
 
-/// details | `r2000_set_immediate_format` — Set the operand format for an immediate instruction at a specific address.
+/// details | `r2000_set_immediate_format` — Set the operand format for an immediate instruction at a specific address or byte offset.
     type: abstract
     attrs: {id: r2000_set_immediate_format}
 
-Set the operand format for an immediate instruction at a specific address. Supports hexadecimal, decimal, binary, and low/high byte references to a 16-bit address (with optional signed symbolic byte displacement).
+Set the operand format for an immediate instruction at a specific address or byte offset. Supports hexadecimal, decimal, binary, and low/high byte references to a 16-bit address (with optional signed symbolic byte displacement). Provide 'address' (with optional 'region_id') or 'file_offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The address of the instruction (decimal). |
+| `address` | `integer` | No | The address of the instruction (decimal). |
+| `file_offset` | `integer` | No | Optional 0-based byte offset in raw_data for the instruction (leaves 'offset' free for signed byte displacement). |
 | `format` | `string` | Yes | hex=$00, decimal=0, binary=%00000000, low_byte=#<p_ADDRESS, high_byte=#>p_ADDRESS. |
 | `offset` | `integer` | No | Optional signed byte displacement (such as -1 for #<(sub_C100 - 1)). Accepts a base or effective target_address and checks the immediate operand byte. |
 | `radix` | `string` | No | Offset radix when offset is non-zero ('decimal' -> '- 1', 'hex' -> '- $1'). Default: 'decimal'. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid instructions. |
 | `target_address` | `integer` | No | The 16-bit target address decimal (e.g. 60000 for $EA31). Required when format is 'low_byte' or 'high_byte'. |
 ///
 
@@ -439,41 +466,50 @@ Set the operand format for an immediate instruction at a specific address. Suppo
     type: abstract
     attrs: {id: r2000_set_symbolic_offset}
 
-Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS target-1 tables), or target address as a symbolic offset (e.g. 'zp_ptr + 1', 'sub_C100 - 1'). For RTS dispatch tables, first set data_type to 'address', 'lo_hi_address', or 'hi_lo_address' (never 'word', 'lo_hi_word', or 'hi_lo_word'), then apply offset: -1 with scope: 'operand'. Pass 'address' for one site or address, or pass 'start_address' and 'end_address' for a table or struct range. Set the offset with 'expression' ('zp_ptr + 1' or '' to clear), 'base' (name or address), or 'offset' (signed integer, 0 to clear).
+Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS target-1 tables), or target address as a symbolic offset (e.g. 'zp_ptr + 1', 'sub_C100 - 1'). For RTS dispatch tables, first set data_type to 'address', 'lo_hi_address', or 'hi_lo_address' (never 'word', 'lo_hi_word', or 'hi_lo_word'), then apply offset: -1 with scope: 'operand'. Pass 'address'/'file_offset' for one site or address, or pass 'start_address'/'end_address' (or 'start_offset'/'end_offset') for a table or struct range. Pass optional 'region_id' to disambiguate overlays. Set the offset with 'expression' ('zp_ptr + 1' or '' to clear), 'base' (name or address), or 'offset' (signed integer, 0 to clear).
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `address` | `integer` | No | Single instruction, table entry, or target memory address (decimal). |
 | `base` | `string \| integer` | No | Base symbol name (e.g. 'zp_ptr', 'SCREEN_RAM') or base address (e.g. 251 or '$00FB'). Automatically calculates offset = effective_address - base. |
 | `end_address` | `integer` | No | End address (inclusive, decimal) when applying to an address table or struct range. |
+| `end_offset` | `integer` | No | Optional inclusive end byte offset in raw_data for a table or struct range. |
 | `expression` | `string` | No | Symbolic expression such as 'zp_ptr + 1', 'sub_C100 - 1', 'SCREEN_RAM + $28', or '' to clear. |
+| `file_offset` | `integer` | No | Optional 0-based byte offset in raw_data for a single site (leaves 'offset' free for signed byte displacement). |
 | `offset` | `integer` | No | Signed byte displacement from base (e.g. -1 for RTS dispatch tables or 1-based indexed loops, +1 for pointer high byte, 0 to clear). Automatically calculates base = effective_address - offset. |
 | `radix` | `string` | No | Offset radix ('decimal' -> '+ 40', 'hex' -> '+ $28'). Default: 'decimal'. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid or isolated external addresses. |
 | `scope` | `string` | No | 'operand' sets a per-site offset on the instruction or address table ('address', 'lo_hi_address', 'hi_lo_address') at address/range. 'address' sets a global offset on the target address across all references (or across a byte/word struct range). Default 'auto' uses 'operand' on instructions or address tables, and 'address' when no operand or address table exists (such as 'byte', 'word', or 'lo_hi_word' blocks). Pass explicit 'operand' for address/RTS tables. |
 | `start_address` | `integer` | No | Start address (inclusive, decimal) when applying to an address table or struct range. |
+| `start_offset` | `integer` | No | Optional inclusive start byte offset in raw_data for a table or struct range. |
 ///
 
-/// details | `r2000_add_scope` — Add a lexical scope that covers the specified memory range.
+/// details | `r2000_add_scope` — Add a lexical scope that covers the specified memory range within a single address space.
     type: abstract
     attrs: {id: r2000_add_scope}
 
-Add a lexical scope that covers the specified memory range. Use this tool to isolate local labels inside a subroutine. Nested scopes are not supported.
+Add a lexical scope that covers the specified memory range within a single address space. Use this tool to isolate local labels inside a subroutine. Nested scopes are not supported. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `end_address` | `integer` | Yes | End address of the scope (inclusive), decimal. |
-| `start_address` | `integer` | Yes | Start address of the scope (inclusive), decimal. |
+| `end_address` | `integer` | No | End address of the scope (inclusive), decimal. |
+| `end_offset` | `integer` | No | Optional inclusive end 0-based byte offset in raw_data. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
+| `start_address` | `integer` | No | Start address of the scope (inclusive), decimal. |
+| `start_offset` | `integer` | No | Optional inclusive start 0-based byte offset in raw_data. |
 ///
 
-/// details | `r2000_toggle_splitter` — Toggle a block splitter at a specific address.
+/// details | `r2000_toggle_splitter` — Toggle a block splitter at a specific address or byte offset.
     type: abstract
     attrs: {id: r2000_toggle_splitter}
 
-Toggle a block splitter at a specific address. Splitters prevent the disassembler from merging adjacent blocks of the same type.
+Toggle a block splitter at a specific address or byte offset. Splitters prevent the disassembler from merging adjacent blocks of the same type. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The memory address where the splitter should be toggled (decimal). |
+| `address` | `integer` | No | The memory address where the splitter should be toggled (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
 ///
 
 ### Enums
@@ -483,7 +519,7 @@ Toggle a block splitter at a specific address. Splitters prevent the disassemble
 | [`r2000_create_project_enum`](#r2000_create_project_enum) | Create a new project-specific enum definition in the project state. |
 | [`r2000_update_project_enum`](#r2000_update_project_enum) | Update or rename an existing project-specific enum. |
 | [`r2000_delete_project_enum`](#r2000_delete_project_enum) | Delete a project-specific enum definition. |
-| [`r2000_apply_enum_usage`](#r2000_apply_enum_usage) | Apply or clear an enum usage annotation for an immediate operand at a specific address. |
+| [`r2000_apply_enum_usage`](#r2000_apply_enum_usage) | Apply or clear an enum usage annotation for an immediate operand at a specific address or byte offset. |
 
 /// details | `r2000_create_project_enum` — Create a new project-specific enum definition in the project state.
     type: abstract
@@ -524,73 +560,142 @@ Delete a project-specific enum definition.
 | `name` | `string` | Yes | Name of the enum to delete. |
 ///
 
-/// details | `r2000_apply_enum_usage` — Apply or clear an enum usage annotation for an immediate operand at a specific address.
+/// details | `r2000_apply_enum_usage` — Apply or clear an enum usage annotation for an immediate operand at a specific address or byte offset.
     type: abstract
     attrs: {id: r2000_apply_enum_usage}
 
-Apply or clear an enum usage annotation for an immediate operand at a specific address.
+Apply or clear an enum usage annotation for an immediate operand at a specific address or byte offset. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The address of the instruction (decimal). |
+| `address` | `integer` | No | The address of the instruction (decimal). |
 | `name` | `string` | No | Name of the enum to apply, or empty string to clear. |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid instructions. |
+///
+
+### Address Regions
+
+| Tool | Summary |
+| :--- | :--- |
+| [`r2000_list_regions`](#r2000_list_regions) | List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags. |
+| [`r2000_set_region`](#r2000_set_region) | Create or update an explicit Address Region (relocated/pseudo-PC overlay or non-addressable padding span). |
+| [`r2000_remove_region`](#r2000_remove_region) | Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable). |
+| [`r2000_set_target_region`](#r2000_set_target_region) | Pin or clear the target address space for an instruction or pointer site whose operand matches an overlaid address. |
+
+/// details | `r2000_list_regions` — List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags.
+    type: abstract
+    attrs: {id: r2000_list_regions}
+
+List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags.
+
+_No arguments._
+///
+
+/// details | `r2000_set_region` — Create or update an explicit Address Region (relocated/pseudo-PC overlay or non-addressable padding span).
+    type: abstract
+    attrs: {id: r2000_set_region}
+
+Create or update an explicit Address Region (relocated/pseudo-PC overlay or non-addressable padding span). Omit 'region_id' to create a new region; pass 'region_id' to update an existing region.
+
+| Argument | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `disallow_inward` | `boolean` | No | Prevent references outside this region from resolving into it. Default: false. |
+| `disallow_outward` | `boolean` | No | Isolate outward references from this region into its own external space. Default: false. |
+| `end_offset` | `integer` | No | Exclusive 0-based byte offset in raw_data (required when creating; must satisfy start_offset < end_offset <= binary size). |
+| `kind` | `string` | No | Region addressing mode. Default: 'relocated' on creation (or preserves existing kind on update). |
+| `name` | `string \| null` | No | Optional human-readable region name (pass null or '' on update to clear). |
+| `pre_label` | `string \| null` | No | Optional physical storage label emitted outside the pseudo-PC directive (pass null or '' on update to clear). |
+| `region_id` | `integer` | No | Optional existing region ID (>= 1). Omit to create a new region. |
+| `runtime_origin` | `integer \| string` | No | 16-bit runtime origin address (decimal or hex string) for 'relocated' regions (required when creating a relocated region). |
+| `start_offset` | `integer` | No | Inclusive 0-based byte offset in raw_data (required when creating). |
+///
+
+/// details | `r2000_remove_region` — Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).
+    type: abstract
+    attrs: {id: r2000_remove_region}
+
+Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).
+
+| Argument | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `region_id` | `integer` | Yes | Non-zero ID of the address region to remove. |
+///
+
+/// details | `r2000_set_target_region` — Pin or clear the target address space for an instruction or pointer site whose operand matches an overlaid address.
+    type: abstract
+    attrs: {id: r2000_set_target_region}
+
+Pin or clear the target address space for an instruction or pointer site whose operand matches an overlaid address. Provide 'address' (with optional 'region_id') or 'offset' for the referencing site.
+
+| Argument | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `address` | `integer` | No | Address of the referencing instruction or pointer site (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data of the referencing site. |
+| `region_id` | `integer` | No | Optional source region ID (>= 1) when the referencing site itself sits inside an overlay. |
+| `target_region` | `integer \| string \| null` | No | Destination target space: region ID integer (e.g. 1), 'R1', 'base' for Base Space, or 'clear'/'auto'/null (or omit) to remove the pin. |
 ///
 
 ### Navigation & Search
 
 | Tool | Summary |
 | :--- | :--- |
-| [`r2000_get_disassembly_cursor`](#r2000_get_disassembly_cursor) | Return the memory address of the current cursor position in the disassembly view. |
-| [`r2000_jump_to_address`](#r2000_jump_to_address) | Move the disassembly cursor to a specific memory address, scroll the view to make it visible, and record the previous position in the navigation history. |
+| [`r2000_get_disassembly_cursor`](#r2000_get_disassembly_cursor) | Return the memory address (and offset/region when inside an address region) of the current cursor position in the disassembly view. |
+| [`r2000_jump_to_address`](#r2000_jump_to_address) | Move the disassembly cursor to a specific memory address or byte offset, scroll the view to make it visible, and record the previous position in the navigation history. |
 | [`r2000_search_disassembly`](#r2000_search_disassembly) | Search disassembly text for a substring or regular expression. |
-| [`r2000_search_memory`](#r2000_search_memory) | Search memory for a byte sequence or text string and return matching addresses. |
+| [`r2000_search_memory`](#r2000_search_memory) | Search memory for a byte sequence or text string and return matching addresses, optionally restricted by 'region_id' or starting 'offset'. |
 
-/// details | `r2000_get_disassembly_cursor` — Return the memory address of the current cursor position in the disassembly view.
+/// details | `r2000_get_disassembly_cursor` — Return the memory address (and offset/region when inside an address region) of the current cursor position in the disassembly view.
     type: abstract
     attrs: {id: r2000_get_disassembly_cursor}
 
-Return the memory address of the current cursor position in the disassembly view.
+Return the memory address (and offset/region when inside an address region) of the current cursor position in the disassembly view.
 
 _No arguments._
 ///
 
-/// details | `r2000_jump_to_address` — Move the disassembly cursor to a specific memory address, scroll the view to make it visible, and record the previous position in the navigation history.
+/// details | `r2000_jump_to_address` — Move the disassembly cursor to a specific memory address or byte offset, scroll the view to make it visible, and record the previous position in the navigation history.
     type: abstract
     attrs: {id: r2000_jump_to_address}
 
-Move the disassembly cursor to a specific memory address, scroll the view to make it visible, and record the previous position in the navigation history.
+Move the disassembly cursor to a specific memory address or byte offset, scroll the view to make it visible, and record the previous position in the navigation history. Provide 'address' (with optional 'region_id') or 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `address` | `integer` | Yes | The target address to jump to (decimal). |
+| `address` | `integer` | No | The target 6502 address to jump to (decimal). |
+| `offset` | `integer` | No | Optional 0-based byte offset in raw_data to disambiguate overlays or jump into non-addressable regions. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
 ///
 
 /// details | `r2000_search_disassembly` — Search disassembly text for a substring or regular expression.
     type: abstract
     attrs: {id: r2000_search_disassembly}
 
-Search disassembly text for a substring or regular expression. Returns matching addresses with label, mnemonic, operand, and comment fields.
+Search disassembly text for a substring or regular expression. Returns matching addresses (plus 'offset' and 'region_id') with label, mnemonic, operand, and comment fields.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `max_results` | `integer` | No | Maximum number of matching addresses to return. Defaults to 50. |
 | `query` | `string` | Yes | The search query. Interpreted as a case-insensitive substring by default, or as a regex when 'use_regex' is true. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to filter results to lines inside that region. |
 | `search_comments` | `boolean` | No | Include side and line comments in the search. Defaults to true. |
 | `search_instructions` | `boolean` | No | Include mnemonic and operand text in the search. Defaults to true. |
 | `search_labels` | `boolean` | No | Include label names in the search. Defaults to true. |
 | `use_regex` | `boolean` | No | When true, compiles the query as a case-insensitive regular expression. Defaults to false. |
 ///
 
-/// details | `r2000_search_memory` — Search memory for a byte sequence or text string and return matching addresses.
+/// details | `r2000_search_memory` — Search memory for a byte sequence or text string and return matching addresses, optionally restricted by 'region_id' or starting 'offset'.
     type: abstract
     attrs: {id: r2000_search_memory}
 
-Search memory for a byte sequence or text string and return matching addresses.
+Search memory for a byte sequence or text string and return matching addresses, optionally restricted by 'region_id' or starting 'offset'.
 
 | Argument | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `encoding` | `string` | No | Encoding for the query. 'text' searches both PETSCII and Screencode. 'hex' searches raw byte patterns. Defaults to 'hex' when the query matches hex bytes, otherwise 'text'. |
+| `offset` | `integer` | No | Optional starting 0-based byte offset in raw_data. |
 | `query` | `string` | Yes | The search query. For hex: space-separated bytes, e.g. 'A9 00'. For text: plain string. |
+| `region_id` | `integer` | No | Optional address region ID (>= 1) to restrict the search to that region's byte span. |
 ///
 
 ### Session, Batching & Unpacking

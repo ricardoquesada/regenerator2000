@@ -3,6 +3,7 @@ use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
     AnnotationManager, Assembler, BlockType, DocumentSettings, Label, LabelKind, LabelType,
+    Location,
 };
 use std::collections::BTreeMap;
 
@@ -49,12 +50,22 @@ fn test_tass_label_placement_on_text() {
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user_side_comments
         &BTreeMap::new();
             for (a, c) in m {
-                ann.update(*a, |e| e.user_line_comment = Some(c.clone()));
+                let off = a.0.checked_sub(origin.0).map(usize::from);
+                let loc = match off {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.user_line_comment = Some(c.clone()));
             }
             let m: &BTreeMap<regenerator2000_core::state::Addr, regenerator2000_core::state::ImmediateFormat> = // user_line_comments
         &BTreeMap::new();
             for (a, f) in m {
-                ann.update(*a, |e| e.immediate_format = Some(*f));
+                let off = a.0.checked_sub(origin.0).map(usize::from);
+                let loc = match off {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.immediate_format = Some(*f));
             }
             ann
         },
@@ -131,7 +142,12 @@ fn test_tass_label_placement_on_screencode() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.user_side_comment = Some(c.clone()));
+                let off = a.0.checked_sub(origin.0).map(usize::from);
+                let loc = match off {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
             }
             ann
         },

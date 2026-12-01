@@ -9,9 +9,9 @@ use crate::config::SystemConfig;
 use crate::mcp::tools::common::make_mcp_error;
 use crate::mcp::tools::{analysis_tools, modification_tools, navigation_tools, session_tools};
 use crate::mcp::types::{McpError, McpRequest, McpResponse};
-use crate::state::{Addr, AppState};
+use crate::state::AppState;
 #[cfg(test)]
-use crate::state::{BlockType, Label, LabelKind, LabelType};
+use crate::state::{Addr, BlockType, Label, LabelKind, LabelType, Location};
 use crate::view_state::CoreViewState;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -164,16 +164,19 @@ pub(crate) fn handle_tool_call_internal(
             .and_then(|v| v.as_array())
             .ok_or_else(|| make_mcp_error(-32602, "Missing 'calls' array"))?;
 
-        let mut results = Vec::with_capacity(calls.len());
+        let mut validated_calls = Vec::with_capacity(calls.len());
         let default_args = json!({});
         for call in calls {
             let tool_name = call
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| make_mcp_error(-32602, "Missing 'name' in call"))?;
-
             let tool_args = call.get("arguments").unwrap_or(&default_args);
+            validated_calls.push((tool_name, tool_args));
+        }
 
+        let mut results = Vec::with_capacity(validated_calls.len());
+        for (tool_name, tool_args) in validated_calls {
             match handle_tool_call_internal(tool_name, tool_args, app_state, view_state) {
                 Ok(val) => results.push(json!({ "status": "success", "result": val })),
                 Err(err) => results.push(json!({ "status": "error", "error": err })),
@@ -273,21 +276,6 @@ fn list_resources() -> Value {
     })
 }
 
-/// Returns the inclusive `(start, end)` address bounds for the loaded binary in `app_state`.
-#[must_use]
-fn binary_address_bounds(app_state: &AppState) -> (Addr, Addr) {
-    let start = app_state.origin;
-    let end = app_state
-        .raw_data
-        .len()
-        .checked_sub(1)
-        .map_or(start, |len_minus_1| {
-            #[allow(clippy::cast_possible_truncation)]
-            start.wrapping_add(len_minus_1 as u16)
-        });
-    (start, end)
-}
-
 /// Processes `resources/read` JSON-RPC requests for registered resource URIs.
 ///
 /// # Errors
@@ -301,7 +289,7 @@ fn handle_resource_read(params: &Value, app_state: &mut AppState) -> Result<Valu
 
     if uri == "binary://main" {
         let mut payload = Vec::with_capacity(2 + app_state.raw_data.len());
-        payload.extend_from_slice(&app_state.origin.0.to_le_bytes());
+        payload.extend_from_slice(&app_state.origin().0.to_le_bytes());
         payload.extend_from_slice(&app_state.raw_data);
         let blob_b64 = BASE64_STANDARD.encode(&payload);
         return Ok(json!({
@@ -314,20 +302,14 @@ fn handle_resource_read(params: &Value, app_state: &mut AppState) -> Result<Valu
     }
 
     let (mime_type, text) = match uri {
-        "disassembly://current" => {
-            let (start, end) = binary_address_bounds(app_state);
-            (
-                "text/x-asm",
-                analysis_tools::get_disassembly_text(app_state, start, end),
-            )
-        }
-        "hexdump://current" => {
-            let (start, end) = binary_address_bounds(app_state);
-            (
-                "text/plain",
-                analysis_tools::get_hexdump_text(app_state, start, end),
-            )
-        }
+        "disassembly://current" => (
+            "text/x-asm",
+            analysis_tools::get_full_disassembly_text(app_state),
+        ),
+        "hexdump://current" => (
+            "text/plain",
+            analysis_tools::get_full_hexdump_text(app_state),
+        ),
         "symbols://current" => {
             let symbols = analysis_tools::get_symbols_impl(app_state, &json!({}))?;
             (
@@ -509,7 +491,7 @@ mod tests {
         let mut app_state = make_app_state(0x1000, 256);
         let mut view_state = make_view_state();
 
-        app_state.annotations.update(Addr(0x1000), |e| {
+        app_state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some("Resource comment test".to_string());
         });
 
@@ -587,7 +569,7 @@ mod tests {
         app_state.raw_data = vec![0xB1, 0xFB, 0x85, 0xFC, 0x60];
         app_state.block_types = vec![BlockType::Code; 5];
         app_state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -665,5 +647,36 @@ mod tests {
         )
         .expect("cursor query after redo must succeed");
         assert_eq!(cur_redo["content"][0]["text"], "$1004");
+    }
+
+    #[test]
+    fn test_batch_execute_rejects_malformed_call_without_partial_mutation() {
+        let mut app_state = AppState::new();
+        let mut view_state = CoreViewState::default();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA, 0x60])
+            .expect("load fixture");
+
+        let res = handle_tool_call_internal(
+            "r2000_batch_execute",
+            &json!({
+                "calls": [
+                    {
+                        "name": "r2000_set_label_name",
+                        "arguments": { "address": 0x1000, "name": "should_not_exist" }
+                    },
+                    {
+                        "arguments": {}
+                    }
+                ]
+            }),
+            &mut app_state,
+            &mut view_state,
+        );
+        assert!(res.is_err(), "batch missing 'name' must fail upfront");
+        assert!(
+            app_state.labels.is_empty(),
+            "failed batch validation must leave app_state unmutated"
+        );
     }
 }

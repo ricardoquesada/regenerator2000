@@ -1,6 +1,9 @@
 //! `KickAssembler` syntax formatter implementation.
 
-use super::formatter::{FormatContext, Formatter, TextFragment};
+use super::formatter::{
+    FormatContext, FormattedDirective, Formatter, RegionSuccessor, TextFragment,
+};
+use crate::cpu::AddressingMode;
 use crate::state::{Addr, EnumDefinition};
 use std::fmt::Write;
 
@@ -202,12 +205,39 @@ impl Formatter for KickAsmFormatter {
         let operand = self.format_operand(ctx);
 
         // KickAssembler uses the `.abs` mnemonic suffix to force 16-bit absolute addressing
-        // when the operand value fits in zero page.
+        // when the operand value fits in zero page, and `.zp` to force zero-page addressing on
+        // forward references (`IndirectY` is inherently zero-page and rejects `.zp` in KickAss 5.25).
         if ctx.should_force_absolute() {
             return (format!("{mnemonic}.abs"), operand);
         }
+        if ctx.needs_forward_zero_page_force()
+            && matches!(
+                ctx.opcode.mode,
+                AddressingMode::ZeroPage
+                    | AddressingMode::ZeroPageX
+                    | AddressingMode::ZeroPageY
+                    | AddressingMode::IndirectX
+            )
+        {
+            return (format!("{mnemonic}.zp"), operand);
+        }
 
         (mnemonic, operand)
+    }
+
+    fn format_region_start(&self, runtime_origin: Addr) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new(
+            ".pseudopc",
+            format!("{} {{", self.format_address(runtime_origin)),
+        )]
+    }
+
+    fn format_region_end(
+        &self,
+        _resume_physical_addr: Addr,
+        _successor: RegionSuccessor,
+    ) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new("}", "")]
     }
 
     fn supports_scopes(&self) -> bool {

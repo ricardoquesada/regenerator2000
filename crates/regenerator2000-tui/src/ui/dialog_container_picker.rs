@@ -605,7 +605,7 @@ mod tests {
             ),
             WidgetResult::Close
         );
-        assert_eq!(app_state.origin, Addr(0xA000));
+        assert_eq!(app_state.origin(), Addr(0xA000));
         assert_eq!(app_state.entry_point, Some(Addr(0xA009)));
         assert_eq!(app_state.settings.system, System::Vic20);
         assert_eq!(app_state.import_profile, ImportProfile::Vic20A0Cbm);

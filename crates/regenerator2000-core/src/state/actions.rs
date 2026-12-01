@@ -1,7 +1,9 @@
 //! Semantic actions that any frontend (TUI, GUI, Web, MCP) can produce, along with document,
 //! destructive-check, and modal dialog-closure contracts.
 
-use super::types::{Addr, CommentKind, EnumDefinition};
+use super::address_map::{AddressRegion, Location, RegionId, TargetSpace};
+use super::app_state::ScopeLabelUpdate;
+use super::types::{Addr, CommentKind, EnumDefinition, OffsetSpan};
 use crate::vice::state::BreakpointKind;
 use regenerator2000_unpacker::UnpackConfig;
 
@@ -144,6 +146,32 @@ pub enum AppAction {
     FindReferences,
     /// Navigate the disassembly view to the specified [`Addr`].
     NavigateToAddress(Addr),
+    /// Jump the disassembly view to the specified canonical [`Location`].
+    JumpToLocation(Location),
+    /// Jump the disassembly view to the `PreLabel` banner of [`RegionId`].
+    JumpToPreLabel(RegionId),
+    /// Open the Address Region editor modal (`Shift+R`).
+    OpenAddressRegionDialog,
+    /// Add a new [`AddressRegion`] to [`AppState::address_map`](super::AppState::address_map).
+    AddAddressRegion(AddressRegion),
+    /// Update an existing [`AddressRegion`] in [`AppState::address_map`](super::AppState::address_map).
+    UpdateAddressRegion(AddressRegion),
+    /// Remove an [`AddressRegion`] by [`RegionId`].
+    RemoveAddressRegion(RegionId),
+    /// Set or clear the physical storage `pre_label` of an [`AddressRegion`].
+    SetRegionPreLabel {
+        /// Identifier of the target [`AddressRegion`].
+        region_id: RegionId,
+        /// Trimmed pre-label identifier, or `None` to clear it.
+        pre_label: Option<String>,
+    },
+    /// Pin or clear the explicit [`TargetSpace`] on an ambiguous instruction/data site.
+    SetTargetRegion {
+        /// Canonical site [`Location`].
+        site: Location,
+        /// Target space pin, or `None` to clear.
+        target: Option<TargetSpace>,
+    },
     /// Open the label editor for the current address.
     SetLabel,
     /// Open the go-to-symbol dialog.
@@ -201,26 +229,32 @@ pub enum AppAction {
     ToggleDebuggerView,
     /// Navigate back to the previous cursor position in navigation history.
     NavigateBack,
-    /// Apply a user label `name` at `address`.
+    /// Apply a user label `name` at `location` (`address`).
     ApplyLabel {
-        /// Target [`Addr`] for the label.
+        /// Display [`Addr`] for status feedback.
         address: Addr,
+        /// Canonical [`Location`] for the label.
+        location: Location,
         /// New label name (an empty string removes the label).
         name: String,
         /// Whether the label is scoped locally (`LocalUserDefined`).
         is_local: bool,
     },
-    /// Apply or clear an enum operand mapping at `address`.
+    /// Apply or clear an enum operand mapping at `location` (`address`).
     ApplyEnumUsage {
-        /// Target instruction [`Addr`].
+        /// Display instruction [`Addr`].
         address: Addr,
+        /// Canonical instruction [`Location`].
+        location: Location,
         /// Enum name to apply, or `None` to clear the enum mapping.
         enum_name: Option<String>,
     },
-    /// Apply a side or line comment `text` of `kind` at `address`.
+    /// Apply a side or line comment `text` of `kind` at `location` (`address`).
     ApplyComment {
-        /// Target [`Addr`] for the comment.
+        /// Display [`Addr`] for status feedback.
         address: Addr,
+        /// Canonical [`Location`] for the comment.
+        location: Location,
         /// Comment text (an empty string removes the comment).
         text: String,
         /// Whether this is a side comment or a full-line comment.
@@ -236,6 +270,17 @@ pub enum AppAction {
     NudgeScopeBoundary {
         /// When `true`, expand the boundary outward. When `false`, shrink it inward.
         expand: bool,
+    },
+    /// Update the bounds and/or start label of an existing lexical scope atomically.
+    UpdateScope {
+        /// Existing inclusive start byte offset of the scope.
+        old_start: usize,
+        /// Updated inclusive start byte offset of the scope.
+        new_start: usize,
+        /// Updated inclusive end byte offset of the scope.
+        new_end: usize,
+        /// Start label change to apply alongside the boundary update.
+        label_update: ScopeLabelUpdate,
     },
     /// Delete the lexical scope that encloses the current cursor address.
     RemoveScope,
@@ -282,10 +327,16 @@ pub enum AppAction {
     ApplySymbolicOffset {
         /// Referencing instruction or table entry [`Addr`], when editing an operand site.
         site_address: Option<Addr>,
+        /// Canonical referencing site [`Location`], when editing an operand site.
+        site_location: Option<Location>,
         /// Primary effective target [`Addr`].
         target_address: Addr,
+        /// Canonical effective target [`Location`], when unambiguous.
+        target_location: Option<Location>,
         /// Optional inclusive `(start, end)` [`Addr`] range when applying across a selection.
         address_range: Option<(Addr, Addr)>,
+        /// Optional inclusive [`OffsetSpan`] byte range when applying across a selection.
+        offset_range: Option<OffsetSpan>,
         /// User-entered symbolic offset expression (empty or `"0"` clears the offset).
         input: String,
         /// When `true`, sets Tier 2 (`address_offset`) globally. When `false`, sets Tier 1 (`operand_offset`).
@@ -362,6 +413,15 @@ impl AppAction {
                 | AppAction::ViceSetBreakpointAt { .. }
                 | AppAction::ViceSetMemoryDumpAddress { .. }
                 | AppAction::NavigateToAddress(_)
+                | AppAction::JumpToLocation(_)
+                | AppAction::JumpToPreLabel(_)
+                | AppAction::AddAddressRegion(_)
+                | AppAction::UpdateAddressRegion(_)
+                | AppAction::RemoveAddressRegion(_)
+                | AppAction::SetRegionPreLabel { .. }
+                | AppAction::SetTargetRegion { .. }
+                | AppAction::UpdateScope { .. }
+                | AppAction::RemoveScope
                 // `LabelDialog` and `SymbolicOffsetDialog` pre-validate user input on `Enter`
                 // before emitting `ApplyLabel` / `ApplySymbolicOffset` so invalid expressions
                 // keep the modal open rather than closing and prematurely draining `dialog_queue`.

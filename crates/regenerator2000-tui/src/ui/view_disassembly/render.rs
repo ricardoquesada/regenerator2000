@@ -23,12 +23,15 @@ use regenerator2000_core::disassembler::{
     CODE_COLUMN_WIDTH, Disassembler, DisassemblyLine, DisassemblyLineKind, LABEL_COLUMN_WIDTH,
     LabelPlacement,
 };
-use regenerator2000_core::navigation::{AlignedGridRange, line_byte_addr_span};
-use regenerator2000_core::state::{AddrSpan, AppState, BlockType};
+use regenerator2000_core::navigation::{
+    AlignedGridRange, line_byte_addr_span, line_byte_offset_range,
+};
+use regenerator2000_core::state::{Addr, AddrSpan, AppState, BlockType, Location, RegionKind};
 
 use super::layout::visual_line_count_for_instruction;
 use crate::ui_state::{ActivePane, UIState};
 use regenerator2000_core::disassembler;
+use std::borrow::Cow;
 use std::cmp;
 
 /// Projected control-flow arrow overlapping the currently visible disassembly viewport.
@@ -94,6 +97,8 @@ struct RowRenderContext<'a> {
     current_inst: usize,
     /// Character width of the control-flow arrow gutter (`max_arrow_columns * 2 + 1`).
     arrow_width: usize,
+    /// Dynamic width of the left-margin region badge column (`0` when no regions exist).
+    region_badge_width: usize,
     /// Inner width of the disassembly [`List`] area (used to size `{splitter}` rulers).
     list_width: u16,
     /// Base style for `line` (including range-selection highlight and unexplored-block dimming).
@@ -266,10 +271,13 @@ fn compute_visible_arrows(
 
         if low < end_view && high >= scroll_inst_idx {
             let target_addr_val = arrow.target_addr.map_or(0, |a| a.0);
-            let exact_match = app_state
-                .disassembly
-                .get(dst_idx)
-                .is_some_and(|line| line.address == target_addr_val);
+            let exact_match = app_state.disassembly.get(dst_idx).is_some_and(|line| {
+                arrow
+                    .target_offset
+                    .map_or(line.address == target_addr_val, |off| {
+                        line.file_offset == Some(off)
+                    })
+            });
             let relative_target = if exact_match { None } else { arrow.target_addr };
 
             relevant_arrows.push(ArrowInfo {
@@ -563,6 +571,13 @@ fn is_scope_eligible_line(line: &DisassemblyLine, comment_prefix: &str) -> bool 
         && !line.is_splitter()
         && line.external_label_address.is_none()
         && !line.is_enum_definition(comment_prefix)
+        && !matches!(
+            line.kind,
+            DisassemblyLineKind::RegionStart(_)
+                | DisassemblyLineKind::RegionEnd(_)
+                | DisassemblyLineKind::PreLabel(_)
+                | DisassemblyLineKind::HeaderComment
+        )
 }
 
 /// Determines whether `ctx.line` starts, ends, or lies inside a lexical scope.
@@ -587,32 +602,58 @@ fn compute_scope_bounds(ctx: &RowRenderContext<'_>) -> ScopeBounds {
         is_in_scope = true;
     }
 
+    let effective_offset = ctx.app_state.line_offset(ctx.line).or_else(|| {
+        (ctx.line.bytes.is_empty() && ctx.line.external_label_address.is_none())
+            .then(|| {
+                ctx.app_state.disassembly[ctx.current_inst + 1..]
+                    .iter()
+                    .take_while(|l| {
+                        l.region_id == ctx.line.region_id && l.address == ctx.line.address
+                    })
+                    .find(|l| !l.bytes.is_empty() || l.is_collapsed)
+                    .and_then(|l| l.file_offset)
+            })
+            .flatten()
+    });
+
     if !is_scope_end
-        && let Some((&start, &end)) = ctx
-            .app_state
-            .annotations
-            .scopes()
-            .range(..=ctx.line.address)
-            .next_back()
-        && ctx.line.address >= start
-        && ctx.line.address <= end
+        && ctx.line.external_label_address.is_none()
+        && !ctx.app_state.is_line_non_addressable(ctx.line)
+        && let Some(offset) = effective_offset
+        && offset < ctx.app_state.raw_data.len()
+        && let Some(scope_span) = ctx.app_state.enclosing_scope_for_offset(offset)
     {
-        let has_prev_at_start = ctx.line.address == start
+        let start_off = scope_span.start;
+        let end_off = scope_span.end;
+        let line_end = line_byte_offset_range(ctx.app_state, ctx.line)
+            .map_or(offset, |r| r.end.saturating_sub(1));
+        let has_prev_at_start = offset == start_off
             && ctx.app_state.disassembly[..ctx.current_inst]
                 .iter()
                 .rev()
-                .take_while(|l| l.address == start)
+                .take_while(|l| {
+                    l.region_id == ctx.line.region_id
+                        && l.address == ctx.line.address
+                        && l.file_offset.is_none_or(|off| off == start_off)
+                })
                 .any(|prev| is_scope_eligible_line(prev, comment_prefix));
-        let has_next_at_end = ctx.line.address == end
+        let contains_end = (!ctx.line.bytes.is_empty() || ctx.line.is_collapsed)
+            && offset <= end_off
+            && end_off <= line_end;
+        let has_next_at_end = contains_end
             && ctx.app_state.disassembly[ctx.current_inst + 1..]
                 .iter()
-                .take_while(|l| l.address == end)
+                .take_while(|l| {
+                    l.region_id == ctx.line.region_id
+                        && l.file_offset
+                            .is_some_and(|off| off >= offset && off <= end_off)
+                })
                 .any(|next| is_scope_eligible_line(next, comment_prefix));
 
-        if ctx.line.address == start && !has_prev_at_start {
+        if offset == start_off && !has_prev_at_start {
             is_scope_start = true;
             is_in_scope = true;
-        } else if ctx.line.address == end {
+        } else if contains_end {
             is_in_scope = true;
             if !has_next_at_end && ctx.formatter.format_scope_end().is_none() {
                 is_scope_end = true;
@@ -672,14 +713,40 @@ fn build_scope_gutter_span(
     )
 }
 
+#[must_use]
+fn format_region_margin_badge(
+    app_state: &AppState,
+    line: &DisassemblyLine,
+    badge_width: usize,
+) -> Option<String> {
+    if badge_width == 0 {
+        return None;
+    }
+    let badge = if let Some(rid) = line.region_id {
+        match app_state.address_map.region_by_id(rid) {
+            Some(region) if region.kind == RegionKind::NonAddressable => "[NA]".to_string(),
+            Some(_) => format!("[R{}]", rid.0),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    Some(format!("{badge:<badge_width$}"))
+}
+
 /// Renders mid-instruction relative label sub-rows (`0..counts.labels`) using
 /// [`DisassemblyLine::mid_instruction_labels`] and
 /// [`MidInstructionLabel::format_definition`](regenerator2000_core::disassembler::MidInstructionLabel::format_definition),
 /// padded to [`CODE_COLUMN_WIDTH`] (`41`) so trailing x-ref comments align with instruction comments.
 fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<'static>>) {
+    let region_badge_pad = (ctx.region_badge_width > 0).then(|| " ".repeat(ctx.region_badge_width));
     for mid in ctx.line.mid_instruction_labels(ctx.app_state) {
         let mid_addr = mid.address;
-        let xref_str = if let Some(refs) = ctx.app_state.cross_refs.get(&mid_addr)
+        let mid_loc = ctx.app_state.line_offset(ctx.line).map_or_else(
+            || ctx.app_state.addr_to_location_fallback(mid_addr),
+            |off| Location::Offset(off + mid.offset),
+        );
+        let xref_str = if let Some(refs) = ctx.app_state.cross_refs.get(&mid_loc)
             && !refs.is_empty()
             && ctx.app_state.settings.max_xref_count > 0
         {
@@ -695,10 +762,17 @@ fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<L
         let is_bookmarked = ctx
             .app_state
             .annotations
-            .get(mid_addr)
+            .get(mid_loc)
             .and_then(|e| e.bookmark.as_ref())
             .is_some();
-        let has_breakpoint = ctx.app_state.vice_state.has_breakpoint_at(mid_addr.0);
+        let allow_pc_or_bp = !ctx.app_state.is_line_non_addressable(ctx.line)
+            && ctx
+                .line
+                .region_id
+                .and_then(|rid| ctx.app_state.address_map.region_by_id(rid))
+                .is_none_or(|r| !r.disallow_outward);
+        let has_breakpoint =
+            allow_pc_or_bp && ctx.app_state.vice_state.has_breakpoint_at(mid_addr.0);
         let gutter = if has_breakpoint {
             "  *  "
         } else if is_bookmarked {
@@ -725,6 +799,9 @@ fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<L
                 sub_addr: Some(mid_addr.0),
             },
         );
+        if let Some(ref badge_pad) = region_badge_pad {
+            spans.push(Span::styled(badge_pad.clone(), ctx.base_style));
+        }
         // 17 spaces equal the 7-column `$XXXX  ` address field plus the 10-column hex bytes field.
         spans.push(Span::styled(
             "                 ".to_string(),
@@ -755,6 +832,8 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
         return;
     }
     if let Some(line_comment) = &ctx.line.line_comment {
+        let region_badge_pad =
+            (ctx.region_badge_width > 0).then(|| " ".repeat(ctx.region_badge_width));
         for comment_part in line_comment.lines() {
             let mut spans = build_arrow_prefix_spans(
                 ctx,
@@ -762,6 +841,9 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
                 ctx.base_style.fg(ctx.ui_state.theme.bytes),
                 ArrowRowKind::SubRow { sub_addr: None },
             );
+            if let Some(ref badge_pad) = region_badge_pad {
+                spans.push(Span::styled(badge_pad.clone(), ctx.base_style));
+            }
             spans.push(Span::styled(
                 "                 ".to_string(),
                 ctx.base_style,
@@ -779,14 +861,65 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
 /// or `"     "`) and its style for the main instruction row.
 fn compute_instruction_gutter(ctx: &RowRenderContext<'_>) -> (&'static str, Style) {
     let addr = ctx.line.address;
-    let is_bookmarked = ctx
-        .app_state
-        .annotations
-        .get(addr)
-        .and_then(|e| e.bookmark.as_ref())
-        .is_some();
-    let is_pc = ctx.app_state.vice_state.pc == Some(addr.0);
-    let has_breakpoint = ctx.app_state.vice_state.has_breakpoint_at(addr.0);
+    let loc = ctx.app_state.line_location(ctx.line);
+    let is_bookmarked = !ctx.app_state.is_line_non_addressable(ctx.line)
+        && !matches!(
+            ctx.line.kind,
+            DisassemblyLineKind::RegionStart(_)
+                | DisassemblyLineKind::RegionEnd(_)
+                | DisassemblyLineKind::PreLabel(_)
+                | DisassemblyLineKind::HeaderComment
+                | DisassemblyLineKind::Blank
+        )
+        && ctx
+            .app_state
+            .annotations
+            .get(loc)
+            .and_then(|e| e.bookmark.as_ref())
+            .is_some();
+
+    let is_content_row = !ctx.line.bytes.is_empty() || ctx.line.is_collapsed;
+    let is_c64_addressable = !ctx.app_state.is_line_non_addressable(ctx.line)
+        && !matches!(
+            ctx.line.kind,
+            DisassemblyLineKind::RegionStart(_)
+                | DisassemblyLineKind::RegionEnd(_)
+                | DisassemblyLineKind::PreLabel(_)
+                | DisassemblyLineKind::HeaderComment
+                | DisassemblyLineKind::Blank
+                | DisassemblyLineKind::ExternalEquate(_)
+                | DisassemblyLineKind::EnumDefinition
+        )
+        && ctx
+            .line
+            .region_id
+            .and_then(|rid| ctx.app_state.address_map.region_by_id(rid))
+            .is_none_or(|r| !r.disallow_outward);
+
+    let is_pc = if let Some(active_off) = ctx.app_state.vice_state.active_pc_offset {
+        is_c64_addressable
+            && is_content_row
+            && ctx.app_state.address_map.offset_to_addr(active_off)
+                == ctx.app_state.vice_state.pc.map(Addr)
+            && line_byte_offset_range(ctx.app_state, ctx.line)
+                .is_some_and(|r| r.contains(&active_off))
+    } else if ctx.app_state.vice_state.ambiguous_pc_status.is_some() {
+        false
+    } else if let Some(pc) = ctx.app_state.vice_state.pc {
+        is_c64_addressable
+            && is_content_row
+            && ctx.line.address.0 == pc
+            && ctx
+                .app_state
+                .address_map
+                .vice_pc_candidates(Addr(pc), ctx.app_state.raw_data.len())
+                .len()
+                <= 1
+    } else {
+        false
+    };
+    let has_breakpoint =
+        is_c64_addressable && is_content_row && ctx.app_state.vice_state.has_breakpoint_at(addr.0);
 
     let gutter = if is_pc && has_breakpoint {
         " *>  "
@@ -843,6 +976,8 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     // unindented `{` / `}` scope delimiter), emit the standalone label at sub-index `L + C`
     // (`counts.own_line_label_sub_index()`) immediately before the main opcode row at `L + C + 1`
     // (`counts.opcode_sub_index()`).
+    let region_badge = format_region_margin_badge(ctx.app_state, line, ctx.region_badge_width);
+
     if label_placement == LabelPlacement::OwnLine && !label_text.is_empty() {
         let mut own_label_spans = build_arrow_prefix_spans(
             ctx,
@@ -850,6 +985,12 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
             ctx.base_style,
             ArrowRowKind::SubRow { sub_addr: None },
         );
+        if region_badge.is_some() {
+            own_label_spans.push(Span::styled(
+                " ".repeat(ctx.region_badge_width),
+                ctx.base_style,
+            ));
+        }
         own_label_spans.push(Span::styled(
             "                 ".to_string(),
             ctx.base_style,
@@ -863,8 +1004,11 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
         parts.push(Line::from(own_label_spans));
     }
 
+    let is_non_addressable = ctx.app_state.is_line_non_addressable(line);
     let show_address = !line.bytes.is_empty() || line.is_collapsed || line.label.is_some();
-    let address_str = if show_address {
+    let address_str = if is_non_addressable && show_address {
+        "----   ".to_string()
+    } else if show_address {
         format!("${:04X}  ", line.address)
     } else {
         "       ".to_string()
@@ -873,6 +1017,16 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     let (gutter, gutter_style) = compute_instruction_gutter(ctx);
     let mut inst_spans =
         build_arrow_prefix_spans(ctx, gutter, gutter_style, ArrowRowKind::Instruction);
+    if let Some(badge) = region_badge {
+        let badge_style = if is_non_addressable {
+            ctx.base_style
+                .fg(ctx.ui_state.theme.comment)
+                .add_modifier(Modifier::DIM)
+        } else {
+            ctx.base_style.fg(ctx.ui_state.theme.label_def)
+        };
+        inst_spans.push(Span::styled(badge, badge_style));
+    }
     inst_spans.push(Span::styled(
         address_str.clone(),
         ctx.base_style.fg(ctx.ui_state.theme.address),
@@ -891,7 +1045,8 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
 
     match kind {
         DisassemblyLineKind::Splitter => {
-            let prefix_len = gutter.len() + ctx.arrow_width + address_str.len() + 10;
+            let prefix_len =
+                gutter.len() + ctx.arrow_width + ctx.region_badge_width + address_str.len() + 10;
             let ruler_len = (ctx.list_width as usize).saturating_sub(prefix_len + 1);
             let ruler = "─".repeat(ruler_len);
             inst_spans.push(Span::styled(
@@ -949,7 +1104,23 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
             ));
             append_side_comment_span(ctx, &mut inst_spans);
         }
-        DisassemblyLineKind::Blank | DisassemblyLineKind::Instruction => {
+        DisassemblyLineKind::RegionStart(_) | DisassemblyLineKind::RegionEnd(_) => {
+            let directive_text = if line.operand.is_empty() {
+                Cow::Borrowed(line.mnemonic.as_str())
+            } else {
+                Cow::Owned(format!("{} {}", line.mnemonic, line.operand))
+            };
+            inst_spans.push(Span::styled(
+                format!("{directive_text:<CODE_COLUMN_WIDTH$}"),
+                ctx.base_style
+                    .fg(ctx.ui_state.theme.mnemonic)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            append_side_comment_span(ctx, &mut inst_spans);
+        }
+        DisassemblyLineKind::Blank
+        | DisassemblyLineKind::Instruction
+        | DisassemblyLineKind::PreLabel(_) => {
             let label_column_text = match label_placement {
                 LabelPlacement::Inline => format!("{label_text: <LABEL_COLUMN_WIDTH$}"),
                 LabelPlacement::None | LabelPlacement::OwnLine => {
@@ -1037,6 +1208,20 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
     let active_arrows =
         compute_visible_arrows(app_state, scroll_inst_idx, scroll_sub_idx, visible_height);
     let arrow_width = (app_state.settings.max_arrow_columns * 2) + 1;
+    let region_badge_width = app_state
+        .address_map
+        .regions()
+        .iter()
+        .map(|r| match r.kind {
+            RegionKind::NonAddressable => 5,
+            RegionKind::Relocated { .. } => {
+                // "[R" + digits + "] " (minimum 5 columns to align with "[NA] ")
+                let digits = r.id.0.checked_ilog10().unwrap_or(0) as usize + 1;
+                (digits + 4).max(5)
+            }
+        })
+        .max()
+        .unwrap_or(0);
     // Resolve the focused companion item range (`None` when a Disassembly selection is active).
     let companion_span = AlignedGridRange::active_pane_item_addr_range(app_state, &ui_state.core);
 
@@ -1059,12 +1244,14 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
         let is_highlighted = is_selected_block
             || companion_span.is_some_and(|span| line_overlaps_addr_span(line, app_state, span));
 
-        let offset = line.address.0.saturating_sub(app_state.origin.0) as usize;
         let is_unexplored = line.external_label_address.is_none()
-            && matches!(
-                app_state.block_types.get(offset),
-                Some(&BlockType::Undefined)
-            );
+            && !app_state.is_line_non_addressable(line)
+            && app_state.line_offset(line).is_some_and(|offset| {
+                matches!(
+                    app_state.block_types.get(offset),
+                    Some(&BlockType::Undefined)
+                )
+            });
 
         // Skip `Modifier::DIM` whenever `is_highlighted` is true. Inner spans copy `base_style`,
         // so `ListItem::style` alone cannot clear `DIM` on highlighted `Undefined` bytes.
@@ -1087,6 +1274,7 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
             line,
             current_inst,
             arrow_width,
+            region_badge_width,
             list_width: list_area.width,
             base_style,
         };
@@ -1157,7 +1345,8 @@ mod tests {
     use ratatui::buffer::Buffer;
     use regenerator2000_core::disassembler::SPLITTER_MNEMONIC;
     use regenerator2000_core::state::{
-        Addr, AppState, Assembler, BlockType, Label, LabelKind, LabelType, XRef, XRefKind,
+        Addr, AddressRegion, AppState, Assembler, BlockType, Label, LabelKind, LabelType, Location,
+        RegionId, XRef, XRefKind,
     };
 
     #[test]
@@ -1291,8 +1480,8 @@ mod tests {
             app_state.block_types = vec![BlockType::Code; 8];
             app_state.settings.assembler = assembler;
             // Scope covering $1001..=$1003 with a line comment at $1001 (multi-part start)
-            app_state.annotations.update(Addr(0x1001), |e| {
-                e.scope = Some(Addr(0x1003));
+            app_state.annotations.update(Location::Offset(1), |e| {
+                e.scope = Some(3);
                 e.user_line_comment = Some("scope header comment".to_string());
             });
             app_state.disassemble();
@@ -1348,12 +1537,12 @@ mod tests {
             .expect("load ACME scope fixture");
         app_state.block_types = vec![BlockType::Code; 5];
         app_state.settings.assembler = Assembler::Acme;
-        app_state.annotations.update(Addr(0x1001), |e| {
-            e.scope = Some(Addr(0x1004));
+        app_state.annotations.update(Location::Offset(1), |e| {
+            e.scope = Some(4);
             e.user_line_comment = Some("scope entry comment".to_string());
         });
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "twenty_four_char_label_x".to_string(), // OwnLine in ACME
                 kind: LabelKind::User,
@@ -1361,7 +1550,7 @@ mod tests {
             }],
         );
         app_state.labels.insert(
-            Addr(0x1002),
+            Location::Offset(2),
             vec![Label {
                 name: "mid_lbl".to_string(),
                 kind: LabelKind::User,
@@ -1443,7 +1632,7 @@ mod tests {
             .expect("load 3-byte JMP fixture");
         app_state.block_types = vec![BlockType::Code; 3];
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "rel1".to_string(),
                 kind: LabelKind::User,
@@ -1525,9 +1714,12 @@ mod tests {
             Assembler::Kick,
         ] {
             let mut app_state = AppState::new();
+            app_state.set_origin(Addr(0x1000));
+            app_state.raw_data = vec![0x4C, 0x00, 0x20];
             app_state.settings.assembler = assembler;
+            let loc = Location::Offset(1);
             app_state.labels.insert(
-                Addr(0x1001),
+                loc,
                 vec![
                     Label {
                         name: "a1001".to_string(),
@@ -1559,6 +1751,9 @@ mod tests {
                     target_address: None,
                     external_label_address: Some(Addr(0xD020)),
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::ExternalEquate(Addr(0xD020)),
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 2a. EnumDefinition
                 DisassemblyLine {
@@ -1574,6 +1769,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::EnumDefinition,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 2b. KickAssembler enum closing brace at Addr::ZERO
                 DisassemblyLine {
@@ -1589,6 +1787,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::EnumDefinition,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 3. HeaderComment
                 DisassemblyLine {
@@ -1604,6 +1805,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::HeaderComment,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 4. Splitter with line comment
                 DisassemblyLine {
@@ -1619,6 +1823,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Splitter,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 5. CollapsedBlock with line comment
                 DisassemblyLine {
@@ -1634,6 +1841,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: true,
+                    kind: DisassemblyLineKind::CollapsedBlock,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
                 // 6a. ScopeDelimiter without label
                 DisassemblyLine {
@@ -1649,6 +1859,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::ScopeDelimiter,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 6b. ScopeDelimiter with short label -> LabelPlacement::OwnLine
                 DisassemblyLine {
@@ -1664,6 +1877,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::ScopeDelimiter,
+                    file_offset: None,
+                    region_id: None,
                 },
                 // 7a. Instruction with LabelPlacement::None
                 DisassemblyLine {
@@ -1679,6 +1895,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
                 // 7b. Instruction with LabelPlacement::Inline
                 DisassemblyLine {
@@ -1694,6 +1913,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
                 // 7c. Instruction with 19-char label (Inline in Tass64/Acme, OwnLine in Ca65/Kick)
                 DisassemblyLine {
@@ -1709,6 +1931,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
                 // 7d. Instruction with 24-char label (OwnLine in all assemblers)
                 DisassemblyLine {
@@ -1724,6 +1949,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
                 // 7e. 3-byte instruction at $1000 with mid-instruction label at $1001, 2-line comment, and 19-char label
                 DisassemblyLine {
@@ -1739,6 +1967,9 @@ mod tests {
                     target_address: Some(Addr(0x2000)),
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: Some(0),
+                    region_id: None,
                 },
             ];
 
@@ -1757,6 +1988,9 @@ mod tests {
                     target_address: None,
                     external_label_address: None,
                     is_collapsed: false,
+                    kind: DisassemblyLineKind::Instruction,
+                    file_offset: None,
+                    region_id: None,
                 };
                 app_state.disassembly = vec![fixture, sentinel];
 
@@ -1799,10 +2033,13 @@ mod tests {
     #[test]
     fn test_render_mid_instruction_label_xref_comment_aligned_to_code_column_width() {
         let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x1000));
+        app_state.raw_data = vec![0x4C, 0x00, 0x20];
         app_state.settings.assembler = Assembler::Tass64;
         app_state.settings.max_xref_count = 3;
+        let loc = Location::Offset(1);
         app_state.labels.insert(
-            Addr(0x1001),
+            loc,
             vec![Label {
                 name: "mid_lbl".to_string(),
                 kind: LabelKind::User,
@@ -1811,7 +2048,7 @@ mod tests {
         );
         app_state
             .cross_refs
-            .insert(Addr(0x1001), vec![XRef::new(Addr(0x1005), XRefKind::Jump)]);
+            .insert(loc, vec![XRef::new(Addr(0x1005), XRefKind::Jump)]);
 
         let ext_line = DisassemblyLine {
             address: Addr::ZERO,
@@ -1826,6 +2063,9 @@ mod tests {
             target_address: None,
             external_label_address: Some(Addr(0xD020)),
             is_collapsed: false,
+            kind: DisassemblyLineKind::ExternalEquate(Addr(0xD020)),
+            file_offset: None,
+            region_id: None,
         };
         let inst_line = DisassemblyLine {
             address: Addr(0x1000),
@@ -1840,6 +2080,9 @@ mod tests {
             target_address: Some(Addr(0x2000)),
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         };
         app_state.disassembly = vec![ext_line, inst_line];
 
@@ -1894,15 +2137,15 @@ mod tests {
         app_state.block_types = vec![BlockType::Code; 4];
         app_state.settings.assembler = Assembler::Acme;
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "twenty_four_char_label_x".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        app_state.annotations.update(Addr(0x1001), |e| {
-            e.scope = Some(Addr(0x1002));
+        app_state.annotations.update(Location::Offset(1), |e| {
+            e.scope = Some(2);
             e.user_line_comment = Some("scope start comment".to_string());
         });
         app_state.disassemble();
@@ -1955,6 +2198,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::EnumDefinition,
+            file_offset: None,
+            region_id: None,
         }];
 
         terminal
@@ -1982,7 +2228,7 @@ mod tests {
         app_state.settings.assembler = Assembler::Kick;
         app_state.settings.all_labels = true;
         app_state.labels.insert(
-            Addr(0xD020),
+            Location::external_base(Addr(0xD020)),
             vec![Label {
                 name: "vic_border".to_string(),
                 kind: LabelKind::User,
@@ -1990,17 +2236,17 @@ mod tests {
             }],
         );
         app_state.labels.insert(
-            Addr(0x0801),
+            Location::Offset(1),
             vec![Label {
                 name: "sprite_zero_own_line_label".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        app_state.annotations.update(Addr(0x0800), |entry| {
-            entry.scope = Some(Addr(0x083F));
+        app_state.annotations.update(Location::Offset(0), |entry| {
+            entry.scope = Some(0x3F);
         });
-        app_state.annotations.update(Addr(0x0801), |entry| {
+        app_state.annotations.update(Location::Offset(1), |entry| {
             entry.user_line_comment = Some("sprite zero line comment".to_string());
         });
         app_state.disassemble();
@@ -2216,7 +2462,7 @@ mod tests {
 
         // Part A: Wrapped collapsed block $FFFE..=$0001 under Tier 1 Sprites focus.
         let mut wrapped_state = AppState::new();
-        wrapped_state.origin = Addr(0xFFFE);
+        wrapped_state.set_origin(Addr(0xFFFE));
         wrapped_state.raw_data = vec![0xEA; 4];
         wrapped_state.block_types = vec![BlockType::Undefined; 4];
         wrapped_state.collapsed_blocks.push((0, 3));
@@ -2254,7 +2500,7 @@ mod tests {
 
         // Part B: Bitmap 8,000-byte boundary ($1F3E..=$1F3F inside Bitmap 0, $1F40..=$1F41 tail).
         let mut tail_state = AppState::new();
-        tail_state.origin = Addr(0x1F3E);
+        tail_state.set_origin(Addr(0x1F3E));
         tail_state.raw_data = vec![0xEA; 4];
         tail_state.block_types = vec![BlockType::Undefined; 4];
         tail_state.disassemble();
@@ -2317,5 +2563,283 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_render_disassembly_regions_banners_badges_non_addressable_and_bookmarks() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 12])
+            .expect("load 12-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 12];
+        // R1: [2, 5) @ $0334; R2: [5, 8) @ $0334; R3: [8, 12) NonAddressable
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 2,
+                file_end: 5,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("irq_a".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("R1")
+            .apply(&mut app_state);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 5,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("irq_b".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("R2")
+            .apply(&mut app_state);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(3),
+                file_start: 8,
+                file_end: 12,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("R3")
+            .apply(&mut app_state);
+        // Bookmark ONLY R1 at offset 2 ($0334); R2 at offset 5 ($0334) must NOT show `+`.
+        app_state.set_bookmark_at(Location::Offset(2), Some("r1_bm".to_string()));
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal =
+            Terminal::new(TestBackend::new(110, 30)).expect("create 110x30 terminal");
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 110, 30), &app_state, &mut ui_state))
+            .expect("draw disassembly regions frame");
+
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (1..29)
+            .map(|y| {
+                (1..109)
+                    .map(|x| buf.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let full = rows.join("\n");
+
+        assert!(
+            full.contains("Region #1"),
+            "expected Region #1 banner:\n{full}"
+        );
+        assert!(full.contains("[R1]"), "expected [R1] badge:\n{full}");
+        assert!(full.contains("[R2]"), "expected [R2] badge:\n{full}");
+        assert!(full.contains("[NA]"), "expected [NA] badge:\n{full}");
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("[NA]") && r.contains("----")),
+            "expected '----' address on NonAddressable row:\n{full}"
+        );
+
+        let r1_0334_row = rows
+            .iter()
+            .find(|r| r.contains("[R1]") && r.contains("$0334") && r.contains("nop"))
+            .expect("R1 $0334 instruction row");
+        let r2_0334_row = rows
+            .iter()
+            .find(|r| r.contains("[R2]") && r.contains("$0334") && r.contains("nop"))
+            .expect("R2 $0334 instruction row");
+        assert!(
+            r1_0334_row.contains("  +  "),
+            "Bookmarked R1 row must show '+' gutter: '{r1_0334_row}'"
+        );
+        assert!(
+            !r2_0334_row.contains("  +  "),
+            "Unbookmarked R2 row at same $0334 must NOT show '+' gutter: '{r2_0334_row}'"
+        );
+    }
+
+    #[test]
+    fn test_disassembly_render_wide_region_badge_and_mid_instruction_active_pc() {
+        let mut app_state = AppState::new();
+        let mut raw = vec![0xEA; 12];
+        // JSR $0337 inside R10 at offset 4..7 ($0334..$0337)
+        raw[4] = 0x20;
+        raw[5] = 0x37;
+        raw[6] = 0x03;
+        app_state
+            .load_binary(Addr(0x0800), raw)
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 12];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(10),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("wide".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R10")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        app_state.vice_state.pc = Some(0x0335);
+        app_state.vice_state.active_pc_offset = Some(5);
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal =
+            Terminal::new(TestBackend::new(110, 30)).expect("create 110x30 terminal");
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 110, 30), &app_state, &mut ui_state))
+            .expect("draw disassembly frame");
+
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (1..29)
+            .map(|y| {
+                (1..109)
+                    .map(|x| buf.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let r10_row = rows
+            .iter()
+            .find(|r| r.contains("[R10]") && r.contains("$0334") && r.contains("jsr"))
+            .expect("R10 JSR row");
+        assert!(
+            r10_row.contains("[R10] $0334"),
+            "R10 badge must leave space before address column: '{r10_row}'"
+        );
+        assert!(
+            r10_row.contains("  >  "),
+            "Mid-instruction active_pc_offset at offset 5 must highlight instruction row at offset 4: '{r10_row}'"
+        );
+    }
+
+    #[test]
+    fn test_vice_pc_marker_shown_inside_collapsed_block_past_offset_zero() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 16];
+        app_state.collapsed_blocks.push((0, 15));
+        app_state.disassemble();
+
+        app_state.vice_state.pc = Some(0x0805);
+        app_state.vice_state.active_pc_offset = Some(5);
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal =
+            Terminal::new(TestBackend::new(100, 20)).expect("create 100x20 terminal");
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 100, 20), &app_state, &mut ui_state))
+            .expect("draw collapsed disassembly frame");
+
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (1..19)
+            .map(|y| {
+                (1..99)
+                    .map(|x| buf.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let collapsed_row = rows
+            .iter()
+            .find(|r| r.contains("Collapsed") && r.contains("$0800"))
+            .expect("collapsed row");
+        assert!(
+            collapsed_row.contains("  >  "),
+            "PC marker `>` must appear on collapsed block when active_pc_offset=5 is inside [0..=15]: '{collapsed_row}'"
+        );
+    }
+
+    #[test]
+    fn test_scope_gutter_renders_around_collapsed_block() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 8];
+        app_state.settings.assembler = Assembler::Acme;
+        app_state.collapsed_blocks.push((0, 7));
+        app_state
+            .create_add_scope_command(0, 7)
+            .expect("add scope over collapsed block")
+            .command
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal =
+            Terminal::new(TestBackend::new(100, 12)).expect("create 100x12 terminal");
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 100, 12), &app_state, &mut ui_state))
+            .expect("draw collapsed scope disassembly");
+
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (1..11)
+            .map(|y| {
+                (1..99)
+                    .map(|x| buf.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let scoped_collapsed = rows
+            .iter()
+            .find(|r| r.contains("Collapsed"))
+            .expect("collapsed row inside scope");
+        assert!(
+            scoped_collapsed.contains("┌─"),
+            "scope start on collapsed block must draw `┌─`: '{scoped_collapsed}'"
+        );
+
+        // Now place a collapsed block at the END of a 2-row scope (`$0800` NOP + collapsed [1..=7]).
+        let mut app_state2 = AppState::new();
+        app_state2
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture 2");
+        app_state2.block_types = vec![BlockType::Code; 8];
+        app_state2.settings.assembler = Assembler::Acme;
+        app_state2.collapsed_blocks.push((1, 7));
+        app_state2
+            .create_add_scope_command(0, 7)
+            .expect("add scope [0..=7]")
+            .command
+            .apply(&mut app_state2);
+        app_state2.disassemble();
+
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 100, 12), &app_state2, &mut ui_state))
+            .expect("draw end-collapsed scope disassembly");
+        let buf2 = terminal.backend().buffer();
+        let rows2: Vec<String> = (1..11)
+            .map(|y| {
+                (1..99)
+                    .map(|x| buf2.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let end_collapsed = rows2
+            .iter()
+            .find(|r| r.contains("Collapsed"))
+            .expect("end collapsed row");
+        assert!(
+            end_collapsed.contains("└─"),
+            "scope end on collapsed block must draw `└─`: '{end_collapsed}'"
+        );
     }
 }

@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn test_charset_view_selecting_char_0_preserves_bank_header_row() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x2000);
+        app_state.set_origin(Addr(0x2000));
         app_state.raw_data = vec![0xAA; 64];
         app_state.block_types = vec![BlockType::Code; 64];
         app_state.disassemble();
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn test_charset_view_b_on_alignment_padding_before_origin_is_ignored() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0809);
+        app_state.set_origin(Addr(0x0809));
         app_state.raw_data = vec![0xEA; 32];
         app_state.block_types = vec![BlockType::Code; 32];
         app_state.disassemble();

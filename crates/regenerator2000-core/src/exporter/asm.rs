@@ -68,7 +68,15 @@ pub fn render_asm_document(doc: &ExportDocument, path: &Path) -> ExportBundle {
                 output.push('\n');
             }
             ExportRow::SectionComment { text } => {
-                let _ = writeln!(output, "{text}");
+                let mut lines = text.lines();
+                if let Some(first) = lines.next() {
+                    let _ = writeln!(output, "{first}");
+                    for extra in lines {
+                        let _ = writeln!(output, "{comment_prefix} {extra}");
+                    }
+                } else {
+                    output.push('\n');
+                }
             }
             ExportRow::FileDirective {
                 directive,
@@ -101,6 +109,24 @@ pub fn render_asm_document(doc: &ExportDocument, path: &Path) -> ExportBundle {
             }
             ExportRow::Origin { directive, .. } => {
                 let _ = writeln!(output, "{directive}");
+            }
+            ExportRow::PreLabel {
+                name, side_comment, ..
+            } => {
+                writeln_with_side_comment(
+                    &mut output,
+                    name,
+                    DEFINITION_COLUMN_WIDTH,
+                    side_comment.as_ref(),
+                    comment_prefix,
+                );
+            }
+            ExportRow::RegionDirective { directive, operand } => {
+                if operand.is_empty() {
+                    let _ = writeln!(output, "{directive}");
+                } else {
+                    let _ = writeln!(output, "{directive} {operand}");
+                }
             }
             ExportRow::ExternalFile {
                 bin_filename,
@@ -225,10 +251,11 @@ pub fn export_asm<P: AsRef<Path>>(state: &AppState, path: P) -> Result<(), CoreE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disassembler::DisassemblyLine;
+    use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
     use crate::state::{
-        Addr, AppState, Assembler, BlockType, EnumDefinition, ExternalXRefs, Label, LabelKind,
-        LabelType, XRef, XRefKind,
+        Addr, AddressMap, AddressRegion, AppState, Assembler, BlockType, EnumDefinition,
+        ExternalXRefs, Label, LabelKind, LabelLocality, LabelType, Location, RegionId, RegionKind,
+        XRef, XRefKind,
     };
     use std::collections::BTreeMap;
     use std::env;
@@ -240,7 +267,7 @@ mod tests {
     #[test]
     fn test_export_external_file() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // Data: 0x1000..0x1004 (4 bytes)
         // 1000: NOP
         // 1001-1002: External File (2 bytes)
@@ -290,7 +317,7 @@ mod tests {
     fn test_export_compiles_with_64tass() {
         // 1. Setup AppState with some code
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // LDA #$00; STA $D020; RTS
         state.raw_data = vec![0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x60];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -335,10 +362,10 @@ mod tests {
     #[test]
     fn test_export_mid_instruction_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0xC000);
+        state.set_origin(Addr(0xC000));
 
         state.labels.insert(
-            Addr(0xC000),
+            Location::Offset(0),
             vec![Label {
                 name: "aC000".to_string(),
                 kind: LabelKind::User,
@@ -346,7 +373,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0xC001),
+            Location::Offset(1),
             vec![Label {
                 name: "aC001".to_string(),
                 kind: LabelKind::User,
@@ -354,7 +381,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0xC002),
+            Location::Offset(2),
             vec![Label {
                 name: "aC002".to_string(),
                 kind: LabelKind::User,
@@ -379,10 +406,10 @@ mod tests {
     #[test]
     fn test_export_includes_xrefs() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "MyLabel".to_string(),
                 kind: LabelKind::User,
@@ -393,7 +420,7 @@ mod tests {
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
         state.cross_refs.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![
                 XRef::new(Addr(0x2000), XRefKind::Read),
                 XRef::new(Addr(0x3000), XRefKind::Read),
@@ -420,11 +447,11 @@ mod tests {
     #[test]
     fn test_export_external_fields() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x00];
 
         state.labels.insert(
-            Addr(0x0002),
+            Location::external_base(Addr(0x0002)),
             vec![Label {
                 name: "zpf_0002".to_string(),
                 kind: LabelKind::Auto,
@@ -432,7 +459,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0xFFD2),
+            Location::external_base(Addr(0xFFD2)),
             vec![Label {
                 name: "s_FFD2".to_string(),
                 kind: LabelKind::Auto,
@@ -453,6 +480,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         });
 
         let externals = state.external_label_definitions(ExternalXRefs::Omit);
@@ -468,7 +498,7 @@ mod tests {
     #[test]
     fn test_export_ca65_header() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Ca65;
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
@@ -491,7 +521,7 @@ mod tests {
     #[test]
     fn test_export_headers_other_assemblers() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
 
@@ -537,11 +567,11 @@ mod tests {
     #[test]
     fn test_export_label_ordering() {
         let mut state = AppState::new();
-        state.origin = Addr(0xC000);
+        state.set_origin(Addr(0xC000));
         state.raw_data = vec![0xEA]; // NOP at C000
 
         state.labels.insert(
-            Addr(0x0010),
+            Location::external_base(Addr(0x0010)),
             vec![Label {
                 name: "zpf_10".to_string(),
                 kind: LabelKind::Auto,
@@ -549,7 +579,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x0005),
+            Location::external_base(Addr(0x0005)),
             vec![Label {
                 name: "zpf_05".to_string(),
                 kind: LabelKind::Auto,
@@ -557,7 +587,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x0020),
+            Location::external_base(Addr(0x0020)),
             vec![Label {
                 name: "zpa_20".to_string(),
                 kind: LabelKind::Auto,
@@ -565,7 +595,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x0030),
+            Location::external_base(Addr(0x0030)),
             vec![Label {
                 name: "zpp_30".to_string(),
                 kind: LabelKind::Auto,
@@ -573,7 +603,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x1000),
+            Location::external_base(Addr(0x1000)),
             vec![Label {
                 name: "f_1000".to_string(),
                 kind: LabelKind::Auto,
@@ -581,7 +611,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x2000),
+            Location::external_base(Addr(0x2000)),
             vec![Label {
                 name: "a_2000".to_string(),
                 kind: LabelKind::Auto,
@@ -589,7 +619,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x3000),
+            Location::external_base(Addr(0x3000)),
             vec![Label {
                 name: "p_3000".to_string(),
                 kind: LabelKind::Auto,
@@ -597,7 +627,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x4000),
+            Location::external_base(Addr(0x4000)),
             vec![Label {
                 name: "e_4000".to_string(),
                 kind: LabelKind::Auto,
@@ -605,7 +635,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x5000),
+            Location::external_base(Addr(0x5000)),
             vec![Label {
                 name: "b_5000".to_string(),
                 kind: LabelKind::Auto,
@@ -613,7 +643,7 @@ mod tests {
             }],
         );
         state.labels.insert(
-            Addr(0x0011),
+            Location::external_base(Addr(0x0011)),
             vec![Label {
                 name: "a_0011".to_string(),
                 kind: LabelKind::User,
@@ -670,12 +700,12 @@ mod tests {
     #[test]
     fn test_external_detection_no_name_check() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
 
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "eUser".to_string(),
                 kind: LabelKind::User,
@@ -694,7 +724,7 @@ mod tests {
     #[test]
     fn test_export_absolute_zp_forcing() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         let data = vec![
             0xAD, 0x12, 0x00, // LDA $0012 (Absolute)
@@ -719,7 +749,7 @@ mod tests {
     #[test]
     fn test_export_ignores_collapsed_blocks() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         state.raw_data = vec![0xEA, 0xEA, 0xEA];
         state.block_types = vec![BlockType::Code; 3];
@@ -744,16 +774,16 @@ mod tests {
     #[test]
     fn test_export_line_comments() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Tass64;
 
         state.raw_data = vec![0xA9, 0x00];
         state.block_types = vec![BlockType::Code; 2];
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some("Function Start".to_string());
         });
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "MyLabel".to_string(),
                 kind: LabelKind::User,
@@ -782,14 +812,14 @@ mod tests {
     #[test]
     fn test_export_multiline_line_comments() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Tass64;
 
         state.raw_data = vec![0xA9, 0x00];
         state.block_types = vec![BlockType::Code; 2];
 
         let multiline_comment = "Line 1\nLine 2\nLine 3".to_string();
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.user_line_comment = Some(multiline_comment);
         });
 
@@ -813,12 +843,12 @@ mod tests {
     #[test]
     fn test_export_all_labels_disabled() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
 
         state.labels.insert(
-            Addr(0x0010),
+            Location::external_base(Addr(0x0010)),
             vec![Label {
                 name: "zpf_10".to_string(),
                 kind: LabelKind::Auto,
@@ -847,14 +877,14 @@ mod tests {
     #[test]
     fn test_export_kick_external_comments() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Kick;
         state.settings.all_labels = true;
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
 
         state.labels.insert(
-            Addr(0x0002),
+            Location::external_base(Addr(0x0002)),
             vec![Label {
                 name: "zpf_0002".to_string(),
                 kind: LabelKind::Auto,
@@ -873,14 +903,14 @@ mod tests {
     #[test]
     fn test_export_kick_relative_labels() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Kick;
 
         state.raw_data = vec![0x4C, 0x01, 0x10];
         state.block_types = vec![BlockType::Code; 3];
 
         state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "rel1".to_string(),
                 kind: LabelKind::User,
@@ -901,7 +931,7 @@ mod tests {
     #[test]
     fn test_external_file_block_labels_declared_at_top() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA, 0x11, 0x22, 0x60];
         state.block_types = vec![
             BlockType::Code,
@@ -911,7 +941,7 @@ mod tests {
         ];
 
         state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "ext_data".to_string(),
                 label_type: LabelType::AbsoluteAddress,
@@ -952,10 +982,10 @@ mod tests {
     #[test]
     fn test_export_excludes_splitters() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA, 0x60]; // NOP, RTS
         state.block_types = vec![BlockType::Code; 2];
-        state.splitters.insert(Addr(0x1001)); // Splitter at RTS
+        state.splitters.insert(Location::Offset(1)); // Splitter at RTS
 
         let bundle = render_asm(&state, Path::new("test_splitter_exclude.asm"));
         let content = &bundle.primary_content;
@@ -972,7 +1002,7 @@ mod tests {
     #[test]
     fn test_export_64tass_and_ca65_enums_unindented() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xA9, 0x00]; // LDA #$00
         state.block_types = vec![BlockType::Code; 2];
 
@@ -988,9 +1018,9 @@ mod tests {
                 source_file: None,
             },
         );
-        state
-            .annotations
-            .update(Addr(0x1000), |e| e.enum_usage = Some("Colors".to_string()));
+        state.annotations.update(Location::Offset(0), |e| {
+            e.enum_usage = Some("Colors".to_string())
+        });
 
         // 1. 64tass: `.block` and `.bend` lack `=` and must not shift by 20 spaces
         state.settings.assembler = Assembler::Tass64;
@@ -1047,7 +1077,7 @@ mod tests {
     #[test]
     fn test_ca65_macpack_emitted_outside_header_banner() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.assembler = Assembler::Ca65;
         state.raw_data = vec![0xEA];
         state.block_types = vec![BlockType::Code; 1];
@@ -1083,7 +1113,7 @@ mod tests {
     #[test]
     fn test_export_external_file_at_origin_emits_origin_before_binary() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x11, 0x22, 0x60];
         state.block_types = vec![
             BlockType::ExternalFile,
@@ -1110,13 +1140,13 @@ mod tests {
     #[test]
     fn test_export_mid_instruction_label_includes_xrefs_and_formatter_syntax() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // BIT $1234 (2C 34 12) followed by JMP $1001 (4C 01 10)
         state.raw_data = vec![0x2C, 0x34, 0x12, 0x4C, 0x01, 0x10];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
 
         state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "mid_target".to_string(),
                 kind: LabelKind::User,
@@ -1124,7 +1154,7 @@ mod tests {
             }],
         );
         state.cross_refs.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![
                 XRef::new(Addr(0x2000), XRefKind::Read),
                 XRef::new(Addr(0x1003), XRefKind::Read),
@@ -1161,11 +1191,11 @@ mod tests {
     #[test]
     fn test_implied_instructions_have_no_trailing_space() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA, 0x60]; // NOP, RTS
         state.block_types = vec![BlockType::Code; 2];
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "start".to_string(),
                 kind: LabelKind::User,
@@ -1194,16 +1224,16 @@ mod tests {
     #[test]
     fn test_export_scopes_and_long_label_wrapping() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xEA, 0x60, 0xEA]; // NOP at $1000, RTS at $1001, NOP at $1002
         state.block_types = vec![BlockType::Code; 3];
 
         // Add scope spanning $1000..=$1001 and a 20-char label at $1000
         state
             .annotations
-            .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1001)));
+            .update(Location::Offset(0), |e| e.scope = Some(1));
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "twenty_chars_label_x".to_string(),
                 kind: LabelKind::User,
@@ -1232,13 +1262,217 @@ mod tests {
         assert!(ca65_bundle.primary_content.contains(".endproc"));
 
         // 3. 64tass without scope: 20-char label wraps to its own line (`LabelPlacement::OwnLine`)
-        state.annotations.update(Addr(0x1000), |e| e.scope = None);
+        state
+            .annotations
+            .update(Location::Offset(0), |e| e.scope = None);
         state.settings.assembler = Assembler::Tass64;
         let tass_bundle = render_asm(&state, Path::new("long_label_tass.asm"));
         assert!(
             tass_bundle
                 .primary_content
                 .contains("twenty_chars_label_x\n                    nop")
+        );
+    }
+
+    #[test]
+    fn test_export_relocated_regions_pre_label_and_sidecar_isolation() {
+        use crate::state::{AddressMap, AddressRegion, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..3): Base ($0801): LDA $0805,X (BD 05 08) -> targets PreLabel(R1)
+        // [3..4): Base ($0804): RTS (60)
+        // [4..8): R1 ($0334..=$0337): ExternalFile
+        // [8..12): R2 ($0334..=$0337): ExternalFile
+        state.raw_data = vec![
+            0xBD, 0x05, 0x08, 0x60, 0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44,
+        ];
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+        ];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 8,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: Some("r1_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 8,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.pre_label_xrefs.insert(
+            RegionId(1),
+            vec![XRef::new_with_offset(Addr(0x0801), 0, XRefKind::Offset)],
+        );
+
+        state.settings.assembler = Assembler::Tass64;
+        let bundle = render_asm(&state, Path::new("multi_ext.asm"));
+        let asm = &bundle.primary_content;
+
+        // PreLabel rendered at column 0 with x-ref comment, before `.logical $0334`, and `.endlogical` follows `.binary`
+        let expected_r1_tass = format!(
+            "\n{:<DEFINITION_COLUMN_WIDTH$} ; x-ref: $0801\n.logical $0334\n.binary \"multi_ext_r1_0334_0337.bin\"\n.endlogical\n",
+            "r1_src"
+        );
+        assert!(
+            asm.contains(&expected_r1_tass),
+            "Unexpected 64tass ASM output:\n{asm}"
+        );
+        assert!(
+            asm.contains(
+                "\nr2_src\n.logical $0334\n.binary \"multi_ext_r2_0334_0337.bin\"\n.endlogical\n"
+            ),
+            "Unexpected 64tass R2 ASM output:\n{asm}"
+        );
+
+        assert_eq!(bundle.sidecars.len(), 2);
+        assert_eq!(bundle.sidecars[0].filename, "multi_ext_r1_0334_0337.bin");
+        assert_eq!(bundle.sidecars[0].bytes, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(bundle.sidecars[1].filename, "multi_ext_r2_0334_0337.bin");
+        assert_eq!(bundle.sidecars[1].bytes, vec![0x11, 0x22, 0x33, 0x44]);
+
+        // ca65 appends `:` on PreLabel and re-anchors physical PC before R2's `r2_src:`
+        state.settings.assembler = Assembler::Ca65;
+        let ca65_bundle = render_asm(&state, Path::new("multi_ext_ca65.asm"));
+        let ca65_asm = &ca65_bundle.primary_content;
+        let expected_ca65 = format!(
+            "\n{:<DEFINITION_COLUMN_WIDTH$} ; x-ref: $0801\n.org $0334\n.incbin \"multi_ext_ca65_r1_0334_0337.bin\"\n; === Region #2: r2 ($0334..=$0337, File +$0008) ===\n.org $0809\nr2_src:\n.org $0334\n.incbin \"multi_ext_ca65_r2_0334_0337.bin\"\n",
+            "r1_src:"
+        );
+        assert!(
+            ca65_asm.contains(&expected_ca65),
+            "Unexpected ca65 ASM output:\n{ca65_asm}"
+        );
+    }
+
+    #[test]
+    fn test_asm_export_sanitizes_newlines_in_region_name_and_side_comments() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA, 0xEA, 0xEA, 0xEA])
+            .expect("load fixture");
+        state.block_types = vec![BlockType::Code; 4];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0800),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 1,
+                file_end: 3,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("stage1\n.byte $00\r\nfoo".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            4,
+        )
+        .expect("valid map");
+        state.annotations.update(Location::Offset(0), |e| {
+            e.user_side_comment = Some("line1\n.byte $FF".to_string());
+        });
+
+        let bundle = render_asm(&state, Path::new("bad\"name.asm"));
+        let asm = &bundle.primary_content;
+        for line in asm.lines() {
+            assert!(
+                !line.trim_start().starts_with(".byte $00")
+                    && !line.trim_start().starts_with(".byte $FF"),
+                "Uncommented injected directive found in line '{line}':\n{asm}"
+            );
+        }
+
+        // Also verify `SectionComment` directly prefixes embedded newlines when present in IR.
+        let mut doc = crate::exporter::ir::build_export_document(
+            &state,
+            &ExportOptions::for_assembler(&state, Path::new("out.asm"), Assembler::Tass64),
+        );
+        doc.rows.push(ExportRow::SectionComment {
+            text: "; first line\ninjected line".to_string(),
+        });
+        let rendered = render_asm_document(&doc, Path::new("out.asm"));
+        assert!(
+            rendered.primary_content.contains("; injected line\n"),
+            "Multi-line SectionComment must prefix continuation lines:\n{}",
+            rendered.primary_content
+        );
+    }
+
+    #[test]
+    fn test_external_file_with_scope_start_does_not_emit_duplicate_equate() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1000), vec![0x11, 0x22, 0x33, 0x44, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state
+            .create_set_user_label_command_at(Location::Offset(0), "my_data", LabelLocality::Global)
+            .expect("label my_data")
+            .apply(&mut state);
+        state
+            .create_add_scope_command(0, 3)
+            .expect("scope over ExternalFile")
+            .command
+            .apply(&mut state);
+
+        for asm_fmt in [Assembler::Tass64, Assembler::Ca65, Assembler::Kick] {
+            state.settings.assembler = asm_fmt;
+            let asm = render_asm(&state, Path::new("ext_scope.asm")).primary_content;
+            assert!(
+                !asm.contains("my_data = $1000") && !asm.contains(".const my_data = $1000"),
+                "{asm_fmt:?} must not hoist ExternalFile equate when scope opener defines `my_data`:\n{asm}"
+            );
+            assert!(
+                asm.contains("my_data"),
+                "{asm_fmt:?} must still define `my_data` on its scope opener:\n{asm}"
+            );
+        }
+
+        // ACME has no scope directives (`supports_scopes() == false`), so the equate is still emitted.
+        state.settings.assembler = Assembler::Acme;
+        let acme_asm = render_asm(&state, Path::new("ext_scope.asm")).primary_content;
+        assert!(
+            acme_asm.contains("my_data = $1000"),
+            "ACME must still hoist ExternalFile equate when scopes are omitted:\n{acme_asm}"
         );
     }
 }

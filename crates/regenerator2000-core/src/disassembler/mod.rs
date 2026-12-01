@@ -34,6 +34,7 @@ pub mod symbols;
 
 pub use context::{DisassemblyContext, HandleArgs, ResolvedEnumValue, format_cross_references};
 pub use engine::Disassembler;
+pub use formatter::{FileDirective, FormattedDirective, Formatter, RegionSuccessor};
 pub use line::{
     CODE_COLUMN_WIDTH, DEFINITION_COLUMN_WIDTH, DisassembledChunk, DisassemblyLine,
     DisassemblyLineKind, INSTRUCTION_COLUMN_WIDTH, LABEL_COLUMN_WIDTH, LabelPlacement,

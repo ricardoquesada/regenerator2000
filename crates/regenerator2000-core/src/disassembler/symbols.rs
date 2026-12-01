@@ -4,14 +4,14 @@
 //! This module resolves the highest-priority [`Label`] or relational [`SymbolicOffset`] expression
 //! for an effective 6502 address across five strict precedence tiers:
 //!
-//! 1. **Tier 1 (`operand_offset` on `site_addr`)**: Per-instruction or per-table-entry override
+//! 1. **Tier 1 (`operand_offset` on `site_loc`)**: Per-instruction or per-table-entry override
 //!    (such as `LDA table - 1,X` or `.byte <(sub_C100 - 1)`).
-//! 2. **Explicit [`LabelKind::User`] at `effective_addr`**: User labels take priority when a
+//! 2. **Explicit [`LabelKind::User`] at `effective_loc`**: User labels take priority when a
 //!    hand-edited project defines both a user label and a Tier 2 offset.
-//! 3. **Tier 2 (`address_offset` on `effective_addr`)**: Global pointer high-byte or struct-field
+//! 3. **Tier 2 (`address_offset` on `effective_loc`)**: Global pointer high-byte or struct-field
 //!    binding (such as `$00FC` formatted as `zp_ptr + 1` or `$0428` formatted as `SCREEN_RAM + 40`).
-//! 4. **[`LabelKind::System`] at `effective_addr`**: Platform ROM or hardware symbol.
-//! 5. **[`LabelKind::Auto`] at `effective_addr`**: Analyzer-generated symbol (`s_`, `j_`, `f_`, `zpa_`).
+//! 4. **[`LabelKind::System`] at `effective_loc`**: Platform ROM or hardware symbol.
+//! 5. **[`LabelKind::Auto`] at `effective_loc`**: Analyzer-generated symbol (`s_`, `j_`, `f_`, `zpa_`).
 //!
 //! It also maps lexical symbol scopes, applies target-assembler local label prefixes, and extracts
 //! referenced addresses from decoded MOS 6502/6510 opcodes.
@@ -20,38 +20,39 @@ use crate::cpu::Opcode;
 use crate::disassembler::context::DisassemblyContext;
 use crate::disassembler::formatter::Formatter;
 use crate::state::{
-    Addr, AnnotationManager, DocumentSettings, Label, LabelKind, LabelType, OffsetParentheses,
-    SymbolicOffset,
+    Addr, AddressMap, AnnotationManager, DocumentSettings, Label, LabelKind, LabelType, Location,
+    OffsetAddressing, OffsetParentheses, ResolutionTarget, SymbolicOffset, SymbolicOffsetBase,
 };
 use std::collections::BTreeMap;
 
-/// Stored scope interval end address and label name in [`ScopeNameMap`].
+/// Stored scope interval end byte offset and label name in [`ScopeNameMap`].
 #[derive(Debug, Clone)]
 struct ScopeEntry {
-    end: Addr,
+    end: usize,
     name: String,
 }
 
-/// Sparse map of non-overlapping lexical scope intervals `[start, end]` to scope names.
+/// Sparse map of non-overlapping lexical scope byte-offset intervals `[start, end]` to scope names.
 ///
-/// Stores one `ScopeEntry` per scope (`O(S)` space) and resolves enclosing scope names
-/// in `O(log S)` time without per-byte `String` allocations.
+/// Keyed by byte offset (`usize`) rather than [`Addr`] so scopes inside overlapping relocated
+/// overlays never bleed into one another. Stores one `ScopeEntry` per scope (`O(S)` space) and
+/// resolves enclosing scope names in `O(log S)` time without per-byte `String` allocations.
 #[derive(Debug, Clone, Default)]
-pub struct ScopeNameMap(BTreeMap<Addr, ScopeEntry>);
+pub struct ScopeNameMap(BTreeMap<usize, ScopeEntry>);
 
 impl ScopeNameMap {
-    /// Inserts an inclusive lexical scope range `start..=end` with `name`.
-    pub fn insert_range(&mut self, start: Addr, end: Addr, name: String) {
+    /// Inserts an inclusive lexical scope byte-offset range `start..=end` with `name`.
+    pub fn insert_range(&mut self, start: usize, end: usize, name: String) {
         self.0.insert(start, ScopeEntry { end, name });
     }
 
-    /// Returns the enclosing scope name for `addr` in `O(log S)` time, if `addr` lies in a scope.
+    /// Returns the enclosing scope name for byte `offset` in `O(log S)` time, if `offset` lies in a scope.
     #[must_use]
-    pub fn get(&self, addr: Addr) -> Option<&str> {
+    pub fn get(&self, offset: usize) -> Option<&str> {
         self.0
-            .range(..=addr)
+            .range(..=offset)
             .next_back()
-            .and_then(|(_, entry)| (addr <= entry.end).then_some(entry.name.as_str()))
+            .and_then(|(_, entry)| (offset <= entry.end).then_some(entry.name.as_str()))
     }
 
     /// Returns `true` if the map contains no lexical scopes.
@@ -104,31 +105,41 @@ pub fn resolve_label<'a>(
     })
 }
 
-/// Resolves the symbol name for `address` across local labels, prefixes, and lexical scopes.
+/// Resolves the symbol name for `location` across local labels, prefixes, and lexical scopes.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_label_name(
-    address: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    location: Location,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    address_map: &AddressMap,
     settings: &DocumentSettings,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
+    local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
     scope_separator: &str,
     local_prefix: Option<&str>,
 ) -> Option<String> {
+    let addr = match location {
+        Location::Offset(off) => address_map
+            .offset_to_addr(off)
+            .unwrap_or_else(|| address_map.physical_addr(off)),
+        Location::External { addr, .. } => addr,
+    };
+
     // 1. Check formatter-generated local label names (for example, `l00`).
-    let base_name = if let Some(name) = local_label_names.and_then(|names| names.get(&address)) {
+    let base_name = if let Some(name) = local_label_names.and_then(|names| names.get(&location)) {
         name.clone()
     } else {
         // 2. Fall back to standard label resolution and local prefixing.
-        let v = labels.get(&address)?;
-        let l = resolve_label(v, address.0, settings)?;
+        let v = labels.get(&location)?;
+        let l = resolve_label(v, addr.0, settings)?;
         apply_local_prefix(&l.name, l.label_type, local_prefix)
     };
 
     // 3. Prepend enclosing scope name when referenced from outside that scope.
-    if let Some(scope_name) = label_scope_names.and_then(|scopes| scopes.get(address)) {
+    if let Location::Offset(off) = location
+        && let Some(scope_name) = label_scope_names.and_then(|scopes| scopes.get(off))
+    {
         let same_scope = current_scope_name.is_some_and(|curr| curr == scope_name);
         if !same_scope && base_name != scope_name {
             return Some(format!("{scope_name}{scope_separator}{base_name}"));
@@ -138,107 +149,170 @@ pub fn resolve_label_name(
     Some(base_name)
 }
 
-/// Checks Tier 1 (`operand_offset`) on `site_addr` against `effective_addr`.
+/// Checks Tier 1 (`operand_offset`) on `site_loc` against `effective_addr`.
 #[must_use]
 fn tier1_symbolic_offset(
-    site_addr: Addr,
+    site_loc: Location,
     effective_addr: Addr,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
     annotations
-        .get(site_addr)
+        .get(site_loc)
         .and_then(|e| e.operand_offset)
-        .filter(|sym| sym.matches_target(effective_addr))
+        .filter(|sym| sym.matches_target(effective_addr, address_map))
 }
 
-/// Checks Tier 2 (`address_offset`) on `effective_addr` and enforces zero-page base bounds.
+/// Checks Tier 1 (`operand_offset`) on `site_loc` with optional zero-page base bounds.
+#[must_use]
+pub(crate) fn resolve_tier1_symbolic_offset_for_mode(
+    site_loc: Location,
+    effective_addr: Addr,
+    addressing: OffsetAddressing,
+    annotations: &AnnotationManager,
+    address_map: &AddressMap,
+) -> Option<SymbolicOffset> {
+    tier1_symbolic_offset(site_loc, effective_addr, annotations, address_map).filter(|sym| {
+        !addressing.is_zero_page() || sym.base_addr(address_map).is_some_and(|b| b.0 <= 0x00FF)
+    })
+}
+
+/// Checks Tier 2 (`address_offset`) on `effective_loc` and enforces zero-page base bounds.
 #[must_use]
 fn tier2_symbolic_offset(
-    effective_addr: Addr,
+    effective_loc: Location,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
+    let effective_addr = address_map.location_to_addr(effective_loc)?;
     annotations
-        .get(effective_addr)
+        .get(effective_loc)
         .and_then(|e| e.address_offset)
         .filter(|sym| {
-            sym.matches_target(effective_addr)
-                && (effective_addr.0 > 0x00FF || sym.base.0 <= 0x00FF)
+            sym.matches_target(effective_addr, address_map)
+                && (effective_addr.0 > 0x00FF
+                    || sym.base_addr(address_map).is_some_and(|b| b.0 <= 0x00FF))
         })
 }
 
-/// Returns `true` when `addr` carries a valid Tier 2 `address_offset` (`matches_target(addr)`)
-/// and is not shadowed by an explicit [`LabelKind::User`] label at `addr`.
+/// Returns the unshadowed Tier 2 `address_offset` at `loc`, if active.
+#[must_use]
+pub(crate) fn active_tier2_symbolic_offset(
+    loc: Location,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    annotations: &AnnotationManager,
+    address_map: &AddressMap,
+) -> Option<SymbolicOffset> {
+    let has_explicit_user_label = labels
+        .get(&loc)
+        .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::User));
+    if has_explicit_user_label {
+        return None;
+    }
+    tier2_symbolic_offset(loc, annotations, address_map)
+}
+
+/// Returns `true` when `loc` carries a valid Tier 2 `address_offset` and is not shadowed by an
+/// explicit [`LabelKind::User`] label at `loc`.
 ///
 /// This predicate drives preamble equate suppression (`blocks.rs`), body/mid-instruction label
 /// suppression (`pipeline.rs`, `disassembler/mod.rs`), and chained `sym.base` hex fallback.
 #[must_use]
 pub(crate) fn has_active_address_offset(
-    addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    loc: Location,
+    labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> bool {
-    let has_explicit_user_label = labels
-        .get(&addr)
-        .is_some_and(|v| v.iter().any(|l| l.kind == LabelKind::User));
-    !has_explicit_user_label && tier2_symbolic_offset(addr, annotations).is_some()
+    active_tier2_symbolic_offset(loc, labels, annotations, address_map).is_some()
 }
 
-/// Resolves the active [`SymbolicOffset`] for an operand at `site_addr` targeting `effective_addr`.
+/// Resolves the active [`SymbolicOffset`] for an operand at `site_loc` targeting `effective_loc`
+/// (`effective_addr`).
 ///
-/// Checks Tier 1 (`operand_offset` on `site_addr`) before falling back to Tier 2
-/// (`address_offset` on `effective_addr`). Only returns an offset when its non-zero
+/// Checks Tier 1 (`operand_offset` on `site_loc`) before falling back to Tier 2
+/// (`address_offset` on `effective_loc`). Only returns an offset when its non-zero
 /// signed displacement satisfies [`SymbolicOffset::matches_target`].
 ///
 /// # Examples
 ///
 /// ```
 /// use regenerator2000_core::disassembler::resolve_symbolic_offset;
-/// use regenerator2000_core::state::{Addr, AnnotationManager, OffsetRadix, SymbolicOffset};
+/// use regenerator2000_core::state::{
+///     Addr, AddressMap, AnnotationManager, ExternalSpace, Location, OffsetRadix, SymbolicOffset,
+///     SymbolicOffsetBase,
+/// };
 ///
+/// let map = AddressMap::new(Addr(0x1000));
 /// let mut annotations = AnnotationManager::default();
-/// let zp_hi = SymbolicOffset { base: Addr(0x00FB), offset: 1, radix: OffsetRadix::Decimal };
-/// annotations.update(Addr(0x00FC), |e| e.address_offset = Some(zp_hi));
+/// let zp_fb = Location::External { addr: Addr(0x00FB), space: ExternalSpace::Base };
+/// let zp_fc = Location::External { addr: Addr(0x00FC), space: ExternalSpace::Base };
+/// let zp_fa = Location::External { addr: Addr(0x00FA), space: ExternalSpace::Base };
+/// let zp_hi = SymbolicOffset {
+///     base: SymbolicOffsetBase::Location(zp_fb),
+///     offset: 1,
+///     radix: OffsetRadix::Decimal,
+/// };
+/// annotations.update(zp_fc, |e| e.address_offset = Some(zp_hi));
 ///
 /// // Tier 2 resolves globally for any instruction referencing $00FC:
-/// assert_eq!(resolve_symbolic_offset(Addr(0x1020), Addr(0x00FC), &annotations), Some(zp_hi));
+/// assert_eq!(
+///     resolve_symbolic_offset(Location::Offset(0x0020), zp_fc, Addr(0x00FC), &annotations, &map),
+///     Some(zp_hi)
+/// );
 ///
 /// // Tier 1 on a specific site overrides Tier 2 on that site only:
-/// let site_override = SymbolicOffset { base: Addr(0x00FA), offset: 2, radix: OffsetRadix::Hex };
-/// annotations.update(Addr(0x1020), |e| e.operand_offset = Some(site_override));
+/// let site_override = SymbolicOffset {
+///     base: SymbolicOffsetBase::Location(zp_fa),
+///     offset: 2,
+///     radix: OffsetRadix::Hex,
+/// };
+/// annotations.update(Location::Offset(0x0020), |e| e.operand_offset = Some(site_override));
 /// assert_eq!(
-///     resolve_symbolic_offset(Addr(0x1020), Addr(0x00FC), &annotations),
+///     resolve_symbolic_offset(Location::Offset(0x0020), zp_fc, Addr(0x00FC), &annotations, &map),
 ///     Some(site_override)
 /// );
-/// assert_eq!(resolve_symbolic_offset(Addr(0x1040), Addr(0x00FC), &annotations), Some(zp_hi));
+/// assert_eq!(
+///     resolve_symbolic_offset(Location::Offset(0x0040), zp_fc, Addr(0x00FC), &annotations, &map),
+///     Some(zp_hi)
+/// );
 /// ```
 #[must_use]
 pub fn resolve_symbolic_offset(
-    site_addr: Addr,
+    site_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
-    tier1_symbolic_offset(site_addr, effective_addr, annotations)
-        .or_else(|| tier2_symbolic_offset(effective_addr, annotations))
+    tier1_symbolic_offset(site_loc, effective_addr, annotations, address_map)
+        .or_else(|| tier2_symbolic_offset(effective_loc, annotations, address_map))
 }
 
-/// Resolves the active [`SymbolicOffset`] for an instruction mode (`is_zero_page_mode`).
+/// Resolves the active [`SymbolicOffset`] for an instruction addressing mode.
 ///
 /// Checks `Tier 1 > User > Tier 2` and skips any offset with `base > $00FF` in zero-page modes.
 #[must_use]
 pub(crate) fn resolve_effective_symbolic_offset_for_mode(
-    site_addr: Addr,
+    site_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
-    is_zero_page_mode: bool,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    addressing: OffsetAddressing,
+    labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
-    tier1_symbolic_offset(site_addr, effective_addr, annotations)
-        .filter(|sym| !is_zero_page_mode || sym.base.0 <= 0x00FF)
+    tier1_symbolic_offset(site_loc, effective_addr, annotations, address_map)
+        .filter(|sym| {
+            !addressing.is_zero_page() || sym.base_addr(address_map).is_some_and(|b| b.0 <= 0x00FF)
+        })
         .or_else(|| {
-            has_active_address_offset(effective_addr, labels, annotations)
-                .then(|| tier2_symbolic_offset(effective_addr, annotations))
-                .flatten()
-                .filter(|sym| !is_zero_page_mode || sym.base.0 <= 0x00FF)
+            active_tier2_symbolic_offset(effective_loc, labels, annotations, address_map).filter(
+                |sym| {
+                    !addressing.is_zero_page()
+                        || sym.base_addr(address_map).is_some_and(|b| b.0 <= 0x00FF)
+                },
+            )
         })
 }
 
@@ -246,53 +320,226 @@ pub(crate) fn resolve_effective_symbolic_offset_for_mode(
 /// precedence (`Tier 1 > User > Tier 2`).
 #[must_use]
 pub(crate) fn resolve_effective_symbolic_offset(
-    site_addr: Addr,
+    site_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
     resolve_effective_symbolic_offset_for_mode(
-        site_addr,
+        site_loc,
+        effective_loc,
         effective_addr,
-        false,
+        OffsetAddressing::Absolute,
         labels,
         annotations,
+        address_map,
     )
 }
 
-/// Resolves the active [`SymbolicOffset`] for a split byte-table pair `(first_addr, second_addr)`
-/// targeting `effective_addr`.
+/// Resolves the active [`SymbolicOffset`] for a split byte-table pair `(first_loc, second_loc)`
+/// targeting `effective_loc` (`effective_addr`).
 ///
 /// Checks Tier 1 on both halves before falling back to unshadowed Tier 2.
 #[must_use]
 pub(crate) fn resolve_split_pair_effective_symbolic_offset(
-    first_addr: Addr,
-    second_addr: Addr,
+    first_loc: Location,
+    second_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
+    address_map: &AddressMap,
 ) -> Option<SymbolicOffset> {
-    tier1_symbolic_offset(first_addr, effective_addr, annotations)
-        .or_else(|| tier1_symbolic_offset(second_addr, effective_addr, annotations))
-        .or_else(|| {
-            has_active_address_offset(effective_addr, labels, annotations)
-                .then(|| tier2_symbolic_offset(effective_addr, annotations))
-                .flatten()
+    tier1_symbolic_offset(first_loc, effective_addr, annotations, address_map)
+        .or_else(|| tier1_symbolic_offset(second_loc, effective_addr, annotations, address_map))
+        .or_else(|| active_tier2_symbolic_offset(effective_loc, labels, annotations, address_map))
+}
+
+/// Target location, active [`SymbolicOffset`], and ambiguity state produced without formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SymbolicOutcome {
+    /// Concrete target [`Location`] when `resolution` resolved unambiguously.
+    pub effective_loc: Option<Location>,
+    /// Active [`SymbolicOffset`] applied to this operand, if any.
+    pub sym: Option<SymbolicOffset>,
+    /// `true` when `resolution` was `ResolutionTarget::Ambiguous` without a Tier 1 override.
+    pub is_ambiguous_without_override: bool,
+}
+
+/// Result of resolving an operand target across `Location`, `PreLabel`, and `Ambiguous`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedTargetOutput {
+    /// Formatted label, symbolic-offset expression, or region `PreLabel` name.
+    pub label: Option<String>,
+    /// Active [`SymbolicOffset`] applied to this operand, if any.
+    pub sym: Option<SymbolicOffset>,
+    /// Concrete target [`Location`] when `resolution` resolved unambiguously.
+    pub effective_loc: Option<Location>,
+    /// `true` when `resolution` was `ResolutionTarget::Ambiguous` without a Tier 1 override.
+    pub is_ambiguous_without_override: bool,
+}
+
+/// Resolves the target location, active [`SymbolicOffset`], and ambiguity state for `resolution`
+/// across `Location`, `PreLabel`, and `Ambiguous` without formatting strings.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_target_symbolic_outcome(
+    site_loc: Location,
+    secondary_site_loc: Option<Location>,
+    resolution: &ResolutionTarget,
+    target_addr: Addr,
+    addressing: OffsetAddressing,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    annotations: &AnnotationManager,
+    address_map: &AddressMap,
+) -> SymbolicOutcome {
+    let tier1 = resolve_tier1_symbolic_offset_for_mode(
+        site_loc,
+        target_addr,
+        addressing,
+        annotations,
+        address_map,
+    )
+    .or_else(|| {
+        secondary_site_loc.and_then(|sec| {
+            resolve_tier1_symbolic_offset_for_mode(
+                sec,
+                target_addr,
+                addressing,
+                annotations,
+                address_map,
+            )
         })
+    });
+    match *resolution {
+        ResolutionTarget::Location(eff_loc) => {
+            let sym = tier1.or_else(|| {
+                active_tier2_symbolic_offset(eff_loc, labels, annotations, address_map).filter(
+                    |s| {
+                        !addressing.is_zero_page()
+                            || s.base_addr(address_map).is_some_and(|b| b.0 <= 0x00FF)
+                    },
+                )
+            });
+            SymbolicOutcome {
+                effective_loc: Some(eff_loc),
+                sym,
+                is_ambiguous_without_override: false,
+            }
+        }
+        ResolutionTarget::PreLabel(_) => SymbolicOutcome {
+            effective_loc: None,
+            sym: tier1,
+            is_ambiguous_without_override: false,
+        },
+        ResolutionTarget::Ambiguous(_) => SymbolicOutcome {
+            effective_loc: None,
+            sym: tier1,
+            is_ambiguous_without_override: tier1.is_none(),
+        },
+    }
+}
+
+/// Resolves both symbolic formatting and target metadata for `resolution` in one shared pass.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_target_symbol(
+    site_loc: Location,
+    secondary_site_loc: Option<Location>,
+    resolution: &ResolutionTarget,
+    target_addr: Addr,
+    addressing: OffsetAddressing,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    settings: &DocumentSettings,
+    annotations: &AnnotationManager,
+    local_label_names: Option<&BTreeMap<Location, String>>,
+    label_scope_names: Option<&ScopeNameMap>,
+    current_scope_name: Option<&str>,
+    scope_separator: &str,
+    local_prefix: Option<&str>,
+    parens: OffsetParentheses,
+    format_base_hex: impl FnOnce(Addr) -> String,
+) -> ResolvedTargetOutput {
+    let SymbolicOutcome {
+        effective_loc,
+        sym,
+        is_ambiguous_without_override,
+    } = resolve_target_symbolic_outcome(
+        site_loc,
+        secondary_site_loc,
+        resolution,
+        target_addr,
+        addressing,
+        labels,
+        annotations,
+        address_map,
+    );
+
+    let label = if let Some(s) = sym {
+        Some(format_symbolic_offset_expr(
+            s,
+            address_map,
+            labels,
+            settings,
+            annotations,
+            local_label_names,
+            label_scope_names,
+            current_scope_name,
+            scope_separator,
+            local_prefix,
+            parens,
+            format_base_hex,
+        ))
+    } else {
+        match *resolution {
+            ResolutionTarget::Location(eff_loc) => format_active_offset_or_label(
+                None,
+                eff_loc,
+                address_map,
+                labels,
+                settings,
+                annotations,
+                local_label_names,
+                label_scope_names,
+                current_scope_name,
+                scope_separator,
+                local_prefix,
+                parens,
+                format_base_hex,
+            ),
+            ResolutionTarget::PreLabel(rid) => address_map
+                .region_by_id(rid)
+                .and_then(|r| r.pre_label.as_deref())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            ResolutionTarget::Ambiguous(_) => None,
+        }
+    };
+
+    ResolvedTargetOutput {
+        label,
+        sym,
+        effective_loc,
+        is_ambiguous_without_override,
+    }
 }
 
 /// Formats `sym` into an assembler expression while guarding against chained Tier 2 suppression.
 ///
 /// If `sym.base` carries an unshadowed Tier 2 `address_offset`, its `System` or `Auto` label
-/// definition is suppressed from the output, so `format_base_hex(sym.base)` renders a valid hex literal.
+/// definition is suppressed from the output, so `format_base_hex(base_addr)` renders a valid hex literal.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_symbolic_offset_expr(
     sym: SymbolicOffset,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
     settings: &DocumentSettings,
     annotations: &AnnotationManager,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
+    local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
     scope_separator: &str,
@@ -300,21 +547,38 @@ pub(crate) fn format_symbolic_offset_expr(
     parens: OffsetParentheses,
     format_base_hex: impl FnOnce(Addr) -> String,
 ) -> String {
-    let base_name = (!has_active_address_offset(sym.base, labels, annotations))
-        .then(|| {
-            resolve_label_name(
-                sym.base,
-                labels,
-                settings,
-                local_label_names,
-                label_scope_names,
-                current_scope_name,
-                scope_separator,
-                local_prefix,
-            )
-        })
-        .flatten()
-        .unwrap_or_else(|| format_base_hex(sym.base));
+    let base_name = match sym.base {
+        SymbolicOffsetBase::Location(base_loc) => {
+            (!has_active_address_offset(base_loc, labels, annotations, address_map))
+                .then(|| {
+                    resolve_label_name(
+                        base_loc,
+                        labels,
+                        address_map,
+                        settings,
+                        local_label_names,
+                        label_scope_names,
+                        current_scope_name,
+                        scope_separator,
+                        local_prefix,
+                    )
+                })
+                .flatten()
+                .unwrap_or_else(|| {
+                    let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
+                    format_base_hex(base_addr)
+                })
+        }
+        SymbolicOffsetBase::PreLabel(rid) => address_map
+            .region_by_id(rid)
+            .and_then(|r| r.pre_label.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
+                format_base_hex(base_addr)
+            }),
+    };
     sym.format_expression(&base_name, parens)
 }
 
@@ -323,11 +587,12 @@ pub(crate) fn format_symbolic_offset_expr(
 #[allow(clippy::too_many_arguments)]
 fn format_active_offset_or_label(
     active_offset: Option<SymbolicOffset>,
-    effective_addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    effective_loc: Location,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
     settings: &DocumentSettings,
     annotations: &AnnotationManager,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
+    local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
     scope_separator: &str,
@@ -338,6 +603,7 @@ fn format_active_offset_or_label(
     if let Some(sym) = active_offset {
         return Some(format_symbolic_offset_expr(
             sym,
+            address_map,
             labels,
             settings,
             annotations,
@@ -352,8 +618,9 @@ fn format_active_offset_or_label(
     }
 
     resolve_label_name(
-        effective_addr,
+        effective_loc,
         labels,
+        address_map,
         settings,
         local_label_names,
         label_scope_names,
@@ -363,15 +630,16 @@ fn format_active_offset_or_label(
     )
 }
 
-/// Resolves a formatted symbol or [`SymbolicOffset`] expression for `effective_addr` at `site_addr`.
+/// Resolves a formatted symbol or [`SymbolicOffset`] expression for `effective_loc` (`effective_addr`)
+/// at `site_loc`.
 ///
 /// Enforces the 5-tier precedence order:
 ///
-/// 1. Tier 1 (`operand_offset` on `site_addr`)
-/// 2. Explicit [`LabelKind::User`] label at `effective_addr`
-/// 3. Tier 2 (`address_offset` on `effective_addr`)
-/// 4. [`LabelKind::System`] label at `effective_addr`
-/// 5. [`LabelKind::Auto`] label at `effective_addr`
+/// 1. Tier 1 (`operand_offset` on `site_loc`)
+/// 2. Explicit [`LabelKind::User`] label at `effective_loc`
+/// 3. Tier 2 (`address_offset` on `effective_loc`)
+/// 4. [`LabelKind::System`] label at `effective_loc`
+/// 5. [`LabelKind::Auto`] label at `effective_loc`
 ///
 /// When `parens` is [`OffsetParentheses::Parenthesized`] (inside `#<`, `#>`, `<`, and `>` byte
 /// extractors), non-zero offset expressions wrap in parentheses (`"(sub_C100 - 1)"`). When
@@ -383,14 +651,18 @@ fn format_active_offset_or_label(
 /// ```
 /// use regenerator2000_core::disassembler::resolve_symbolic_label_name;
 /// use regenerator2000_core::state::{
-///     Addr, AnnotationManager, DocumentSettings, Label, LabelKind, LabelType, OffsetParentheses,
-///     OffsetRadix, SymbolicOffset,
+///     Addr, AddressMap, AnnotationManager, DocumentSettings, ExternalSpace, Label, LabelKind,
+///     LabelType, Location, OffsetParentheses, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 /// };
 /// use std::collections::BTreeMap;
 ///
+/// let map = AddressMap::new(Addr(0x2000));
+/// let loc_c100 = Location::External { addr: Addr(0xC100), space: ExternalSpace::Base };
+/// let loc_c0ff = Location::External { addr: Addr(0xC0FF), space: ExternalSpace::Base };
+/// let site_loc = Location::Offset(0);
 /// let mut labels = BTreeMap::new();
 /// labels.insert(
-///     Addr(0xC100),
+///     loc_c100,
 ///     vec![Label {
 ///         name: "sub_C100".to_string(),
 ///         kind: LabelKind::User,
@@ -398,9 +670,9 @@ fn format_active_offset_or_label(
 ///     }],
 /// );
 /// let mut annotations = AnnotationManager::default();
-/// annotations.update(Addr(0x2000), |e| {
+/// annotations.update(site_loc, |e| {
 ///     e.operand_offset = Some(SymbolicOffset {
-///         base: Addr(0xC100),
+///         base: SymbolicOffsetBase::Location(loc_c100),
 ///         offset: -1,
 ///         radix: OffsetRadix::Decimal,
 ///     });
@@ -408,8 +680,10 @@ fn format_active_offset_or_label(
 ///
 /// let settings = DocumentSettings::default();
 /// let unparenthesized = resolve_symbolic_label_name(
-///     Addr(0x2000),
+///     site_loc,
+///     loc_c0ff,
 ///     Addr(0xC0FF),
+///     &map,
 ///     &labels,
 ///     &settings,
 ///     &annotations,
@@ -424,8 +698,10 @@ fn format_active_offset_or_label(
 /// assert_eq!(unparenthesized.as_deref(), Some("sub_C100 - 1"));
 ///
 /// let parenthesized = resolve_symbolic_label_name(
-///     Addr(0x2000),
+///     site_loc,
+///     loc_c0ff,
 ///     Addr(0xC0FF),
+///     &map,
 ///     &labels,
 ///     &settings,
 ///     &annotations,
@@ -442,12 +718,14 @@ fn format_active_offset_or_label(
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_symbolic_label_name(
-    site_addr: Addr,
+    site_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
     settings: &DocumentSettings,
     annotations: &AnnotationManager,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
+    local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
     scope_separator: &str,
@@ -456,9 +734,11 @@ pub fn resolve_symbolic_label_name(
     format_base_hex: impl FnOnce(Addr) -> String,
 ) -> Option<String> {
     resolve_symbolic_label_name_for_mode(
-        site_addr,
+        site_loc,
+        effective_loc,
         effective_addr,
-        false,
+        OffsetAddressing::Absolute,
+        address_map,
         labels,
         settings,
         annotations,
@@ -472,17 +752,20 @@ pub fn resolve_symbolic_label_name(
     )
 }
 
-/// Resolves a symbol or [`SymbolicOffset`] expression and enforces zero-page base bounds when `is_zero_page_mode` is `true`.
+/// Resolves a symbol or [`SymbolicOffset`] expression and enforces zero-page base bounds in
+/// zero-page addressing modes.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_symbolic_label_name_for_mode(
-    site_addr: Addr,
+    site_loc: Location,
+    effective_loc: Location,
     effective_addr: Addr,
-    is_zero_page_mode: bool,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    addressing: OffsetAddressing,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
     settings: &DocumentSettings,
     annotations: &AnnotationManager,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
+    local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
     scope_separator: &str,
@@ -491,57 +774,18 @@ pub(crate) fn resolve_symbolic_label_name_for_mode(
     format_base_hex: impl FnOnce(Addr) -> String,
 ) -> Option<String> {
     let active_offset = resolve_effective_symbolic_offset_for_mode(
-        site_addr,
+        site_loc,
+        effective_loc,
         effective_addr,
-        is_zero_page_mode,
+        addressing,
         labels,
         annotations,
+        address_map,
     );
     format_active_offset_or_label(
         active_offset,
-        effective_addr,
-        labels,
-        settings,
-        annotations,
-        local_label_names,
-        label_scope_names,
-        current_scope_name,
-        scope_separator,
-        local_prefix,
-        parens,
-        format_base_hex,
-    )
-}
-
-/// Resolves a formatted symbol or [`SymbolicOffset`] expression for a split byte-table pair
-/// `(first_addr, second_addr)` targeting `effective_addr`.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_split_pair_symbolic_label_name(
-    first_addr: Addr,
-    second_addr: Addr,
-    effective_addr: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
-    settings: &DocumentSettings,
-    annotations: &AnnotationManager,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
-    label_scope_names: Option<&ScopeNameMap>,
-    current_scope_name: Option<&str>,
-    scope_separator: &str,
-    local_prefix: Option<&str>,
-    parens: OffsetParentheses,
-    format_base_hex: impl FnOnce(Addr) -> String,
-) -> Option<String> {
-    let active_offset = resolve_split_pair_effective_symbolic_offset(
-        first_addr,
-        second_addr,
-        effective_addr,
-        labels,
-        annotations,
-    );
-    format_active_offset_or_label(
-        active_offset,
-        effective_addr,
+        effective_loc,
+        address_map,
         labels,
         settings,
         annotations,
@@ -561,45 +805,56 @@ pub(crate) fn resolve_split_pair_symbolic_label_name(
 pub(crate) fn compute_local_label_names_in_range(
     opcodes: &[Option<Opcode>; 256],
     data: &[u8],
-    origin: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    address_map: &AddressMap,
+    labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
     start_pc: usize,
     end_pc: usize,
     formatter: &dyn Formatter,
-) -> BTreeMap<Addr, String> {
+) -> BTreeMap<Location, String> {
     let mut local_names = BTreeMap::new();
+    if start_pc >= data.len() || address_map.offset_to_addr(start_pc).is_none() {
+        return local_names;
+    }
+
+    let span_end = address_map.span_end_at(start_pc, data.len());
+    let clamped_end_pc = end_pc.min(span_end.saturating_sub(1));
+    if start_pc > clamped_end_pc {
+        return local_names;
+    }
+
     let mut local_count = 0;
 
     let mut current_pc = start_pc;
-    while current_pc <= end_pc && current_pc < data.len() {
+    while current_pc <= clamped_end_pc && current_pc < span_end {
         let bytes_consumed = data
             .get(current_pc)
             .and_then(|&b| opcodes.get(b as usize).and_then(|op| op.as_ref()))
-            .map_or(1, |op| op.size as usize);
+            .map_or(1, |op| op.size as usize)
+            .min(span_end - current_pc);
 
         for offset in 0..bytes_consumed {
             let check_pc = current_pc + offset;
-            if check_pc > end_pc {
+            if check_pc > clamped_end_pc {
                 break;
             }
             if check_pc == start_pc {
                 continue;
             }
 
-            let current_addr = origin.wrapping_add(check_pc as u16);
+            let current_loc = Location::Offset(check_pc);
             // Skip addresses suppressed by Tier 2 `address_offset` so sequential local label
             // numbering (`l00`, `l01`, ...) stays contiguous even when `auto_analyze == false`.
-            if !has_active_address_offset(current_addr, labels, annotations)
-                && let Some(labels_at_addr) = labels.get(&current_addr)
+            if !has_active_address_offset(current_loc, labels, annotations, address_map)
+                && let Some(labels_at_loc) = labels.get(&current_loc)
             {
-                let has_user_or_system = labels_at_addr
+                let has_user_or_system = labels_at_loc
                     .iter()
                     .any(|l| l.kind == LabelKind::User || l.kind == LabelKind::System);
 
                 if !has_user_or_system && let Some(name) = formatter.format_local_label(local_count)
                 {
-                    local_names.insert(current_addr, name);
+                    local_names.insert(current_loc, name);
                 }
                 local_count += 1;
             }
@@ -618,11 +873,11 @@ pub fn compute_local_label_names(
     start_pc: usize,
     end_pc: usize,
     formatter: &dyn Formatter,
-) -> BTreeMap<Addr, String> {
+) -> BTreeMap<Location, String> {
     compute_local_label_names_in_range(
         opcodes,
         ctx.data,
-        ctx.origin,
+        ctx.address_map,
         ctx.labels,
         ctx.annotations,
         start_pc,
@@ -641,67 +896,65 @@ pub fn compute_scope_names(
     if ctx.data.is_empty() {
         return scope_names;
     }
-    for (&start, &end) in ctx.annotations.scopes() {
+    for (&start_off, &end_off) in ctx.annotations.scopes() {
+        let start_loc = Location::Offset(start_off);
         // Only register a named scope header when `start` has a visible label not suppressed by Tier 2.
-        if !has_active_address_offset(start, ctx.labels, ctx.annotations)
-            && let Some(v) = ctx.labels.get(&start)
-            && let Some(label) = resolve_label(v, start.0, ctx.settings)
+        if start_off < ctx.data.len()
+            && !has_active_address_offset(start_loc, ctx.labels, ctx.annotations, ctx.address_map)
+            && let Some(v) = ctx.labels.get(&start_loc)
+            && let Some(start_addr) = ctx.address_map.offset_to_addr(start_off)
+            && let Some(label) = resolve_label(v, start_addr.0, ctx.settings)
         {
-            let Some(start_off) = start
-                .0
-                .checked_sub(ctx.origin.0)
-                .filter(|&off| usize::from(off) < ctx.data.len())
-            else {
-                continue;
-            };
-            let Some(end_off) = end.0.checked_sub(ctx.origin.0) else {
-                continue;
-            };
-            let clamped_end_off = usize::from(end_off).min(ctx.data.len() - 1);
-            if usize::from(start_off) <= clamped_end_off {
-                scope_names.insert_range(
-                    ctx.origin.wrapping_add(start_off),
-                    ctx.origin.wrapping_add(clamped_end_off as u16),
-                    label.name.clone(),
-                );
+            let span_end = ctx.address_map.span_end_at(start_off, ctx.data.len());
+            let clamped_end_off = end_off.min(span_end.saturating_sub(1));
+            if start_off <= clamped_end_off {
+                scope_names.insert_range(start_off, clamped_end_off, label.name.clone());
             }
         }
     }
     scope_names
 }
 
-/// Gets the formatted label name at `address`, if any.
+/// Gets the formatted label name at `location`, if any.
 #[must_use]
 pub fn label_name(
-    address: Addr,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    location: Location,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    address_map: &AddressMap,
     formatter: &dyn Formatter,
     settings: &DocumentSettings,
 ) -> Option<String> {
-    let v = labels.get(&address)?;
-    let l = resolve_label(v, address.0, settings)?;
+    let addr = match location {
+        Location::Offset(off) => address_map
+            .offset_to_addr(off)
+            .unwrap_or_else(|| address_map.physical_addr(off)),
+        Location::External { addr, .. } => addr,
+    };
+    let v = labels.get(&location)?;
+    let l = resolve_label(v, addr.0, settings)?;
     let prefixed = apply_local_prefix(&l.name, l.label_type, formatter.local_label_prefix());
     Some(formatter.format_label(&prefixed))
 }
 
-/// Resolves the line label at `address`, suppressing addresses with an active Tier 2 `address_offset`
+/// Resolves the line label at `location`, suppressing addresses with an active Tier 2 `address_offset`
 /// and checking `local_label_names` before [`label_name`].
 #[must_use]
 pub(crate) fn resolve_line_label(
-    address: Addr,
-    local_label_names: Option<&BTreeMap<Addr, String>>,
-    labels: &BTreeMap<Addr, Vec<Label>>,
+    location: Location,
+    local_label_names: Option<&BTreeMap<Location, String>>,
+    labels: &BTreeMap<Location, Vec<Label>>,
+    address_map: &AddressMap,
     annotations: &AnnotationManager,
     formatter: &dyn Formatter,
     settings: &DocumentSettings,
 ) -> Option<String> {
-    if has_active_address_offset(address, labels, annotations) {
+    if has_active_address_offset(location, labels, annotations, address_map) {
         return None;
     }
-    if let Some(local_name) = local_label_names.and_then(|names| names.get(&address)) {
+    if let Some(local_name) = local_label_names.and_then(|names| names.get(&location)) {
         return Some(local_name.clone());
     }
-    label_name(address, labels, formatter, settings)
+    label_name(location, labels, address_map, formatter, settings)
 }
 
 /// Gets the control-flow target address for a decoded `JMP`, `JSR`, or branch opcode.
@@ -766,7 +1019,19 @@ pub fn referenced_address_for_opcode(opcode: &Opcode, bytes: &[u8], address: Add
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::OffsetRadix;
+    use crate::state::{ExternalSpace, OffsetRadix};
+
+    fn loc_compat(addr: Addr, map: &AddressMap, len: usize) -> Location {
+        map.addr_to_location_fallback(addr, len)
+    }
+
+    fn sym_loc(base: Location, offset: i16, radix: OffsetRadix) -> SymbolicOffset {
+        SymbolicOffset {
+            base: SymbolicOffsetBase::Location(base),
+            offset,
+            radix,
+        }
+    }
 
     #[test]
     fn test_resolve_label_precedence() {
@@ -796,13 +1061,24 @@ mod tests {
     #[test]
     fn test_resolve_symbolic_label_five_tier_precedence() {
         let settings = DocumentSettings::default();
-        let site_addr = Addr(0x1020);
-        let mut labels: BTreeMap<Addr, Vec<Label>> = BTreeMap::new();
+        let map = AddressMap::new(Addr(0x1000));
+        let len = 0x1100;
+        let site_loc = loc_compat(Addr(0x1020), &map, len);
+        let site_1050 = loc_compat(Addr(0x1050), &map, len);
+        let loc_2000 = loc_compat(Addr(0x2000), &map, len);
+        let loc_1fff = loc_compat(Addr(0x1FFF), &map, len);
+        let loc_1ffe = loc_compat(Addr(0x1FFE), &map, len);
+        let loc_3000 = loc_compat(Addr(0x3000), &map, len);
+        let loc_fb = loc_compat(Addr(0x00FB), &map, len);
+        let loc_fc = loc_compat(Addr(0x00FC), &map, len);
+        let loc_fe = loc_compat(Addr(0x00FE), &map, len);
+
+        let mut labels: BTreeMap<Location, Vec<Label>> = BTreeMap::new();
         let mut annotations = AnnotationManager::default();
 
         // Base labels
         labels.insert(
-            Addr(0x2000),
+            loc_2000,
             vec![Label {
                 name: "table_2000".to_string(),
                 kind: LabelKind::User,
@@ -810,7 +1086,7 @@ mod tests {
             }],
         );
         labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -820,31 +1096,25 @@ mod tests {
 
         // 1. Tier 1 (operand_offset) > Explicit User label AND Tier 2 (address_offset)
         labels.insert(
-            Addr(0x1FFF),
+            loc_1fff,
             vec![Label {
                 name: "rts_label".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        annotations.update(Addr(0x1FFF), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x1FFE),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_1fff, |e| {
+            e.address_offset = Some(sym_loc(loc_1ffe, 1, OffsetRadix::Decimal));
         });
-        annotations.update(site_addr, |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x2000),
-                offset: -1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(site_loc, |e| {
+            e.operand_offset = Some(sym_loc(loc_2000, -1, OffsetRadix::Decimal));
         });
 
         let resolved_t1 = resolve_symbolic_label_name(
-            site_addr,
+            site_loc,
+            loc_1fff,
             Addr(0x1FFF),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -860,23 +1130,21 @@ mod tests {
 
         // 2. Explicit User label > Tier 2 (address_offset) when Tier 1 is None (defense-in-depth)
         labels.insert(
-            Addr(0x00FC),
+            loc_fc,
             vec![Label {
                 name: "explicit_fc".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        annotations.update(Addr(0x00FC), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FB),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_fc, |e| {
+            e.address_offset = Some(sym_loc(loc_fb, 1, OffsetRadix::Decimal));
         });
         let resolved_user_over_t2 = resolve_symbolic_label_name(
-            Addr(0x1050),
+            site_1050,
+            loc_fc,
             Addr(0x00FC),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -892,7 +1160,7 @@ mod tests {
 
         // 3. Tier 2 (address_offset) > System and Auto labels
         labels.insert(
-            Addr(0x00FC),
+            loc_fc,
             vec![
                 Label {
                     name: "SYS_FC".to_string(),
@@ -907,8 +1175,10 @@ mod tests {
             ],
         );
         let resolved_t2 = resolve_symbolic_label_name(
-            Addr(0x1050),
+            site_1050,
+            loc_fc,
             Addr(0x00FC),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -923,10 +1193,12 @@ mod tests {
         assert_eq!(resolved_t2.as_deref(), Some("zp_ptr + 1"));
 
         // 4. System > Auto > None when no symbolic offsets exist
-        annotations.update(Addr(0x00FC), |e| e.address_offset = None);
+        annotations.update(loc_fc, |e| e.address_offset = None);
         let resolved_sys = resolve_symbolic_label_name(
-            Addr(0x1050),
+            site_1050,
+            loc_fc,
             Addr(0x00FC),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -941,12 +1213,14 @@ mod tests {
         assert_eq!(resolved_sys.as_deref(), Some("SYS_FC"));
 
         labels
-            .get_mut(&Addr(0x00FC))
+            .get_mut(&loc_fc)
             .expect("label at $00FC should exist")
             .retain(|l| l.kind == LabelKind::Auto);
         let resolved_auto = resolve_symbolic_label_name(
-            Addr(0x1050),
+            site_1050,
+            loc_fc,
             Addr(0x00FC),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -961,8 +1235,10 @@ mod tests {
         assert_eq!(resolved_auto.as_deref(), Some("zpa_FC"));
 
         let resolved_none = resolve_symbolic_label_name(
-            Addr(0x1050),
+            site_1050,
+            loc_fe,
             Addr(0x00FE),
+            &map,
             &labels,
             &settings,
             &annotations,
@@ -977,24 +1253,21 @@ mod tests {
         assert_eq!(resolved_none, None);
 
         // 5. Mismatched target ignored ($3000 - 1 = $2FFF != $1FFF)
-        annotations.update(site_addr, |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x3000),
-                offset: -1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(site_loc, |e| {
+            e.operand_offset = Some(sym_loc(loc_3000, -1, OffsetRadix::Decimal));
         });
         assert_eq!(
-            resolve_symbolic_offset(site_addr, Addr(0x1FFF), &annotations),
+            resolve_symbolic_offset(site_loc, loc_1fff, Addr(0x1FFF), &annotations, &map),
             SymbolicOffset::from_base_and_effective(
-                Addr(0x1FFE),
+                SymbolicOffsetBase::Location(loc_1ffe),
                 Addr(0x1FFF),
                 OffsetRadix::Decimal,
+                &map,
             )
         );
-        annotations.update(Addr(0x1FFF), |e| e.address_offset = None);
+        annotations.update(loc_1fff, |e| e.address_offset = None);
         assert_eq!(
-            resolve_symbolic_offset(site_addr, Addr(0x1FFF), &annotations),
+            resolve_symbolic_offset(site_loc, loc_1fff, Addr(0x1FFF), &annotations, &map),
             None
         );
     }
@@ -1002,29 +1275,43 @@ mod tests {
     #[test]
     fn test_resolve_symbolic_label_rename_propagation_scopes_and_unlabelled_base() {
         let settings = DocumentSettings::default();
-        let mut labels: BTreeMap<Addr, Vec<Label>> = BTreeMap::new();
+        let map = AddressMap::new(Addr(0x1000));
+        let len = 0x2000;
+        let loc_1000 = loc_compat(Addr(0x1000), &map, len);
+        let loc_1010 = loc_compat(Addr(0x1010), &map, len);
+        let loc_1011 = loc_compat(Addr(0x1011), &map, len);
+        let loc_1012 = loc_compat(Addr(0x1012), &map, len);
+        let loc_2000 = loc_compat(Addr(0x2000), &map, len);
+        let loc_fb = loc_compat(Addr(0x00FB), &map, len);
+        let loc_fc = loc_compat(Addr(0x00FC), &map, len);
+        let loc_fd = loc_compat(Addr(0x00FD), &map, len);
+        let loc_fe = loc_compat(Addr(0x00FE), &map, len);
+        let loc_ed = loc_compat(Addr(0x00ED), &map, len);
+        let loc_ee = loc_compat(Addr(0x00EE), &map, len);
+        let loc_0400 = loc_compat(Addr(0x0400), &map, len);
+        let loc_0428 = loc_compat(Addr(0x0428), &map, len);
+
+        let mut labels: BTreeMap<Location, Vec<Label>> = BTreeMap::new();
         let mut annotations = AnnotationManager::default();
 
         // 1. Dynamic rename propagation without touching $00FC
         labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        annotations.update(Addr(0x00FC), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FB),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_fc, |e| {
+            e.address_offset = Some(sym_loc(loc_fb, 1, OffsetRadix::Decimal));
         });
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1000),
+                loc_1000,
+                loc_fc,
                 Addr(0x00FC),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1041,13 +1328,15 @@ mod tests {
         );
 
         labels
-            .get_mut(&Addr(0x00FB))
+            .get_mut(&loc_fb)
             .expect("label at $00FB should exist")[0]
             .name = "screen_ptr".to_string();
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1000),
+                loc_1000,
+                loc_fc,
                 Addr(0x00FC),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1065,7 +1354,7 @@ mod tests {
 
         // 2. Scoped base from outside vs inside scope ("irq.ptr + 1", "irq::ptr + 1", "ptr + 1")
         labels.insert(
-            Addr(0x1010),
+            loc_1010,
             vec![Label {
                 name: "ptr".to_string(),
                 kind: LabelKind::User,
@@ -1074,25 +1363,24 @@ mod tests {
         );
         let mut scope_names = ScopeNameMap::default();
         assert!(scope_names.is_empty());
-        scope_names.insert_range(Addr(0x1000), Addr(0x1020), "irq".to_string());
+        // `origin` is `$1000`, so `$1000..=$1020` maps to byte offsets `0x00..=0x20`.
+        scope_names.insert_range(0x00, 0x20, "irq".to_string());
         assert!(!scope_names.is_empty());
-        assert_eq!(scope_names.get(Addr(0x0FFF)), None);
-        assert_eq!(scope_names.get(Addr(0x1000)), Some("irq"));
-        assert_eq!(scope_names.get(Addr(0x1010)), Some("irq"));
-        assert_eq!(scope_names.get(Addr(0x1020)), Some("irq"));
-        assert_eq!(scope_names.get(Addr(0x1021)), None);
-        annotations.update(Addr(0x1011), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x1010),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        assert_eq!(scope_names.get(0x1000), None);
+        assert_eq!(scope_names.get(0x00), Some("irq"));
+        assert_eq!(scope_names.get(0x10), Some("irq"));
+        assert_eq!(scope_names.get(0x20), Some("irq"));
+        assert_eq!(scope_names.get(0x21), None);
+        annotations.update(loc_1011, |e| {
+            e.address_offset = Some(sym_loc(loc_1010, 1, OffsetRadix::Decimal));
         });
 
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x2000),
+                loc_2000,
+                loc_1011,
                 Addr(0x1011),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1109,8 +1397,10 @@ mod tests {
         );
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x2000),
+                loc_2000,
+                loc_1011,
                 Addr(0x1011),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1127,8 +1417,10 @@ mod tests {
         );
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1012),
+                loc_1012,
+                loc_1011,
                 Addr(0x1011),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1146,19 +1438,15 @@ mod tests {
 
         // 3. LocalUserDefined base with assembler local prefixes (_, ., @, None)
         labels.insert(
-            Addr(0x00FD),
+            loc_fd,
             vec![Label {
                 name: "tmp".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::LocalUserDefined,
             }],
         );
-        annotations.update(Addr(0x00FE), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FD),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_fe, |e| {
+            e.address_offset = Some(sym_loc(loc_fd, 1, OffsetRadix::Decimal));
         });
         for (prefix, expected) in [
             (Some("_"), "_tmp + 1"),
@@ -1168,8 +1456,10 @@ mod tests {
         ] {
             assert_eq!(
                 resolve_symbolic_label_name(
-                    Addr(0x1000),
+                    loc_1000,
+                    loc_fe,
                     Addr(0x00FE),
+                    &map,
                     &labels,
                     &settings,
                     &annotations,
@@ -1187,24 +1477,18 @@ mod tests {
         }
 
         // 4. Unlabelled / excluded base invokes format_base_hex
-        annotations.update(Addr(0x00EE), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00ED),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_ee, |e| {
+            e.address_offset = Some(sym_loc(loc_ed, 1, OffsetRadix::Decimal));
         });
-        annotations.update(Addr(0x0428), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x0400),
-                offset: 40,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_0428, |e| {
+            e.address_offset = Some(sym_loc(loc_0400, 40, OffsetRadix::Decimal));
         });
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1000),
+                loc_1000,
+                loc_ee,
                 Addr(0x00EE),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1221,8 +1505,10 @@ mod tests {
         );
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1000),
+                loc_1000,
+                loc_0428,
                 Addr(0x0428),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1242,14 +1528,44 @@ mod tests {
     #[test]
     fn test_resolve_symbolic_label_suppressed_base_falls_back_to_hex_unless_user_label() {
         let settings = DocumentSettings::default();
-        let mut labels: BTreeMap<Addr, Vec<Label>> = BTreeMap::new();
+        let map = AddressMap::new(Addr(0x1000));
+        let len = 0x100;
+        let loc_1000 = loc_compat(Addr(0x1000), &map, len);
+        let loc_1001 = loc_compat(Addr(0x1001), &map, len);
+        let loc_1010 = loc_compat(Addr(0x1010), &map, len);
+        let loc_d020 = Location::External {
+            addr: Addr(0xD020),
+            space: ExternalSpace::Base,
+        };
+        let loc_d021 = Location::External {
+            addr: Addr(0xD021),
+            space: ExternalSpace::Base,
+        };
+        let loc_d022 = Location::External {
+            addr: Addr(0xD022),
+            space: ExternalSpace::Base,
+        };
+        let loc_fb = Location::External {
+            addr: Addr(0x00FB),
+            space: ExternalSpace::Base,
+        };
+        let loc_fc = Location::External {
+            addr: Addr(0x00FC),
+            space: ExternalSpace::Base,
+        };
+        let loc_fd = Location::External {
+            addr: Addr(0x00FD),
+            space: ExternalSpace::Base,
+        };
+
+        let mut labels: BTreeMap<Location, Vec<Label>> = BTreeMap::new();
         let mut annotations = AnnotationManager::default();
 
         // 1. Tier 1 (`operand_offset`) referencing `$D021` (`System` "BGCOL0") when `$D021` itself
         //    has an active Tier 2 `address_offset` (`EXTCOL + 1`) — `BGCOL0` is suppressed from the
         //    preamble, so `sym.base == $D021` MUST fall back to `$d021`!
         labels.insert(
-            Addr(0xD020),
+            loc_d020,
             vec![Label {
                 name: "EXTCOL".to_string(),
                 kind: LabelKind::System,
@@ -1257,32 +1573,26 @@ mod tests {
             }],
         );
         labels.insert(
-            Addr(0xD021),
+            loc_d021,
             vec![Label {
                 name: "BGCOL0".to_string(),
                 kind: LabelKind::System,
                 label_type: LabelType::Predefined,
             }],
         );
-        annotations.update(Addr(0xD021), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0xD020),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_d021, |e| {
+            e.address_offset = Some(sym_loc(loc_d020, 1, OffsetRadix::Decimal));
         });
-        annotations.update(Addr(0x1000), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0xD021),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_1000, |e| {
+            e.operand_offset = Some(sym_loc(loc_d021, 1, OffsetRadix::Decimal));
         });
 
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1000),
+                loc_1000,
+                loc_d022,
                 Addr(0xD022),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1298,10 +1608,13 @@ mod tests {
             Some("$d021 + 1")
         );
         assert_eq!(
-            resolve_split_pair_symbolic_label_name(
-                Addr(0x1000),
-                Addr(0x1001),
+            resolve_target_symbol(
+                loc_1000,
+                Some(loc_1001),
+                &ResolutionTarget::Location(loc_d022),
                 Addr(0xD022),
+                OffsetAddressing::Absolute,
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1313,6 +1626,7 @@ mod tests {
                 OffsetParentheses::Parenthesized,
                 |a| format!("${a:04x}"),
             )
+            .label
             .as_deref(),
             Some("($d021 + 1)")
         );
@@ -1320,7 +1634,7 @@ mod tests {
         // 2. Tier 2 (`address_offset`) at `$00FD` referencing `$00FC` (`Auto` "zpa_FC") when `$00FC`
         //    itself has an active Tier 2 `address_offset` (`zp_ptr + 1`) — must fall back to `$fc + 1`!
         labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -1328,32 +1642,26 @@ mod tests {
             }],
         );
         labels.insert(
-            Addr(0x00FC),
+            loc_fc,
             vec![Label {
                 name: "zpa_FC".to_string(),
                 kind: LabelKind::Auto,
                 label_type: LabelType::ZeroPageAbsoluteAddress,
             }],
         );
-        annotations.update(Addr(0x00FC), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FB),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_fc, |e| {
+            e.address_offset = Some(sym_loc(loc_fb, 1, OffsetRadix::Decimal));
         });
-        annotations.update(Addr(0x00FD), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FC),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        annotations.update(loc_fd, |e| {
+            e.address_offset = Some(sym_loc(loc_fc, 1, OffsetRadix::Decimal));
         });
 
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1010),
+                loc_1010,
+                loc_fd,
                 Addr(0x00FD),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1373,7 +1681,7 @@ mod tests {
         //    `has_active_address_offset($00FC)` is `false` (`User` > Tier 2), so the defined user
         //    label IS used as the base symbol.
         labels
-            .get_mut(&Addr(0x00FC))
+            .get_mut(&loc_fc)
             .expect("label at $00FC should exist")
             .push(Label {
                 name: "ptr_mid".to_string(),
@@ -1382,8 +1690,10 @@ mod tests {
             });
         assert_eq!(
             resolve_symbolic_label_name(
-                Addr(0x1010),
+                loc_1010,
+                loc_fd,
                 Addr(0x00FD),
+                &map,
                 &labels,
                 &settings,
                 &annotations,
@@ -1398,5 +1708,138 @@ mod tests {
             .as_deref(),
             Some("ptr_mid + 1")
         );
+    }
+
+    #[test]
+    fn test_local_label_numbering_resets_at_region_boundary() {
+        use crate::disassembler::{Disassembler, DisassemblyContext};
+        use crate::state::{AddressRegion, Assembler, BlockType, RegionId, RegionKind};
+        use std::collections::BTreeSet;
+
+        let opcodes = crate::cpu::opcodes();
+        let formatter = Disassembler::formatter(Assembler::Tass64);
+
+        // [0..4): Base Space ($0801..=$0804): JSR $0803 / RTS / NOP
+        // [4..8): R1 ($0334..=$0337): BNE $0336 / NOP / RTS
+        let data = vec![0xEA, 0xEA, 0xEA, 0x60, 0xD0, 0x00, 0xEA, 0x60];
+        let block_types = vec![BlockType::Code; data.len()];
+        let address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("r1".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            data.len(),
+        )
+        .expect("valid R1 address map");
+
+        let mut labels = BTreeMap::new();
+        labels.insert(
+            Location::Offset(0),
+            vec![Label {
+                name: "base_sub".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        labels.insert(
+            Location::Offset(2),
+            vec![Label {
+                name: "b_0803".to_string(),
+                kind: LabelKind::Auto,
+                label_type: LabelType::Branch,
+            }],
+        );
+        // R1.file_start (offset 4) has an Auto label at runtime $0334
+        labels.insert(
+            Location::Offset(4),
+            vec![Label {
+                name: "s_0334".to_string(),
+                kind: LabelKind::Auto,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        labels.insert(
+            Location::Offset(6),
+            vec![Label {
+                name: "b_0336".to_string(),
+                kind: LabelKind::Auto,
+                label_type: LabelType::Branch,
+            }],
+        );
+
+        let mut annotations = AnnotationManager::default();
+        // Deliberately pass a stale/straddling end offset `7` to `compute_local_label_names_in_range`
+        // to verify hard region boundary clamping prevents Base Space's local label numbering from
+        // leaking onto `R1.file_start` (offset 4).
+        annotations.update(Location::Offset(0), |e| e.scope = Some(3));
+
+        let locals_clamped = compute_local_label_names_in_range(
+            &opcodes,
+            &data,
+            &address_map,
+            &labels,
+            &annotations,
+            0,
+            7,
+            formatter,
+        );
+        assert_eq!(
+            locals_clamped.get(&Location::Offset(2)).map(String::as_str),
+            Some("l00")
+        );
+        assert_eq!(
+            locals_clamped.get(&Location::Offset(4)),
+            None,
+            "Base Space scope must never assign an orphaned local label to R1.file_start"
+        );
+        assert_eq!(locals_clamped.get(&Location::Offset(6)), None);
+
+        // Full disassembly check: R1's first instruction emits `s_0334`, never `l00` / `.l_0334`
+        let settings = DocumentSettings {
+            assembler: Assembler::Tass64,
+            ..Default::default()
+        };
+        let empty_xrefs = BTreeMap::new();
+        let empty_pre_xrefs = BTreeMap::new();
+        let empty_splitters = BTreeSet::new();
+        let empty_enums = BTreeMap::new();
+        let ctx = DisassemblyContext {
+            data: &data,
+            block_types: &block_types,
+            labels: &labels,
+            address_map: &address_map,
+            settings: &settings,
+            annotations: &annotations,
+            cross_refs: &empty_xrefs,
+            pre_label_xrefs: &empty_pre_xrefs,
+            collapsed_blocks: &[],
+            splitters: &empty_splitters,
+            scope_ends: annotations.scope_ends_set(),
+            enums: &empty_enums,
+            user_global_enums: &empty_enums,
+            builtin_enums: &empty_enums,
+        };
+        let lines = Disassembler::new().disassemble_ctx(&ctx);
+        let r1_first = lines
+            .iter()
+            .find(|l| l.file_offset == Some(4))
+            .expect("R1 first instruction at offset 4");
+        assert_eq!(r1_first.label.as_deref(), Some("s_0334"));
+
+        // Verify ScopeNameMap isolates overlapping overlays at identical runtime $0334 by byte offset.
+        let mut scope_map = ScopeNameMap::default();
+        scope_map.insert_range(4, 7, "r1_scope".to_string());
+        scope_map.insert_range(8, 11, "r2_scope".to_string());
+        assert_eq!(scope_map.get(5), Some("r1_scope"));
+        assert_eq!(scope_map.get(9), Some("r2_scope"));
     }
 }

@@ -102,7 +102,12 @@ impl MenuState {
                         MenuItem::new("Undo", Some("U"), Some(AppAction::Undo)),
                         MenuItem::new("Redo", Some("Ctrl+R"), Some(AppAction::Redo)),
                         MenuItem::separator(),
-                        MenuItem::new("Scope", Some("R"), Some(AppAction::Scope)),
+                        MenuItem::new("Routine (Scope)", Some("R"), Some(AppAction::Scope)),
+                        MenuItem::new(
+                            "Relocate (Pseudo-PC)...",
+                            Some("Shift+R"),
+                            Some(AppAction::OpenAddressRegionDialog),
+                        ),
                         MenuItem::separator(),
                         MenuItem::new(
                             "Disassemble Address",
@@ -587,9 +592,10 @@ impl MenuState {
                             AppAction::ToggleBitmapMulticolor => {
                                 item.disabled = active_pane != ActivePane::Bitmap;
                             }
-                            // Enable label, symbolic-offset, reference, bookmark, and enum actions
-                            // only when Disassembly holds focus.
-                            AppAction::SetLabel
+                            // Enable region, label, symbolic-offset, reference, bookmark, and enum
+                            // actions only when Disassembly holds focus.
+                            AppAction::OpenAddressRegionDialog
+                            | AppAction::SetLabel
                             | AppAction::SymbolicOffsetDialog
                             | AppAction::NudgeSymbolicOffset { .. }
                             | AppAction::FindReferences

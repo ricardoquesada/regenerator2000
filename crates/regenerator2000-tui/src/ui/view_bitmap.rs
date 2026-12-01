@@ -570,7 +570,7 @@ mod tests {
 
     fn make_bitmap_app_state(origin: u16, fill_pattern: impl Fn(usize) -> u8) -> AppState {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(origin);
+        app_state.set_origin(Addr(origin));
         app_state.raw_data = (0..9000).map(fill_pattern).collect();
         app_state.block_types = vec![BlockType::DataByte; 9000];
         app_state
@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn test_bitmap_view_origin_in_trailing_192_bytes_clamps_padding_and_ignores_b() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1F50);
+        app_state.set_origin(Addr(0x1F50));
         app_state.raw_data = vec![0xEA; 256];
         app_state.block_types = vec![BlockType::Code; 256];
         app_state.disassemble();
@@ -928,7 +928,7 @@ mod tests {
 
         // Changing origin directly (as Undo/Redo or MCP does) keeps the same $2000 bucket key
         // prefix while differentiating cache_key by origin, re-encoding under `id1 ^ 1`.
-        app_state.origin = Addr(0x1F50);
+        app_state.set_origin(Addr(0x1F50));
         let mut term2 = Terminal::new(TestBackend::new(80, 30)).expect("create term2");
         term2
             .draw(|f| view.render(f, area, &app_state, &mut ui_state))
@@ -1598,7 +1598,7 @@ mod tests {
 
         // 6. 'b' on pre-origin padding preserves active selection & returns Ignored.
         let mut padding_state = AppState::new();
-        padding_state.origin = Addr(0x1F50);
+        padding_state.set_origin(Addr(0x1F50));
         padding_state.raw_data = vec![0xEA; 256];
         padding_state.block_types = vec![BlockType::Code; 256];
         padding_state.disassemble();

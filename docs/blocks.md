@@ -350,9 +350,11 @@ Use comments, scopes, splitters, and collapsing to keep large disassemblies navi
 
 ### Scopes
 
-**Shortcuts:** ++r++ (create) · ++delete++ (remove at boundary) · ++alt+up++ / ++alt+down++ (nudge boundary)
+**Shortcuts:** ++r++ (create on unscoped code; edit/delete when on or inside an existing scope) · ++delete++ (remove at boundary) · ++alt+up++ / ++alt+down++ (nudge boundary)
 
 Scopes wrap existing blocks in a lexical namespace so subroutines can reuse short local names (like `l00` or `loop`) without global collisions.
+
+Press ++r++ on an unscoped instruction (or across a Visual selection) to create a scope in a single keystroke. Press ++r++ again on or inside an existing scope to open the **Edit Routine (Scope)** dialog, where you can rename its start label, adjust its inclusive **Start Address** / **End Address**, or delete the scope.
 
 !!! note "Non-Destructive Grouping"
 
@@ -477,3 +479,69 @@ Folds a large data table or finished subroutine into a single summary line in th
     + $1000-$100F [Byte]
       $1010-$11FF [Code]
     ```
+
+---
+
+## Address Regions & Relocated Code
+
+**Shortcut:** ++shift+r++ (create, edit, or delete)
+
+Retro 6502 binaries often embed routines or data at one physical storage offset while copying or executing them at a different runtime address (pseudo-PC overlays, zero-page routines, secondary-CPU/drive code, or non-addressable padding). **Address Regions** map explicit file byte spans `[file_start, file_end)` independently of the binary's base load address.
+
+When creating a relocated block with **Edit -> Relocate (Pseudo-PC)...** (++shift+r++), the dialog prompts for a **Runtime Origin**, shows the selected physical **Range**, an optional **Name**, and a single **Isolate (e.g. 1541 drive code)** toggle. Editing an existing region also lets you adjust its **Start Address** / **End Address** (inclusive) and delete the region.
+
+### Region Modes
+
+| Mode | Behavior |
+| :--- | :--- |
+| **Relocated** | Decodes bytes at `runtime_origin` instead of `base_origin + offset`, wrapping exported assembly in the target assembler's pseudo-PC directive. |
+| **Non-Addressable** | Marks header or padding bytes as raw data with no 16-bit CPU address (`----` in the address column) and emits raw `.byte` directives without labels or cross-references (configured via `.dis65` import or MCP). |
+
+### Cross-Assembler Directives
+
+=== "64tass"
+
+    ```ca65
+    stub_src:
+    .logical $0334
+        lda #$01
+        jmp $034a
+    .endlogical
+    ```
+
+=== "ACME"
+
+    ```ca65
+    stub_src
+    !pseudopc $0334 {
+        lda #$01
+        jmp $034a
+    }
+    ```
+
+=== "KickAssembler"
+
+    ```ca65
+    stub_src:
+    .pseudopc $0334 {
+        lda #$01
+        jmp $034a
+    }
+    ```
+
+=== "ca65"
+
+    ```ca65
+    stub_src:
+    .org $0334
+        lda #$01
+        jmp $034a
+    .reloc
+    .org $1880
+    ```
+
+### Region Options & Disambiguation
+
+- **Pre-Label:** Optional label emitted at the physical storage address immediately *outside* the pseudo-PC directive so copy loops (for example, `lda stub_src,x` or `lda stub_src - 1,x`) reference the source bytes cleanly. Press ++l++ directly on a region's opening directive line (or on its existing pre-label banner) to set or clear its pre-label.
+- **Isolate (Disallow Inward & Outward):** Checking **Isolate** in the ++shift+r++ dialog enables both `disallow_inward` (prevents references outside the region from resolving into it) and `disallow_outward` (isolates outward references into a separate external namespace so host labels/registers do not collide with secondary-CPU code such as 1541 floppy-drive firmware). Separate inward/outward flags can still be set individually via `.dis65` import or MCP.
+- **Target Region Pin:** When two overlays share the same runtime address, pin an instruction or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`, etc.) so flow analysis, labels, and cross-references resolve deterministically.

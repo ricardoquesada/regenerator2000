@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::Addr;
-use regenerator2000_core::state::{AnnotationManager, Assembler, BlockType, DocumentSettings};
+use regenerator2000_core::state::{
+    AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
+};
 use std::collections::BTreeMap;
 
 #[test]
@@ -35,7 +37,12 @@ fn test_system_comments_logic() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.system_comment = Some(c.clone()));
+                let off = a.0.checked_sub(origin.0).map(usize::from);
+                let loc = match off {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.system_comment = Some(c.clone()));
             }
             ann
         },
@@ -91,7 +98,12 @@ fn test_system_comment_on_sta() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.system_comment = Some(c.clone()));
+                let off = a.0.checked_sub(origin.0).map(usize::from);
+                let loc = match off {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.system_comment = Some(c.clone()));
             }
             ann
         },

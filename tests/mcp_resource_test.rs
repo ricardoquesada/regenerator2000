@@ -13,7 +13,7 @@ mod tests {
     #[test]
     fn test_binary_main_resource() {
         let mut app_state = AppState::default();
-        let origin = regenerator2000_core::state::Addr(0x0801);
+        let origin = Addr(0x0801);
         let data = vec![0x00, 0x01, 0x02, 0x03, 0xFF]; // random bytes
         app_state.load_binary(origin, data.clone()).unwrap();
 
@@ -71,9 +71,9 @@ mod tests {
     #[test]
     fn test_get_binary_info() {
         let mut app_state = AppState::default();
-        let origin = regenerator2000_core::state::Addr(0x1000);
+        let origin = Addr(0x1000);
         let data = vec![0xEA; 100]; // 100 NOPs -> very low entropy
-        app_state.load_binary(origin, data.clone()).unwrap();
+        app_state.load_binary(origin, data).unwrap();
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -144,13 +144,15 @@ mod tests {
         let entry_addr = Addr(0x2E00);
 
         // Verify the entry point is labeled as "start"
-        let label = app_state.labels.get(&entry_addr);
+        let label = app_state
+            .labels
+            .get(&app_state.addr_to_location_fallback(entry_addr));
         assert!(label.is_some(), "Entry point should have a label");
         let label_name = &label.unwrap()[0].name;
         assert_eq!(label_name, "start", "Entry point label should be 'start'");
 
         // The block type at entry_point should be Code
-        let entry_offset = (entry_addr.0 - app_state.origin.0) as usize;
+        let entry_offset = (entry_addr.0 - app_state.origin().0) as usize;
         let block_type = app_state.block_types[entry_offset];
         assert_eq!(
             block_type,
@@ -163,6 +165,137 @@ mod tests {
         assert_eq!(
             cursor_line.address, entry_addr,
             "Cursor address should match entry_addr"
+        );
+    }
+
+    #[test]
+    fn test_mcp_resources_include_relocated_and_non_addressable_lines() {
+        let mut app_state = AppState::default();
+        app_state.system_config.default_is_unexplored = false;
+        // Base ($0801..$0805): JSR $0334; RTS
+        // R1 (file 4..7 -> $0334): LDA #$01; RTS
+        // R2 (file 7..11 -> NonAddressable): 4 raw bytes
+        let data = vec![
+            0x20, 0x34, 0x03, 0x60, // Base: JSR $0334; RTS
+            0xA9, 0x01, 0x60, // R1 ($0334): LDA #$01; RTS
+            0x41, 0x42, 0x43, 0x44, // NonAddressable trailer
+        ];
+        app_state
+            .load_binary(Addr(0x0801), data)
+            .expect("load binary");
+
+        let mut ui_state = UIState::new(Theme::default());
+
+        // Create R1 (relocated to $0334, below origin $0801) and R2 (non-addressable)
+        let call_mcp = |state: &mut AppState, ui: &mut UIState, method: &str, params| {
+            let (tx, _rx) = oneshot::channel();
+            let req = McpRequest {
+                method: method.to_string(),
+                params,
+                response_sender: tx,
+            };
+            handle_request(&req, state, ui)
+        };
+
+        let r1_resp = call_mcp(
+            &mut app_state,
+            &mut ui_state,
+            "tools/call",
+            json!({
+                "name": "r2000_set_region",
+                "arguments": {
+                    "start_offset": 4,
+                    "end_offset": 7,
+                    "runtime_origin": 0x0334,
+                    "name": "Low Stub",
+                    "pre_label": "low_stub_src"
+                }
+            }),
+        );
+        assert!(
+            r1_resp.error.is_none(),
+            "set R1 failed: {:?}",
+            r1_resp.error
+        );
+
+        let r2_resp = call_mcp(
+            &mut app_state,
+            &mut ui_state,
+            "tools/call",
+            json!({
+                "name": "r2000_set_region",
+                "arguments": {
+                    "start_offset": 7,
+                    "end_offset": 11,
+                    "kind": "non_addressable",
+                    "name": "Trailer"
+                }
+            }),
+        );
+        assert!(
+            r2_resp.error.is_none(),
+            "set R2 failed: {:?}",
+            r2_resp.error
+        );
+
+        // Read disassembly://current resource
+        let disasm_resp = call_mcp(
+            &mut app_state,
+            &mut ui_state,
+            "resources/read",
+            json!({ "uri": "disassembly://current" }),
+        );
+        assert!(
+            disasm_resp.error.is_none(),
+            "disassembly://current failed: {:?}",
+            disasm_resp.error
+        );
+        let disasm_text = disasm_resp.result.expect("result")["contents"][0]["text"]
+            .as_str()
+            .expect("text")
+            .to_string();
+
+        assert!(
+            disasm_text.contains("$0801"),
+            "Expected Base $0801 in disassembly://current:\n{disasm_text}"
+        );
+        assert!(
+            disasm_text.contains("$0334"),
+            "Expected relocated $0334 (< origin $0801) in disassembly://current:\n{disasm_text}"
+        );
+        assert!(
+            disasm_text.contains("----"),
+            "Expected NonAddressable ---- marker in disassembly://current:\n{disasm_text}"
+        );
+        assert!(
+            disasm_text.contains("41") && disasm_text.contains("44"),
+            "Expected NonAddressable bytes in disassembly://current:\n{disasm_text}"
+        );
+
+        // Read hexdump://current resource
+        let hex_resp = call_mcp(
+            &mut app_state,
+            &mut ui_state,
+            "resources/read",
+            json!({ "uri": "hexdump://current" }),
+        );
+        assert!(
+            hex_resp.error.is_none(),
+            "hexdump://current failed: {:?}",
+            hex_resp.error
+        );
+        let hex_text = hex_resp.result.expect("result")["contents"][0]["text"]
+            .as_str()
+            .expect("text")
+            .to_string();
+
+        assert!(
+            hex_text.contains("$0801:"),
+            "Expected Base $0801: in hexdump://current:\n{hex_text}"
+        );
+        assert!(
+            hex_text.contains("A9 01 60") && hex_text.contains("41 42 43 44"),
+            "Expected R1 + NonAddressable bytes in hexdump://current:\n{hex_text}"
         );
     }
 }

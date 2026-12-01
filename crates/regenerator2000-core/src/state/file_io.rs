@@ -1,14 +1,16 @@
 //! File and project loading, saving, binary unpacking integration, and VICE label import/export.
 
+use super::address_map::{AddressMap, ExternalSpace, Location, RegionKind, TargetSpace};
 use super::app_state::AppState;
 use super::project::{
     Label, LoadedProjectData, PROJECT_FORMAT_VERSION, ProjectSaveContext, ProjectState,
-    compress_block_types, decode_raw_data_from_base64, encode_raw_data_to_base64, expand_blocks,
+    ProjectStateV1, compress_block_types, decode_raw_data_from_base64, encode_raw_data_to_base64,
+    expand_blocks, migrate_v1_to_v2,
 };
 use super::settings::DocumentSettings;
 use super::types::{
     Addr, BlockType, CommentKind, GlobalConfigUpdate, HexdumpViewMode, LabelKind, LabelLocality,
-    LabelType, System,
+    LabelType, SymbolicOffsetBase, System,
 };
 use crate::Result;
 use crate::analyzer;
@@ -25,6 +27,7 @@ use crate::parser::vice_lbl::{self, ViceLabel};
 use crate::parser::{crt, dis65, prg, t64, vice_vsf};
 use crate::utils;
 use regenerator2000_unpacker::{ExitReason, UnpackResult};
+use serde_json::Value;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
@@ -251,11 +254,13 @@ impl AppState {
         self.export_html_path = None;
         self.entry_point = None;
         self.import_profile = ImportProfile::Standard;
+        self.address_map = AddressMap::new(Addr::ZERO);
         self.labels.clear();
         self.system_labels.clear();
         self.settings = DocumentSettings::default();
         self.annotations.clear();
         self.cross_refs.clear();
+        self.pre_label_xrefs.clear();
         self.enums.clear();
         self.collapsed_blocks.clear();
         self.splitters.clear();
@@ -305,7 +310,7 @@ impl AppState {
         path: Option<PathBuf>,
     ) -> Result<LoadedProjectData> {
         self.reset_document_state(path, None);
-        self.origin = Addr(view.origin);
+        self.set_origin(Addr(view.origin));
         self.raw_data.clone_from(&view.data);
         self.entry_point = view.detection.entry_point;
         self.import_profile = view.detection.profile;
@@ -330,11 +335,16 @@ impl AppState {
 
         Ok(LoadedProjectData {
             cursor_address: view.detection.entry_point,
+            cursor_offset: None,
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             charset_multicolor_mode: false,
             sprite_multicolor_mode: false,
             bitmap_multicolor_mode: None,
@@ -541,7 +551,7 @@ impl AppState {
     /// Shared post-parse state initialization for raw binaries, snapshots, and `.prg` payloads.
     fn finalize_binary_load(&mut self, request: BinaryLoadRequest) -> LoadedProjectData {
         self.reset_document_state(request.path, None);
-        self.origin = request.origin;
+        self.set_origin(request.origin);
         self.raw_data = request.raw_data;
         self.entry_point = request.suggested_entry;
         self.import_profile = request.suggested_import_profile;
@@ -571,11 +581,16 @@ impl AppState {
 
         LoadedProjectData {
             cursor_address: request.suggested_entry,
+            cursor_offset: None,
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             charset_multicolor_mode: false,
             sprite_multicolor_mode: false,
             bitmap_multicolor_mode: None,
@@ -596,7 +611,7 @@ impl AppState {
     /// Returns an error if internal project structures cannot be initialized.
     pub fn load_binary(&mut self, origin: Addr, data: Vec<u8>) -> Result<LoadedProjectData> {
         self.reset_document_state(None, None);
-        self.origin = origin;
+        self.set_origin(origin);
         self.raw_data = data;
         self.entropy = Some(utils::calculate_entropy(&self.raw_data));
         let initial_block_type = if self.system_config.default_is_unexplored {
@@ -615,11 +630,16 @@ impl AppState {
 
         Ok(LoadedProjectData {
             cursor_address: Some(origin),
+            cursor_offset: None,
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             charset_multicolor_mode: false,
             sprite_multicolor_mode: false,
             bitmap_multicolor_mode: None,
@@ -642,7 +662,7 @@ impl AppState {
         data: Vec<u8>,
         entry_point: Option<Addr>,
     ) {
-        self.origin = origin;
+        self.address_map = AddressMap::new(origin);
         self.raw_data = data;
         self.entry_point = entry_point;
         let prev_profile = self.import_profile;
@@ -660,8 +680,18 @@ impl AppState {
         self.labels.clear();
         self.annotations.clear();
         self.cross_refs.clear();
+        self.pre_label_xrefs.clear();
         self.collapsed_blocks.clear();
         self.splitters.clear();
+        self.user_excluded_addresses.retain(|loc| {
+            matches!(
+                loc,
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                }
+            )
+        });
 
         self.load_system_assets();
     }
@@ -687,11 +717,16 @@ impl AppState {
 
         Ok(LoadedProjectData {
             cursor_address: Some(origin),
+            cursor_offset: None,
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             charset_multicolor_mode: false,
             sprite_multicolor_mode: false,
             bitmap_multicolor_mode: None,
@@ -746,7 +781,8 @@ impl AppState {
     /// Returns `true` if `addr` currently holds a user-defined `"start"` label.
     #[must_use]
     fn has_user_start_label_at(&self, addr: Addr) -> bool {
-        self.labels.get(&addr).is_some_and(|labels| {
+        let loc = self.addr_to_location_fallback(addr);
+        self.labels.get(&loc).is_some_and(|labels| {
             labels
                 .iter()
                 .any(|l| l.name == "start" && l.kind == LabelKind::User)
@@ -842,7 +878,7 @@ impl AppState {
             }
             ImportProfile::C64Ultimax => {
                 if self.raw_data.len() < HARDWARE_VECTOR_TABLE_LEN
-                    || usize::from(self.origin.0).checked_add(self.raw_data.len())
+                    || usize::from(self.origin().0).checked_add(self.raw_data.len())
                         != Some(ADDRESS_SPACE_END)
                 {
                     None
@@ -890,11 +926,12 @@ impl AppState {
         let mut old_entries: Vec<Addr> = self
             .labels
             .iter()
-            .filter_map(|(&addr, labels)| {
+            .filter_map(|(&loc, labels)| {
                 labels
                     .iter()
                     .any(|l| l.name == "start" && l.kind == LabelKind::User)
-                    .then_some(addr)
+                    .then(|| self.location_to_addr(loc))
+                    .flatten()
             })
             .collect();
         if let Some(prev_entry) = self.entry_point
@@ -954,10 +991,11 @@ impl AppState {
                 "nmi_handler",
                 "irq_handler",
             ] {
-                for (&addr, labels) in &self.labels {
+                for (&loc, labels) in &self.labels {
                     if labels
                         .iter()
                         .any(|l| l.name == label_name && l.kind == LabelKind::User)
+                        && let Some(addr) = self.location_to_addr(loc)
                         && !old_entries.contains(&addr)
                     {
                         old_entries.push(addr);
@@ -985,7 +1023,7 @@ impl AppState {
                         } else {
                             CBM80_SIGNATURE_COMMENT
                         };
-                        self.clear_side_comment_if(self.origin.wrapping_add(4), |comment| {
+                        self.clear_side_comment_if(self.origin().wrapping_add(4), |comment| {
                             comment == expected_comment
                         });
                     }
@@ -999,17 +1037,17 @@ impl AppState {
                             } else {
                                 (C128_BOOT_FLAG_COMMENT_PREFIX, C128_CBM_SIGNATURE_COMMENT)
                             };
-                        self.clear_side_comment_if(self.origin.wrapping_add(6), |comment| {
+                        self.clear_side_comment_if(self.origin().wrapping_add(6), |comment| {
                             comment.starts_with(id_prefix)
                         });
-                        self.clear_side_comment_if(self.origin.wrapping_add(7), |comment| {
+                        self.clear_side_comment_if(self.origin().wrapping_add(7), |comment| {
                             comment == expected_comment
                         });
                     }
                 }
                 ImportProfile::C64Ultimax => {
                     if self.raw_data.len() >= HARDWARE_VECTOR_TABLE_LEN
-                        && usize::from(self.origin.0).checked_add(self.raw_data.len())
+                        && usize::from(self.origin().0).checked_add(self.raw_data.len())
                             == Some(ADDRESS_SPACE_END)
                     {
                         let vec_start = self.raw_data.len() - HARDWARE_VECTOR_TABLE_LEN;
@@ -1040,6 +1078,7 @@ impl AppState {
         }
         self.labels.retain(|_, v| !v.is_empty());
         self.cross_refs.clear();
+        self.pre_label_xrefs.clear();
     }
 
     /// Traces reachable code from `target` and records coalesced [`BlockType::Code`] edits in `cmds`.
@@ -1091,14 +1130,14 @@ impl AppState {
 
     /// Clears the user side comment at `addr` when it matches `predicate`.
     fn clear_side_comment_if(&mut self, addr: Addr, predicate: impl FnOnce(&str) -> bool) {
+        let loc = self.addr_to_location_fallback(addr);
         if self
             .annotations
-            .get(addr)
+            .get(loc)
             .and_then(|e| e.user_side_comment.as_deref())
             .is_some_and(predicate)
         {
-            self.annotations
-                .update(addr, |e| e.user_side_comment = None);
+            self.annotations.update(loc, |e| e.user_side_comment = None);
         }
     }
 
@@ -1120,8 +1159,8 @@ impl AppState {
         let warm_valid = warm_addr != entry
             && warm_addr.0 != 0x0000
             && warm_addr.0 != 0xFFFF
-            && warm_addr.offset_from(self.origin) >= POINTER_MAGIC_HEADER_LEN
-            && cartridge::is_plausible_6502_entry(&self.raw_data, self.origin, warm_addr);
+            && warm_addr.offset_from(self.origin()) >= POINTER_MAGIC_HEADER_LEN
+            && cartridge::is_plausible_6502_entry(&self.raw_data, self.origin(), warm_addr);
 
         if warm_valid {
             self.fill_flow_ranges_as_batch(warm_addr, cmds);
@@ -1132,9 +1171,9 @@ impl AppState {
         self.push_and_apply_block_type(0..4, BlockType::Address, cmds);
         self.push_and_apply_block_type(4..POINTER_MAGIC_HEADER_LEN, BlockType::DataByte, cmds);
 
-        let cold_vec_addr = self.origin;
-        let warm_vec_addr = self.origin.wrapping_add(2);
-        let magic_addr = self.origin.wrapping_add(4);
+        let cold_vec_addr = self.origin();
+        let warm_vec_addr = self.origin().wrapping_add(2);
+        let magic_addr = self.origin().wrapping_add(4);
         self.push_and_apply_user_label(cold_vec_addr, "cart_cold_vec", cmds);
         self.push_and_apply_user_label(warm_vec_addr, "cart_warm_vec", cmds);
         self.push_and_apply_user_label(magic_addr, "cart_magic", cmds);
@@ -1157,7 +1196,7 @@ impl AppState {
         if self.raw_data.len() < CBM_HEADER_LEN {
             return;
         }
-        let warm_stub_addr = self.origin.wrapping_add(3);
+        let warm_stub_addr = self.origin().wrapping_add(3);
         let warm_safe = cartridge::is_safe_cbm_warm_stub(&self.raw_data);
         // Avoid emitting a colliding `cart_warm_entry` when the user manually sets `entry == origin + 3`.
         let emit_warm_entry = warm_safe && warm_stub_addr != entry;
@@ -1172,8 +1211,8 @@ impl AppState {
         }
         self.push_and_apply_block_type(6..CBM_HEADER_LEN, BlockType::DataByte, cmds);
 
-        let id_addr = self.origin.wrapping_add(6);
-        let magic_addr = self.origin.wrapping_add(7);
+        let id_addr = self.origin().wrapping_add(6);
+        let magic_addr = self.origin().wrapping_add(7);
         self.push_and_apply_user_label(id_addr, "cart_id", cmds);
         self.push_and_apply_user_label(magic_addr, "cart_magic", cmds);
         if let Some(&id_byte) = self.raw_data.get(6) {
@@ -1232,7 +1271,7 @@ impl AppState {
             }
             ImportProfile::C64Ultimax => {
                 if self.raw_data.len() < HARDWARE_VECTOR_TABLE_LEN
-                    || usize::from(self.origin.0).checked_add(self.raw_data.len())
+                    || usize::from(self.origin().0).checked_add(self.raw_data.len())
                         != Some(ADDRESS_SPACE_END)
                 {
                     return;
@@ -1253,11 +1292,11 @@ impl AppState {
                     let nmi_ok = nmi_addr != entry
                         && nmi_addr.0 != 0x0000
                         && nmi_addr.0 != 0xFFFF
-                        && cartridge::is_plausible_6502_entry(rom_body, self.origin, nmi_addr);
+                        && cartridge::is_plausible_6502_entry(rom_body, self.origin(), nmi_addr);
                     let irq_ok = irq_addr != entry
                         && irq_addr.0 != 0x0000
                         && irq_addr.0 != 0xFFFF
-                        && cartridge::is_plausible_6502_entry(rom_body, self.origin, irq_addr);
+                        && cartridge::is_plausible_6502_entry(rom_body, self.origin(), irq_addr);
                     (nmi_ok, irq_ok)
                 };
 
@@ -1397,7 +1436,7 @@ impl AppState {
         profile: ImportProfile,
     ) {
         let system_changed = self.settings.system != system;
-        let origin_changed = self.origin != origin;
+        let origin_changed = self.origin() != origin;
         let profile_changed = self.import_profile != profile;
         let entry_already_applied = !origin_changed
             && !profile_changed
@@ -1426,7 +1465,7 @@ impl AppState {
 
         self.settings.system = system;
         if origin_changed {
-            self.origin = origin;
+            self.set_origin(origin);
         }
         let prev_profile = self.import_profile;
         self.import_profile = profile;
@@ -1483,6 +1522,66 @@ impl AppState {
         }
     }
 
+    /// Prunes invalid loaded scopes and dangling region references left in `.regen2000proj` files.
+    fn sanitize_loaded_annotations(&mut self) {
+        let data_len = self.raw_data.len();
+        let mut updates: Vec<(Location, bool, bool, bool, bool)> = Vec::new();
+        for (loc, entry) in self.annotations.iter() {
+            let bad_scope = entry.scope.is_some_and(|end_off| match loc {
+                Location::Offset(start_off) => {
+                    end_off < start_off
+                        || end_off >= data_len
+                        || self.address_map.offset_to_addr(start_off).is_none()
+                        || end_off >= self.address_map.span_end_at(start_off, data_len)
+                }
+                Location::External { .. } => true,
+            });
+            let bad_target = matches!(
+                entry.target_region,
+                Some(TargetSpace::Region(rid))
+                    if self
+                        .address_map
+                        .region_by_id(rid)
+                        .is_none_or(|r| matches!(r.kind, RegionKind::NonAddressable))
+            );
+            let bad_op_pre = matches!(
+                entry.operand_offset.as_ref().map(|s| s.base),
+                Some(SymbolicOffsetBase::PreLabel(rid))
+                    if self
+                        .address_map
+                        .region_by_id(rid)
+                        .is_none_or(|r| r.pre_label.is_none())
+            );
+            let bad_addr_pre = matches!(
+                entry.address_offset.as_ref().map(|s| s.base),
+                Some(SymbolicOffsetBase::PreLabel(rid))
+                    if self
+                        .address_map
+                        .region_by_id(rid)
+                        .is_none_or(|r| r.pre_label.is_none())
+            );
+            if bad_scope || bad_target || bad_op_pre || bad_addr_pre {
+                updates.push((loc, bad_scope, bad_target, bad_op_pre, bad_addr_pre));
+            }
+        }
+        for (loc, bad_scope, bad_target, bad_op_pre, bad_addr_pre) in updates {
+            self.annotations.update(loc, |entry| {
+                if bad_scope {
+                    entry.scope = None;
+                }
+                if bad_target {
+                    entry.target_region = None;
+                }
+                if bad_op_pre {
+                    entry.operand_offset = None;
+                }
+                if bad_addr_pre {
+                    entry.address_offset = None;
+                }
+            });
+        }
+    }
+
     /// Loads a `.regen2000proj` project file from `path`.
     ///
     /// # Errors
@@ -1490,31 +1589,84 @@ impl AppState {
     pub fn load_project(&mut self, path: impl AsRef<Path>) -> Result<LoadedProjectData> {
         let path = path.as_ref();
         let data = fs::read_to_string(path).with_path(path)?;
-        let project: ProjectState =
+        let raw_val: Value =
             serde_json::from_str(&data).map_err(|source| ProjectError::InvalidJson {
                 path: path.to_path_buf(),
                 source,
             })?;
 
-        // Reject project files from newer versions we don't understand
-        if project.version > PROJECT_FORMAT_VERSION {
-            return Err(ProjectError::UnsupportedVersion {
-                version: project.version,
-                max_supported: PROJECT_FORMAT_VERSION,
+        // Probe `"version"` before deserializing `ProjectState` so future schemas or v1 payloads
+        // never fail on v2-only key shapes (`Location`, non-flattened `annotations`, etc.).
+        if let Some(version_val) = raw_val.get("version")
+            && let Some(raw_version) = version_val.as_u64()
+        {
+            let version = u32::try_from(raw_version).unwrap_or(u32::MAX);
+            if version > PROJECT_FORMAT_VERSION {
+                return Err(ProjectError::UnsupportedVersion {
+                    version,
+                    max_supported: PROJECT_FORMAT_VERSION,
+                }
+                .into());
             }
-            .into());
         }
 
-        // Decode raw data before mutating self so a corrupt base64 payload leaves state intact
-        let decoded_raw_data =
-            decode_raw_data_from_base64(&project.raw_data).map_err(|e| CoreError::ParseFailed {
-                format: "base64".to_string(),
-                message: format!("{e:#}"),
+        let probed_version = match raw_val.get("version") {
+            None | Some(Value::Null) => 1u32,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(PROJECT_FORMAT_VERSION),
+        };
+
+        let (project, decoded_raw_data) = if probed_version <= 1 {
+            let v1: ProjectStateV1 =
+                serde_json::from_str(&data).map_err(|source| ProjectError::InvalidJson {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            if v1.version > PROJECT_FORMAT_VERSION {
+                return Err(ProjectError::UnsupportedVersion {
+                    version: v1.version,
+                    max_supported: PROJECT_FORMAT_VERSION,
+                }
+                .into());
+            }
+            let decoded_raw_data =
+                decode_raw_data_from_base64(&v1.raw_data).map_err(|e| CoreError::ParseFailed {
+                    format: "base64".to_string(),
+                    message: format!("{e:#}"),
+                })?;
+            let project = migrate_v1_to_v2(v1, decoded_raw_data.len());
+            (project, decoded_raw_data)
+        } else {
+            let project: ProjectState =
+                serde_json::from_str(&data).map_err(|source| ProjectError::InvalidJson {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            if project.version > PROJECT_FORMAT_VERSION {
+                return Err(ProjectError::UnsupportedVersion {
+                    version: project.version,
+                    max_supported: PROJECT_FORMAT_VERSION,
+                }
+                .into());
+            }
+            let decoded_raw_data = decode_raw_data_from_base64(&project.raw_data).map_err(|e| {
+                CoreError::ParseFailed {
+                    format: "base64".to_string(),
+                    message: format!("{e:#}"),
+                }
             })?;
+            (project, decoded_raw_data)
+        };
+        let address_map = AddressMap::try_new(
+            project.origin,
+            project.address_regions,
+            decoded_raw_data.len(),
+        )?;
 
         self.reset_document_state(Some(path.to_path_buf()), Some(path.to_path_buf()));
-        self.schema_version = project.version;
-        self.origin = project.origin;
+        self.address_map = address_map;
         self.raw_data = decoded_raw_data;
         self.entropy = Some(utils::calculate_entropy(&self.raw_data));
 
@@ -1524,6 +1676,7 @@ impl AppState {
         self.block_types = expanded.block_types;
         self.labels = project.labels;
         self.annotations = project.annotations;
+        self.sanitize_loaded_annotations();
         self.enums = project.enums;
         self.settings = project.settings;
         self.import_profile = project.import_profile;
@@ -1537,6 +1690,7 @@ impl AppState {
             let result = analyzer::analyze(self);
             self.labels = result.labels;
             self.cross_refs = result.cross_refs;
+            self.pre_label_xrefs = result.pre_label_xrefs;
         }
 
         self.collapsed_blocks = expanded.collapsed_ranges;
@@ -1544,11 +1698,16 @@ impl AppState {
         self.disassemble();
         Ok(LoadedProjectData {
             cursor_address: project.cursor_address,
+            cursor_offset: project.cursor_offset,
             hex_dump_cursor_address: project.hex_dump_cursor_address,
+            hex_dump_cursor_offset: project.hex_dump_cursor_offset,
             sprites_cursor_address: project.sprites_cursor_address,
+            sprites_cursor_offset: project.sprites_cursor_offset,
             right_pane_visible: project.right_pane_visible,
             charset_cursor_address: project.charset_cursor_address,
+            charset_cursor_offset: project.charset_cursor_offset,
             bitmap_cursor_address: project.bitmap_cursor_address,
+            bitmap_cursor_offset: project.bitmap_cursor_offset,
             sprite_multicolor_mode: project.sprite_multicolor_mode,
             charset_multicolor_mode: project.charset_multicolor_mode,
             bitmap_multicolor_mode: Some(project.bitmap_multicolor_mode),
@@ -1599,18 +1758,13 @@ impl AppState {
         self.reset_document_state(Some(path.to_path_buf()), None);
         self.raw_data = binary_data;
         self.entropy = Some(utils::calculate_entropy(&self.raw_data));
+        self.address_map = project.to_address_map(self.raw_data.len());
 
-        if let Some(first_map) = project.address_map.first() {
-            self.origin = Addr(first_map.addr);
-        } else {
-            self.origin = Addr::ZERO;
-        }
-
-        let layout = project.to_block_types_and_seeds(self.raw_data.len(), self.origin);
+        let layout = project.to_block_types_and_seeds(self.raw_data.len());
         self.block_types = layout.block_types;
 
-        for seed_addr in layout.seeds {
-            let ranges = analyzer::flow_analyze(self, seed_addr);
+        for seed_offset in layout.seeds {
+            let ranges = analyzer::flow_analyze_from_offset(self, seed_offset);
             for range in ranges {
                 for i in range.start..range.end {
                     if i < self.block_types.len() {
@@ -1620,43 +1774,61 @@ impl AppState {
             }
         }
 
-        let mut candidates = BTreeSet::new();
-        let mut trusted_locals = BTreeSet::new();
+        let mut candidates: BTreeSet<Location> = BTreeSet::new();
+        let mut trusted_locals: BTreeSet<Location> = BTreeSet::new();
 
         for (offset_str, label_entry) in project.user_labels {
-            if let Ok(offset) = offset_str.parse::<usize>()
-                && offset < self.raw_data.len()
-            {
-                let addr = Addr(label_entry.value);
-                if label_entry.label_type == "LocalOrGlobalAddr" {
-                    candidates.insert(addr);
-                } else if label_entry.label_type == "NonUniqueLocalAddr" {
-                    trusted_locals.insert(addr);
-                }
+            let parsed_off = offset_str
+                .parse::<isize>()
+                .ok()
+                .and_then(|off| usize::try_from(off).ok())
+                .filter(|&u| u < self.raw_data.len());
 
-                self.labels.entry(addr).or_default().push(Label {
-                    name: label_entry.label,
-                    kind: LabelKind::User,
-                    label_type: if label_entry.label_type == "Subroutine" {
-                        LabelType::Subroutine
-                    } else if label_entry.label_type == "NonUniqueLocalAddr"
-                        || label_entry.label_type == "LocalOrGlobalAddr"
-                    {
-                        LabelType::LocalUserDefined
-                    } else {
-                        LabelType::UserDefined
-                    },
-                });
+            if let Some(u) = parsed_off
+                && self.address_map.offset_to_addr(u).is_none()
+            {
+                // Skip in-bounds `.dis65` labels that fall inside `NonAddressable` spans
+                // rather than falling back to a bogus `ExternalSpace::Base` equate.
+                continue;
             }
+
+            let loc = if let Some(offset) = parsed_off {
+                let loc = Location::Offset(offset);
+                if label_entry.label_type == "LocalOrGlobalAddr" {
+                    candidates.insert(loc);
+                } else if label_entry.label_type == "NonUniqueLocalAddr" {
+                    trusted_locals.insert(loc);
+                }
+                loc
+            } else {
+                Location::External {
+                    addr: Addr(label_entry.value),
+                    space: ExternalSpace::Base,
+                }
+            };
+
+            self.labels.entry(loc).or_default().push(Label {
+                name: label_entry.label,
+                kind: LabelKind::User,
+                label_type: if label_entry.label_type == "Subroutine" {
+                    LabelType::Subroutine
+                } else if label_entry.label_type == "NonUniqueLocalAddr"
+                    || label_entry.label_type == "LocalOrGlobalAddr"
+                {
+                    LabelType::LocalUserDefined
+                } else {
+                    LabelType::UserDefined
+                },
+            });
         }
 
         for (offset_str, comment) in project.comments {
             if let Ok(offset) = offset_str.parse::<usize>()
                 && offset < self.raw_data.len()
             {
-                let addr = self.origin + offset as u16;
-                self.annotations
-                    .update(addr, |e| e.user_side_comment = Some(comment));
+                self.annotations.update(Location::Offset(offset), |e| {
+                    e.user_side_comment = Some(comment)
+                });
             }
         }
 
@@ -1664,48 +1836,65 @@ impl AppState {
             if let Ok(offset) = offset_str.parse::<usize>()
                 && offset < self.raw_data.len()
             {
-                let addr = self.origin + offset as u16;
-                self.annotations
-                    .update(addr, |e| e.user_line_comment = Some(long_comment.text));
+                self.annotations.update(Location::Offset(offset), |e| {
+                    e.user_line_comment = Some(long_comment.text)
+                });
             }
         }
 
         self.load_system_assets();
         self.perform_analysis(); // We need xrefs first!
 
-        // === LocalOrGlobalAddr Heuristic (Iterative Fixed-Point) ===
-        // Always run the Candidate Heuristic for `.dis65` loads to resolve LocalOrGlobalAddr candidates.
+        // === LocalOrGlobalAddr Heuristic (Worklist Fixed-Point) ===
+        // Always run the Candidate Heuristic for `.dis65` loads to resolve LocalOrGlobalAddr candidates,
+        // scoped strictly within the same TargetSpace via byte offsets.
         let mut must_be_local = trusted_locals.clone();
-        let mut changed = true;
+        let mut remaining_candidates = candidates.clone();
+        let mut frontier: Vec<Location> = trusted_locals.into_iter().collect();
 
-        while changed {
-            changed = false;
-            let mut newbies = Vec::new();
-            for &l in &must_be_local {
-                if let Some(refs) = self.cross_refs.get(&l) {
-                    for xref in refs {
-                        let r = xref.from;
-                        for &c in &candidates {
-                            if !must_be_local.contains(&c)
-                                && !newbies.contains(&c)
-                                && ((r < c && c < l) || (l < c && c < r))
-                            {
-                                newbies.push(c);
-                                changed = true;
-                            }
-                        }
+        while let Some(l_loc) = frontier.pop() {
+            let Some(l_off) = l_loc.offset() else {
+                continue;
+            };
+            let l_space = self.address_map.space_at_offset(l_off);
+            let Some(refs) = self.cross_refs.get(&l_loc) else {
+                continue;
+            };
+            let mut promoted = Vec::new();
+            for xref in refs {
+                let Some(r_off) = xref.from_offset else {
+                    continue;
+                };
+                if self.address_map.space_at_offset(r_off) != l_space {
+                    continue;
+                }
+                let (lo, hi) = (r_off.min(l_off), r_off.max(l_off));
+                if hi.saturating_sub(lo) <= 1 {
+                    continue;
+                }
+                for &c_loc in
+                    remaining_candidates.range(Location::Offset(lo + 1)..Location::Offset(hi))
+                {
+                    let Some(c_off) = c_loc.offset() else {
+                        continue;
+                    };
+                    if self.address_map.space_at_offset(c_off) == l_space {
+                        promoted.push(c_loc);
                     }
                 }
             }
-            for c in newbies {
-                must_be_local.insert(c);
+            for item in promoted {
+                remaining_candidates.remove(&item);
+                if must_be_local.insert(item) {
+                    frontier.push(item);
+                }
             }
         }
 
         // Demote candidates that are not in must_be_local
-        for c in candidates {
-            if !must_be_local.contains(&c)
-                && let Some(labels) = self.labels.get_mut(&c)
+        for c_loc in candidates {
+            if !must_be_local.contains(&c_loc)
+                && let Some(labels) = self.labels.get_mut(&c_loc)
             {
                 for label in labels {
                     if label.label_type == LabelType::LocalUserDefined {
@@ -1718,12 +1907,17 @@ impl AppState {
         self.disassemble();
 
         Ok(LoadedProjectData {
-            cursor_address: Some(self.origin),
+            cursor_address: Some(self.origin()),
+            cursor_offset: (!self.raw_data.is_empty()).then_some(0),
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             sprite_multicolor_mode: false,
             charset_multicolor_mode: false,
             bitmap_multicolor_mode: Some(false),
@@ -1749,8 +1943,9 @@ impl AppState {
     ) -> Result<()> {
         if let Some(path) = &self.project_path {
             let project = ProjectState {
-                version: self.schema_version,
-                origin: self.origin,
+                version: PROJECT_FORMAT_VERSION,
+                origin: self.origin(),
+                address_regions: self.address_map.regions().to_vec(),
                 raw_data: encode_raw_data_to_base64(&self.raw_data).map_err(|e| {
                     CoreError::ParseFailed {
                         format: "base64".to_string(),
@@ -1775,11 +1970,16 @@ impl AppState {
                 annotations: self.annotations.clone(),
                 settings: self.settings.clone(),
                 cursor_address: ctx.cursor_address,
+                cursor_offset: ctx.cursor_offset,
                 hex_dump_cursor_address: ctx.hex_dump_cursor_address,
+                hex_dump_cursor_offset: ctx.hex_dump_cursor_offset,
                 sprites_cursor_address: ctx.sprites_cursor_address,
+                sprites_cursor_offset: ctx.sprites_cursor_offset,
                 right_pane_visible: ctx.right_pane_visible,
                 charset_cursor_address: ctx.charset_cursor_address,
+                charset_cursor_offset: ctx.charset_cursor_offset,
                 bitmap_cursor_address: ctx.bitmap_cursor_address,
+                bitmap_cursor_offset: ctx.bitmap_cursor_offset,
                 sprite_multicolor_mode: ctx.sprite_multicolor_mode,
                 charset_multicolor_mode: ctx.charset_multicolor_mode,
                 bitmap_multicolor_mode: ctx.bitmap_multicolor_mode,
@@ -1815,6 +2015,9 @@ impl AppState {
 
     /// Imports VICE labels from a file.
     ///
+    /// Resolves each imported address unambiguously against [`AppState::address_map`] and skips
+    /// addresses claimed by multiple overlapping non-isolated regions.
+    ///
     /// # Errors
     /// Returns an error if the file cannot be read or parsed.
     pub fn import_vice_labels(&mut self, path: impl AsRef<Path>) -> Result<String> {
@@ -1827,18 +2030,39 @@ impl AppState {
 
         let mut new_labels_vec = Vec::new();
         let mut old_labels_map = BTreeMap::new();
+        let mut skipped_ambiguous = 0usize;
 
         for entry in parsed {
+            if self
+                .address_map
+                .regions()
+                .iter()
+                .any(|r| r.pre_label.as_deref() == Some(entry.name.as_str()))
+            {
+                continue;
+            }
             let addr = Addr(entry.address);
+            let candidates = self
+                .address_map
+                .vice_pc_candidates(addr, self.raw_data.len());
+            let loc = match candidates.as_slice() {
+                [] => Location::external_base(addr),
+                &[candidate] => Location::Offset(candidate.offset),
+                _ => {
+                    skipped_ambiguous += 1;
+                    continue;
+                }
+            };
+
             let label = Label {
                 name: entry.name,
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             };
-            new_labels_vec.push((addr, label));
+            new_labels_vec.push((loc, label));
 
-            if let Entry::Vacant(e) = old_labels_map.entry(addr) {
-                e.insert(self.labels.get(&addr).cloned().unwrap_or_default());
+            if let Entry::Vacant(e) = old_labels_map.entry(loc) {
+                e.insert(self.labels.get(&loc).cloned().unwrap_or_default());
             }
         }
 
@@ -1854,18 +2078,49 @@ impl AppState {
             self.perform_analysis();
         }
 
-        Ok("Labels Imported".to_string())
+        if skipped_ambiguous > 0 {
+            Ok(format!(
+                "Labels Imported ({skipped_ambiguous} ambiguous overlay label(s) skipped)"
+            ))
+        } else {
+            Ok("Labels Imported".to_string())
+        }
     }
 
-    /// Exports user labels to a VICE label file.
+    /// Exports user labels and physical region `PreLabel`s to a VICE label file.
+    ///
+    /// Skips [`RegionKind::NonAddressable`] spans,
+    /// `disallow_outward = true` regions, and [`ExternalSpace::Isolated`] entries.
     ///
     /// # Errors
     /// Returns an error if the file cannot be written.
     pub fn export_vice_labels(&self, path: impl AsRef<Path>) -> Result<String> {
         let path = path.as_ref();
         let mut export_list = Vec::new();
-        // Sort by address is automatic due to BTreeMap
-        for (addr, labels) in &self.labels {
+        // Sort by location is automatic due to BTreeMap
+        for (&loc, labels) in &self.labels {
+            match loc {
+                Location::External {
+                    space: ExternalSpace::Isolated(_),
+                    ..
+                } => continue,
+                Location::Offset(off) => {
+                    if self
+                        .address_map
+                        .region_at_offset(off)
+                        .is_some_and(|r| r.disallow_outward)
+                    {
+                        continue;
+                    }
+                }
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                } => {}
+            }
+            let Some(addr) = self.location_to_addr(loc) else {
+                continue;
+            };
             for label in labels {
                 if label.kind == LabelKind::User {
                     export_list.push(ViceLabel {
@@ -1873,6 +2128,14 @@ impl AppState {
                         name: label.name.clone(),
                     });
                 }
+            }
+        }
+        for region in self.address_map.regions() {
+            if let Some(pre_label) = region.pre_label.as_ref().filter(|s| !s.is_empty()) {
+                export_list.push(ViceLabel {
+                    address: self.address_map.physical_addr(region.file_start).0,
+                    name: pre_label.clone(),
+                });
             }
         }
         let content = vice_lbl::generate_vice_labels(&export_list);
@@ -1883,6 +2146,7 @@ impl AppState {
 
 #[cfg(test)]
 mod load_file_tests {
+    use super::super::address_map::{ExternalSpace, Location};
     use super::super::annotations::AnnotationManager;
     use super::super::app_state::AppState;
     use super::super::project::{ProjectState, encode_raw_data_to_base64};
@@ -1900,11 +2164,20 @@ mod load_file_tests {
         let mut app_state = AppState::new();
 
         // Set some state that should be cleared on load
-        app_state.annotations.update(Addr(0x1000), |e| {
-            e.user_side_comment = Some("test".to_string());
-            e.bookmark = Some("bm".to_string());
+        app_state.annotations.update(
+            Location::External {
+                addr: Addr(0x1000),
+                space: ExternalSpace::Base,
+            },
+            |e| {
+                e.user_side_comment = Some("test".to_string());
+                e.bookmark = Some("bm".to_string());
+            },
+        );
+        app_state.splitters.insert(Location::External {
+            addr: Addr(0x2000),
+            space: ExternalSpace::Base,
         });
-        app_state.splitters.insert(Addr(0x2000));
         app_state.collapsed_blocks.push((0, 10));
         app_state.last_import_labels_path = Some(PathBuf::from("/tmp/test.lbl"));
         app_state.last_export_labels_filename = Some("test".to_string());
@@ -2048,10 +2321,11 @@ mod load_file_tests {
     #[test]
     fn test_load_file_error_preserves_existing_state() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0xC000);
+        app_state.set_origin(Addr(0xC000));
         app_state.raw_data = vec![0xA9, 0x01, 0x60];
         app_state.settings.system = System::Vic20;
-        app_state.annotations.update(Addr(0xC000), |e| {
+        let loc_c000 = app_state.addr_to_location_fallback(Addr(0xC000));
+        app_state.annotations.update(loc_c000, |e| {
             e.user_side_comment = Some("keep_me".to_string());
         });
 
@@ -2065,13 +2339,13 @@ mod load_file_tests {
         assert!(app_state.load_file(&bad_ext_path).is_err());
         assert!(app_state.load_file(&corrupt_prg_path).is_err());
 
-        assert_eq!(app_state.origin, Addr(0xC000));
+        assert_eq!(app_state.origin(), Addr(0xC000));
         assert_eq!(app_state.raw_data, vec![0xA9, 0x01, 0x60]);
         assert_eq!(app_state.settings.system, System::Vic20);
         assert_eq!(
             app_state
                 .annotations
-                .get(Addr(0xC000))
+                .get(loc_c000)
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("keep_me")
         );
@@ -2084,9 +2358,13 @@ mod load_file_tests {
     fn test_load_binary_and_project_clear_entry_point_and_cross_refs() {
         let mut app_state = AppState::new();
         app_state.entry_point = Some(Addr(0x080D));
-        app_state
-            .cross_refs
-            .insert(Addr(0x1000), vec![XRef::new(Addr(0x080D), XRefKind::Call)]);
+        app_state.cross_refs.insert(
+            Location::External {
+                addr: Addr(0x1000),
+                space: ExternalSpace::Base,
+            },
+            vec![XRef::new(Addr(0x080D), XRefKind::Call)],
+        );
         app_state.settings.auto_analyze = false;
 
         // load_binary with auto_analyze = false must clear entry_point and cross_refs
@@ -2099,28 +2377,38 @@ mod load_file_tests {
 
         // Set entry_point and cross_refs again, then load a project with auto_analyze = false
         app_state.entry_point = Some(Addr(0x2000));
-        app_state
-            .cross_refs
-            .insert(Addr(0x3000), vec![XRef::new(Addr(0x2000), XRefKind::Jump)]);
+        app_state.cross_refs.insert(
+            Location::External {
+                addr: Addr(0x3000),
+                space: ExternalSpace::Base,
+            },
+            vec![XRef::new(Addr(0x2000), XRefKind::Jump)],
+        );
 
         let settings = DocumentSettings {
             auto_analyze: false,
             ..Default::default()
         };
         let project = ProjectState {
-            version: 1,
+            version: 2,
             origin: Addr(0x4000),
+            address_regions: Vec::new(),
             raw_data: encode_raw_data_to_base64(&[0x60]).expect("base64 encoding should succeed"),
             blocks: vec![],
             labels: BTreeMap::new(),
             annotations: AnnotationManager::default(),
             settings,
             cursor_address: None,
+            cursor_offset: None,
             hex_dump_cursor_address: None,
+            hex_dump_cursor_offset: None,
             sprites_cursor_address: None,
+            sprites_cursor_offset: None,
             right_pane_visible: None,
             charset_cursor_address: None,
+            charset_cursor_offset: None,
             bitmap_cursor_address: None,
+            bitmap_cursor_offset: None,
             sprite_multicolor_mode: false,
             charset_multicolor_mode: false,
             bitmap_multicolor_mode: false,
@@ -2151,11 +2439,11 @@ mod load_file_tests {
 
 #[cfg(test)]
 mod save_project_tests {
+    use super::super::address_map::{ExternalSpace, Location};
     use super::super::app_state::AppState;
     use super::super::project::{Label, ProjectSaveContext, ProjectState};
-    use super::super::types::{Addr, GlobalConfigUpdate, HexdumpViewMode, LabelKind, LabelType};
+    use super::super::types::{Addr, GlobalConfigUpdate, LabelKind, LabelType};
     use crate::error::{CoreError, ProjectError};
-    use std::collections::BTreeSet;
     use std::env;
     use std::fs;
     use std::io::Write;
@@ -2175,56 +2463,38 @@ mod save_project_tests {
 
         let _ = app_state.load_file(file_path.clone());
 
+        let loc_0801 = app_state.addr_to_location_fallback(Addr(0x0801));
+        let loc_0802 = app_state.addr_to_location_fallback(Addr(0x0802));
+        let loc_0001 = Location::External {
+            addr: Addr(0x0001),
+            space: ExternalSpace::Base,
+        };
+
         // Add user label
-        app_state
-            .labels
-            .entry(Addr(0x0801))
-            .or_default()
-            .push(Label {
-                name: "my_label".to_string(),
-                kind: LabelKind::User,
-                label_type: LabelType::UserDefined,
-            });
+        app_state.labels.entry(loc_0801).or_default().push(Label {
+            name: "my_label".to_string(),
+            kind: LabelKind::User,
+            label_type: LabelType::UserDefined,
+        });
 
         // Add auto label
-        app_state
-            .labels
-            .entry(Addr(0x0802))
-            .or_default()
-            .push(Label {
-                name: "a0802".to_string(),
-                kind: LabelKind::Auto,
-                label_type: LabelType::Subroutine,
-            });
+        app_state.labels.entry(loc_0802).or_default().push(Label {
+            name: "a0802".to_string(),
+            kind: LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+        });
 
         // Add system label
-        app_state
-            .labels
-            .entry(Addr(0x0001))
-            .or_default()
-            .push(Label {
-                name: "SYS_LABEL".to_string(),
-                kind: LabelKind::System,
-                label_type: LabelType::Field,
-            });
+        app_state.labels.entry(loc_0001).or_default().push(Label {
+            name: "SYS_LABEL".to_string(),
+            kind: LabelKind::System,
+            label_type: LabelType::Field,
+        });
 
         // Save project
         let project_path = dir.join("test_save_filter.regen2000proj");
         app_state.project_path = Some(project_path.clone());
-        let ctx = ProjectSaveContext {
-            cursor_address: None,
-            hex_dump_cursor_address: None,
-            sprites_cursor_address: None,
-            right_pane_visible: None,
-            charset_cursor_address: None,
-            bitmap_cursor_address: None,
-            sprite_multicolor_mode: false,
-            charset_multicolor_mode: false,
-            bitmap_multicolor_mode: false,
-            hexdump_view_mode: HexdumpViewMode::default(),
-            splitters: BTreeSet::new(),
-            blocks_view_cursor: None,
-        };
+        let ctx = ProjectSaveContext::default();
         let result = app_state.save_project(ctx, GlobalConfigUpdate::Skip);
         assert!(result.is_ok());
 
@@ -2235,11 +2505,11 @@ mod save_project_tests {
             serde_json::from_str(&saved_data).expect("saved project should parse");
 
         // Should only have user label at 0x0801
-        assert!(saved.labels.contains_key(&Addr(0x0801)));
-        assert!(!saved.labels.contains_key(&Addr(0x0802))); // auto excluded
-        assert!(!saved.labels.contains_key(&Addr(0x0001))); // system excluded
+        assert!(saved.labels.contains_key(&loc_0801));
+        assert!(!saved.labels.contains_key(&loc_0802)); // auto excluded
+        assert!(!saved.labels.contains_key(&loc_0001)); // system excluded
 
-        let labels_0801 = &saved.labels[&Addr(0x0801)];
+        let labels_0801 = &saved.labels[&loc_0801];
         assert_eq!(labels_0801.len(), 1);
         assert_eq!(labels_0801[0].name, "my_label");
 
@@ -2253,20 +2523,7 @@ mod save_project_tests {
         let mut app_state = AppState::new();
         app_state.project_path = None;
 
-        let ctx = ProjectSaveContext {
-            cursor_address: None,
-            hex_dump_cursor_address: None,
-            sprites_cursor_address: None,
-            right_pane_visible: None,
-            charset_cursor_address: None,
-            bitmap_cursor_address: None,
-            sprite_multicolor_mode: false,
-            charset_multicolor_mode: false,
-            bitmap_multicolor_mode: false,
-            hexdump_view_mode: HexdumpViewMode::default(),
-            splitters: BTreeSet::new(),
-            blocks_view_cursor: None,
-        };
+        let ctx = ProjectSaveContext::default();
 
         match app_state
             .save_project(ctx, GlobalConfigUpdate::Skip)
@@ -2282,8 +2539,7 @@ mod save_project_tests {
 mod config_tests {
     use super::super::app_state::AppState;
     use super::super::project::ProjectSaveContext;
-    use super::super::types::{GlobalConfigUpdate, HexdumpViewMode};
-    use std::collections::BTreeSet;
+    use super::super::types::GlobalConfigUpdate;
     use std::env;
     use std::fs;
     use std::io::Write;
@@ -2306,20 +2562,7 @@ mod config_tests {
         let _ = app_state.load_file(file_path.clone());
         let project_path = dir.join("test_config_path.regen2000proj");
         app_state.project_path = Some(project_path.clone());
-        let ctx = ProjectSaveContext {
-            cursor_address: None,
-            hex_dump_cursor_address: None,
-            sprites_cursor_address: None,
-            right_pane_visible: None,
-            charset_cursor_address: None,
-            bitmap_cursor_address: None,
-            sprite_multicolor_mode: false,
-            charset_multicolor_mode: false,
-            bitmap_multicolor_mode: false,
-            hexdump_view_mode: HexdumpViewMode::default(),
-            splitters: BTreeSet::new(),
-            blocks_view_cursor: None,
-        };
+        let ctx = ProjectSaveContext::default();
         let _result = app_state.save_project(ctx, GlobalConfigUpdate::Update);
 
         // Verify that last_project_path is an absolute canonical path
@@ -2368,18 +2611,20 @@ mod config_tests {
 
 #[cfg(test)]
 mod vice_label_tests {
+    use super::super::address_map::{ExternalSpace, Location};
     use super::super::app_state::AppState;
     use super::super::project::Label;
-    use super::super::types::{Addr, LabelKind, LabelType};
+    use super::super::types::{Addr, BlockType, LabelKind, LabelType};
     use std::fs;
 
     #[test]
     fn test_export_vice_labels() {
         use std::path::PathBuf;
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0xEA; 0x1010];
         state.labels.insert(
-            Addr(0x1000),
+            Location::Offset(0),
             vec![Label {
                 name: "start".to_string(),
                 kind: LabelKind::User,
@@ -2387,7 +2632,7 @@ mod vice_label_tests {
             }],
         );
         state.labels.insert(
-            Addr(0x2000),
+            Location::Offset(0x1000),
             vec![Label {
                 name: "loop".to_string(),
                 kind: LabelKind::User,
@@ -2396,7 +2641,10 @@ mod vice_label_tests {
         );
         // System label should be ignored
         state.labels.insert(
-            Addr(0xFFD2),
+            Location::External {
+                addr: Addr(0xFFD2),
+                space: ExternalSpace::Base,
+            },
             vec![Label {
                 name: "CHROUT".to_string(),
                 kind: LabelKind::System,
@@ -2422,10 +2670,157 @@ mod vice_label_tests {
 
         let _ = fs::remove_file(path);
     }
+
+    #[test]
+    fn test_vice_labels_import_and_export_overlay_and_isolation_safety() {
+        use super::super::address_map::{AddressMap, AddressRegion, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        // Base Space [0x00, 0x10) @ $0801..=$0810
+        // R1 [0x10, 0x20) @ $0334..=$0343 (pre_label = "r1_src")
+        // R2 [0x20, 0x30) @ $0334..=$0343
+        // R3 [0x30, 0x40) @ $0500..=$050F (disallow_outward = true)
+        // R4 [0x40, 0x50) NonAddressable
+        state.raw_data = vec![0xEA; 0x50];
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x10,
+            file_end: 0x20,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("R1".to_string()),
+            pre_label: Some("r1_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let r2 = AddressRegion {
+            id: RegionId(2),
+            file_start: 0x20,
+            file_end: 0x30,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("R2".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let r3 = AddressRegion {
+            id: RegionId(3),
+            file_start: 0x30,
+            file_end: 0x40,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0500),
+            },
+            name: Some("R3".to_string()),
+            pre_label: Some("r3_src".to_string()),
+            disallow_inward: true,
+            disallow_outward: true,
+        };
+        let r4 = AddressRegion {
+            id: RegionId(4),
+            file_start: 0x40,
+            file_end: 0x50,
+            kind: RegionKind::NonAddressable,
+            name: Some("NA".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        state.address_map =
+            AddressMap::try_new(Addr(0x0801), vec![r1, r2, r3, r4], state.raw_data.len())
+                .expect("valid test address map");
+        state.block_types = vec![BlockType::Code; 0x50];
+
+        // Seed User labels in R3, Isolated(R3), and NonAddressable (all must be skipped on export)
+        state.labels.insert(
+            Location::Offset(0x30),
+            vec![Label {
+                name: "drive_entry".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::external_isolated(Addr(0x1800), RegionId(3)),
+            vec![Label {
+                name: "via1_portb".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(0x40),
+            vec![Label {
+                name: "na_pad".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+
+        let temp_dir = std::env::temp_dir();
+        let import_path = temp_dir.join("r2000_test_vice_overlay_import.lbl");
+        let export_path = temp_dir.join("r2000_test_vice_overlay_export.lbl");
+
+        fs::write(
+            &import_path,
+            "al C:0801 .base_entry\nal C:0334 .ambig_stub\nal C:D020 .vic_border\n",
+        )
+        .expect("write test vice lbl");
+
+        let msg = state
+            .import_vice_labels(&import_path)
+            .expect("import_vice_labels should succeed");
+        assert!(
+            msg.contains("1 ambiguous"),
+            "Expected ambiguous skip warning, got: {msg}"
+        );
+        assert!(
+            state
+                .labels
+                .get(&Location::Offset(0))
+                .is_some_and(|v| v.iter().any(|l| l.name == "base_entry")),
+            "Unambiguous Base Space label $0801 must import"
+        );
+        assert!(
+            state
+                .labels
+                .get(&Location::external_base(Addr(0xD020)))
+                .is_some_and(|v| v.iter().any(|l| l.name == "vic_border")),
+            "External Base Space label $D020 must import"
+        );
+        assert!(
+            !state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.name == "ambig_stub"),
+            "Ambiguous overlay label $0334 must be skipped"
+        );
+
+        state
+            .export_vice_labels(&export_path)
+            .expect("export_vice_labels should succeed");
+        let exported = fs::read_to_string(&export_path).expect("read exported vice lbl");
+        assert!(exported.contains("al C:0801 .base_entry"));
+        assert!(exported.contains("al C:d020 .vic_border"));
+        // PreLabels emitted at physical addresses ($0801 + $10 = $0811, $0801 + $30 = $0831)
+        assert!(exported.contains("al C:0811 .r1_src"));
+        assert!(exported.contains("al C:0831 .r3_src"));
+        // Isolated and NonAddressable labels skipped
+        assert!(!exported.contains("drive_entry"));
+        assert!(!exported.contains("via1_portb"));
+        assert!(!exported.contains("na_pad"));
+
+        let _ = fs::remove_file(import_path);
+        let _ = fs::remove_file(export_path);
+    }
 }
 
 #[cfg(test)]
 mod apply_unpack_result_tests {
+    use super::super::address_map::Location;
     use super::super::app_state::AppState;
     use super::super::types::{Addr, BlockType, LabelKind, LabelType};
     use super::{EntryAnalysisMode, UnpackEntryMode};
@@ -2469,7 +2864,7 @@ mod apply_unpack_result_tests {
 
         state.apply_unpack_result(&res);
 
-        assert_eq!(state.origin, Addr(0x080D));
+        assert_eq!(state.origin(), Addr(0x080D));
         assert_eq!(state.raw_data, vec![0xA9, 0x01, 0x60]);
         assert_eq!(state.entry_point, Some(Addr(0x080D)));
     }
@@ -2506,7 +2901,7 @@ mod apply_unpack_result_tests {
 
         let labels = state
             .labels
-            .get(&Addr(0x080D))
+            .get(&Location::Offset(0))
             .expect("labels at entry_point must exist");
         let start_labels: Vec<_> = labels
             .iter()
@@ -2633,7 +3028,7 @@ mod apply_unpack_result_tests {
         assert!(
             state
                 .labels
-                .get(&Addr(0x080D))
+                .get(&Location::Offset(0))
                 .is_some_and(|labels| labels.iter().any(|label| label.name == "start")),
             "confirming AnalyzeAndLabel must add 'start' label at entry $080D"
         );
@@ -2646,7 +3041,7 @@ mod apply_unpack_result_tests {
         assert!(matches!(
             active_commands[0],
             Command::SetLabel {
-                address: Addr(0x080D),
+                location: Location::Offset(0),
                 ..
             }
         ));
@@ -2660,7 +3055,7 @@ mod apply_unpack_result_tests {
         assert!(
             state
                 .labels
-                .get(&Addr(0x080D))
+                .get(&Location::Offset(0))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
     }
@@ -2668,9 +3063,16 @@ mod apply_unpack_result_tests {
 
 #[cfg(test)]
 mod cartridge_import_tests {
+    use super::super::address_map::{ExternalSpace, Location};
     use super::super::app_state::AppState;
     use super::super::types::{Addr, BlockType, CommentKind, LabelKind, System};
     use super::{EntryAnalysisMode, is_cartridge_import_batch};
+
+    use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
+
+    fn loc(state: &AppState, addr: u16) -> Location {
+        state.addr_to_location_fallback(Addr(addr))
+    }
     use crate::commands::Command;
     use crate::parser::cartridge::{self, ImportProfile};
     use crate::parser::crt::CartridgeView;
@@ -2768,7 +3170,7 @@ mod cartridge_import_tests {
             .load_cartridge_view(&cbm80_view, Some(path.clone()))
             .expect("CBM80 cartridge view should load");
 
-        assert_eq!(state.origin, Addr(0x8000));
+        assert_eq!(state.origin(), Addr(0x8000));
         assert_eq!(state.raw_data, cbm80_data);
         assert_eq!(state.entry_point, Some(Addr(0x8100)));
         assert_eq!(state.import_profile, ImportProfile::C64GenericCbm80);
@@ -2798,7 +3200,7 @@ mod cartridge_import_tests {
             .load_cartridge_view(&ultimax_view, Some(ultimax_path.clone()))
             .expect("Ultimax cartridge view should load");
 
-        assert_eq!(state.origin, Addr(0xE000));
+        assert_eq!(state.origin(), Addr(0xE000));
         assert_eq!(state.raw_data, ultimax_data);
         assert_eq!(state.entry_point, Some(Addr(0xE100)));
         assert_eq!(state.import_profile, ImportProfile::C64Ultimax);
@@ -2821,7 +3223,7 @@ mod cartridge_import_tests {
         let frogger_crt = state
             .load_file(fixture_path("c64_frogger.crt"))
             .expect("c64_frogger.crt should load");
-        assert_eq!(state.origin, Addr(0x8000));
+        assert_eq!(state.origin(), Addr(0x8000));
         assert_eq!(state.entry_point, Some(Addr(0x8906)));
         assert_eq!(
             frogger_crt.suggested_import_profile,
@@ -2834,7 +3236,7 @@ mod cartridge_import_tests {
         let frogger_bin = state
             .load_file(fixture_path("c64_frogger_8k.bin"))
             .expect("c64_frogger_8k.bin should load");
-        assert_eq!(state.origin, Addr(0x8000));
+        assert_eq!(state.origin(), Addr(0x8000));
         assert_eq!(state.entry_point, Some(Addr(0x8906)));
         assert_eq!(
             frogger_bin.suggested_import_profile,
@@ -2851,7 +3253,7 @@ mod cartridge_import_tests {
             .load_file(&ef_path)
             .expect("synthetic EasyFlash CRT should load");
         let _ = fs::remove_file(&ef_path);
-        assert_eq!(state.origin, Addr(0xE000));
+        assert_eq!(state.origin(), Addr(0xE000));
         assert_eq!(state.entry_point, Some(Addr(0xE100)));
         assert_eq!(
             ef_loaded.suggested_import_profile,
@@ -2867,7 +3269,7 @@ mod cartridge_import_tests {
         let vic_crt = state
             .load_file(&vic_path)
             .expect("PRG-headed A0CBM .crt should load via magic-verified fallback");
-        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.origin(), Addr(0xA000));
         assert_eq!(state.entry_point, Some(Addr(0xA009)));
         assert_eq!(state.import_profile, ImportProfile::Vic20A0Cbm);
         assert_eq!(state.settings.system, System::Vic20);
@@ -2889,7 +3291,7 @@ mod cartridge_import_tests {
             .load_file(&vic_prg_path)
             .expect("VIC-20 Omega Race bytes loaded as .prg should succeed");
         let _ = fs::remove_file(&vic_prg_path);
-        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.origin(), Addr(0xA000));
         assert_eq!(state.entry_point, Some(Addr(0xA009)));
         assert_eq!(vic_prg.suggested_import_profile, ImportProfile::Vic20A0Cbm);
         assert_eq!(vic_prg.suggested_system, Some(System::Vic20));
@@ -2916,7 +3318,7 @@ mod cartridge_import_tests {
         );
         let _ = fs::remove_file(&bad_crt_path);
         assert_eq!(
-            state.origin,
+            state.origin(),
             Addr(0xA000),
             "rejected .crt must preserve existing state.origin"
         );
@@ -2933,7 +3335,7 @@ mod cartridge_import_tests {
             .load_file(&vic_bin_path)
             .expect("VIC-20 Omega Race bytes loaded as .bin should succeed");
         let _ = fs::remove_file(&vic_bin_path);
-        assert_eq!(state.origin, Addr::ZERO);
+        assert_eq!(state.origin(), Addr::ZERO);
         assert_eq!(vic_loaded.suggested_import_profile, ImportProfile::Standard);
         assert_eq!(vic_loaded.suggested_system, None);
 
@@ -2972,32 +3374,32 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x8004))
+                .get(loc(&state, 0x8004))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("CBM80 cartridge signature")
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0x8000))
+                .get(&loc(&state, 0x8000))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_cold_vec"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0x8002))
+                .get(&loc(&state, 0x8002))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_warm_vec"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0x8004))
+                .get(&loc(&state, 0x8004))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_magic"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0x8906))
+                .get(&loc(&state, 0x8906))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
         assert!(
@@ -3029,7 +3431,7 @@ mod cartridge_import_tests {
         assert!(
             s_warm
                 .labels
-                .get(&Addr(0x8030))
+                .get(&loc(&s_warm, 0x8030))
                 .is_some_and(|v| v.iter().any(|l| l.name == "warm_start")),
             "distinct in-ROM warm vector must create warm_start"
         );
@@ -3090,31 +3492,31 @@ mod cartridge_import_tests {
         assert!(
             state
                 .labels
-                .get(&Addr(0xFFFA))
+                .get(&loc(&state, 0xFFFA))
                 .is_some_and(|v| v.iter().any(|l| l.name == "vec_nmi"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xFFFC))
+                .get(&loc(&state, 0xFFFC))
                 .is_some_and(|v| v.iter().any(|l| l.name == "vec_reset"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xFFFE))
+                .get(&loc(&state, 0xFFFE))
                 .is_some_and(|v| v.iter().any(|l| l.name == "vec_irq"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xE100))
+                .get(&loc(&state, 0xE100))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xE200))
+                .get(&loc(&state, 0xE200))
                 .is_some_and(|v| v.iter().any(|l| l.name == "nmi_handler"))
         );
         assert!(
@@ -3243,7 +3645,7 @@ mod cartridge_import_tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0x8004))
+                .get(loc(&state, 0x8004))
                 .and_then(|e| e.user_side_comment.as_deref())
                 .is_none(),
             "CBM80 side comment must revert on full undo"
@@ -3267,7 +3669,7 @@ mod cartridge_import_tests {
             ImportProfile::C64Ultimax,
         );
         // Simulate user renaming/removing "start" before switching back to Standard.
-        u_state.labels.remove(&Addr(0xE100));
+        u_state.labels.remove(&loc(&u_state, 0xE100));
 
         u_state.apply_import_context_with_profile(
             System::C64,
@@ -3312,7 +3714,7 @@ mod cartridge_import_tests {
             ImportProfile::Standard,
         );
         assert_eq!(state.import_profile, ImportProfile::Standard);
-        assert_eq!(state.origin, Addr(0x1000));
+        assert_eq!(state.origin(), Addr(0x1000));
         assert_eq!(state.block_types[0], BlockType::Undefined);
         assert!(
             !state
@@ -3334,8 +3736,9 @@ mod cartridge_import_tests {
         let comment_cmd =
             state.create_set_comment_command(Addr(0x1000), Some("User note"), CommentKind::Side);
         comment_cmd.apply(&mut state);
+        let loc_1000 = loc(&state, 0x1000);
         let bookmark_cmd = Command::SetBookmark {
-            address: Addr(0x1000),
+            location: loc_1000,
             new_name: Some("bm".to_string()),
             old_name: None,
         };
@@ -3363,14 +3766,14 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("User note")
         );
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0x1000))
+                .get(loc_1000)
                 .and_then(|e| e.bookmark.as_deref()),
             Some("bm")
         );
@@ -3498,7 +3901,10 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xFFD2))
+                .get(Location::External {
+                    addr: Addr(0xFFD2),
+                    space: ExternalSpace::Base,
+                })
                 .and_then(|e| e.system_comment.as_deref()),
             None,
             "Ultimax CRT view must omit $FFD2 KERNAL comment"
@@ -3506,7 +3912,7 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xFFFC))
+                .get(loc(&state, 0xFFFC))
                 .and_then(|e| e.system_comment.as_deref()),
             Some("Hardware Reset"),
             "Ultimax CRT view must preserve $FFFC hardware vector comment"
@@ -3514,7 +3920,10 @@ mod cartridge_import_tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0xD020))
+                .get(Location::External {
+                    addr: Addr(0xD020),
+                    space: ExternalSpace::Base,
+                })
                 .and_then(|e| e.system_comment.as_deref())
                 .is_some(),
             "Ultimax CRT view must preserve VIC-II $D020 I/O comment"
@@ -3538,7 +3947,10 @@ mod cartridge_import_tests {
         assert!(
             state
                 .annotations
-                .get(Addr(0xFFD2))
+                .get(Location::External {
+                    addr: Addr(0xFFD2),
+                    space: ExternalSpace::Base,
+                })
                 .and_then(|e| e.system_comment.as_deref())
                 .is_some(),
             "regular .prg must load $FFD2 KERNAL comment"
@@ -3629,7 +4041,7 @@ mod cartridge_import_tests {
             .expect("C128 CBM .prg should load");
         let _ = fs::remove_file(&c128_prg_path);
 
-        assert_eq!(state.origin, Addr(0xC000));
+        assert_eq!(state.origin(), Addr(0xC000));
         assert_eq!(state.entry_point, Some(Addr(0xC000)));
         assert_eq!(state.import_profile, ImportProfile::C128FunctionRom);
         assert_eq!(state.settings.system, System::C128);
@@ -3656,7 +4068,7 @@ mod cartridge_import_tests {
             .expect("Plus/4 CBM .prg should load");
         let _ = fs::remove_file(&plus4_prg_path);
 
-        assert_eq!(state.origin, Addr(0x8000));
+        assert_eq!(state.origin(), Addr(0x8000));
         assert_eq!(state.entry_point, Some(Addr(0x8000)));
         assert_eq!(state.import_profile, ImportProfile::Plus4Cartridge);
         assert_eq!(state.settings.system, System::Plus4);
@@ -3679,7 +4091,7 @@ mod cartridge_import_tests {
             .load_file(&vic_bin_path)
             .expect("VIC-20 A0CBM .bin should load");
         let _ = fs::remove_file(&vic_bin_path);
-        assert_eq!(state.origin, Addr(0xA000));
+        assert_eq!(state.origin(), Addr(0xA000));
         assert_eq!(state.entry_point, Some(Addr(0xA009)));
         assert_eq!(state.import_profile, ImportProfile::Vic20A0Cbm);
         assert_eq!(state.settings.system, System::Vic20);
@@ -3693,7 +4105,7 @@ mod cartridge_import_tests {
         let kikstart = state
             .load_file(fixture_path("plus4_kikstart_8192.prg"))
             .expect("plus4_kikstart_8192.prg should load");
-        assert_eq!(state.origin, Addr(0x1000));
+        assert_eq!(state.origin(), Addr(0x1000));
         assert_eq!(kikstart.suggested_import_profile, ImportProfile::Standard);
         assert_eq!(kikstart.suggested_entry_point, None);
         assert_eq!(kikstart.cartridge_hint, None);
@@ -3720,7 +4132,7 @@ mod cartridge_import_tests {
         assert_eq!(basic_loaded.cartridge_hint, None);
 
         // 4. Corrupt VICE .crt after loading a valid file must preserve existing state
-        let saved_origin = state.origin;
+        let saved_origin = state.origin();
         let saved_len = state.raw_data.len();
         let corrupt_crt_path =
             env::temp_dir().join(format!("test_corrupt_vice_{}.crt", process::id()));
@@ -3728,7 +4140,7 @@ mod cartridge_import_tests {
             .expect("temp corrupt .crt should write");
         assert!(state.load_file(&corrupt_crt_path).is_err());
         let _ = fs::remove_file(&corrupt_crt_path);
-        assert_eq!(state.origin, saved_origin);
+        assert_eq!(state.origin(), saved_origin);
         assert_eq!(state.raw_data.len(), saved_len);
     }
 
@@ -3769,38 +4181,38 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xA004))
+                .get(loc(&state, 0xA004))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("A0CBM cartridge signature")
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xA000))
+                .get(&loc(&state, 0xA000))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_cold_vec"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xA002))
+                .get(&loc(&state, 0xA002))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_warm_vec"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xA004))
+                .get(&loc(&state, 0xA004))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_magic"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xA009))
+                .get(&loc(&state, 0xA009))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
         assert!(
             state
                 .labels
-                .get(&Addr(0xB48D))
+                .get(&loc(&state, 0xB48D))
                 .is_some_and(|v| v.iter().any(|l| l.name == "warm_start"))
         );
         assert_eq!(state.settings.enabled_features.get("KERNAL"), None);
@@ -3841,7 +4253,7 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xA004))
+                .get(loc(&state, 0xA004))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
@@ -3854,10 +4266,10 @@ mod cartridge_import_tests {
             EntryAnalysisMode::AnalyzeAndLabel,
             ImportProfile::Vic20A0Cbm,
         );
-        state.annotations.update(Addr(0xA020), |e| {
+        state.annotations.update(loc(&state, 0xA020), |e| {
             e.user_side_comment = Some("Unrelated user note".to_string());
         });
-        state.labels.remove(&Addr(0xA009));
+        state.labels.remove(&loc(&state, 0xA009));
 
         state.apply_import_context_with_profile(
             System::Vic20,
@@ -3872,14 +4284,14 @@ mod cartridge_import_tests {
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xA004))
+                .get(loc(&state, 0xA004))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
         assert_eq!(
             state
                 .annotations
-                .get(Addr(0xA020))
+                .get(loc(&state, 0xA020))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Unrelated user note")
         );
@@ -3926,38 +4338,38 @@ mod cartridge_import_tests {
         assert!(
             c128_state
                 .labels
-                .get(&Addr(0x8000))
+                .get(&loc(&c128_state, 0x8000))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
         assert!(
             c128_state
                 .labels
-                .get(&Addr(0x8003))
+                .get(&loc(&c128_state, 0x8003))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_warm_entry"))
         );
         assert!(
             c128_state
                 .labels
-                .get(&Addr(0x8006))
+                .get(&loc(&c128_state, 0x8006))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_id"))
         );
         assert!(
             c128_state
                 .labels
-                .get(&Addr(0x8007))
+                .get(&loc(&c128_state, 0x8007))
                 .is_some_and(|v| v.iter().any(|l| l.name == "cart_magic"))
         );
         assert_eq!(
             c128_state
                 .annotations
-                .get(Addr(0x8006))
+                .get(loc(&c128_state, 0x8006))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Autostart mode $01")
         );
         assert_eq!(
             c128_state
                 .annotations
-                .get(Addr(0x8007))
+                .get(loc(&c128_state, 0x8007))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("C128 CBM cartridge signature")
         );
@@ -3982,10 +4394,12 @@ mod cartridge_import_tests {
 
         // Fallback rollback on C128 preserves unrelated comment
         c128_state.raw_data[0x20] = 0x60;
-        c128_state.annotations.update(Addr(0x8020), |e| {
-            e.user_side_comment = Some("Keep me".to_string());
-        });
-        c128_state.labels.remove(&Addr(0x8000));
+        c128_state
+            .annotations
+            .update(loc(&c128_state, 0x8020), |e| {
+                e.user_side_comment = Some("Keep me".to_string());
+            });
+        c128_state.labels.remove(&loc(&c128_state, 0x8000));
         c128_state.apply_import_context_with_profile(
             System::C128,
             Addr(0x8000),
@@ -4000,21 +4414,21 @@ mod cartridge_import_tests {
         assert_eq!(
             c128_state
                 .annotations
-                .get(Addr(0x8006))
+                .get(loc(&c128_state, 0x8006))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
         assert_eq!(
             c128_state
                 .annotations
-                .get(Addr(0x8007))
+                .get(loc(&c128_state, 0x8007))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
         assert_eq!(
             c128_state
                 .annotations
-                .get(Addr(0x8020))
+                .get(loc(&c128_state, 0x8020))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Keep me")
         );
@@ -4094,14 +4508,14 @@ mod cartridge_import_tests {
         assert_eq!(
             p4_state
                 .annotations
-                .get(Addr(0x8006))
+                .get(loc(&p4_state, 0x8006))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Module ID $02")
         );
         assert_eq!(
             p4_state
                 .annotations
-                .get(Addr(0x8007))
+                .get(loc(&p4_state, 0x8007))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Plus/4 CBM cartridge signature")
         );
@@ -4128,10 +4542,10 @@ mod cartridge_import_tests {
 
         // Fallback rollback on Plus4Cartridge cleans 0..10 and both side comments
         p4_state.raw_data[0x20] = 0x60;
-        p4_state.annotations.update(Addr(0x8020), |e| {
+        p4_state.annotations.update(loc(&p4_state, 0x8020), |e| {
             e.user_side_comment = Some("Keep Plus/4 note".to_string());
         });
-        p4_state.labels.remove(&Addr(0x8000));
+        p4_state.labels.remove(&loc(&p4_state, 0x8000));
         p4_state.apply_import_context_with_profile(
             System::Plus4,
             Addr(0x8000),
@@ -4145,21 +4559,21 @@ mod cartridge_import_tests {
         assert_eq!(
             p4_state
                 .annotations
-                .get(Addr(0x8006))
+                .get(loc(&p4_state, 0x8006))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
         assert_eq!(
             p4_state
                 .annotations
-                .get(Addr(0x8007))
+                .get(loc(&p4_state, 0x8007))
                 .and_then(|e| e.user_side_comment.as_deref()),
             None
         );
         assert_eq!(
             p4_state
                 .annotations
-                .get(Addr(0x8020))
+                .get(loc(&p4_state, 0x8020))
                 .and_then(|e| e.user_side_comment.as_deref()),
             Some("Keep Plus/4 note")
         );
@@ -4199,7 +4613,7 @@ mod cartridge_import_tests {
         );
         let labels_at_8003 = guard_state
             .labels
-            .get(&Addr(0x8003))
+            .get(&loc(&guard_state, 0x8003))
             .expect("$8003 should have start label");
         assert!(labels_at_8003.iter().any(|l| l.name == "start"));
         assert!(
@@ -4222,5 +4636,438 @@ mod cartridge_import_tests {
                 "is_cartridge_import_batch must recognize {comment:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_reset_guards_clear_address_map_and_pre_label_xrefs() {
+        use crate::state::address_map::{AddressRegion, RegionId, RegionKind, TargetSpace};
+        use crate::state::types::{XRef, XRefKind};
+
+        fn seed_multi_region_state(state: &mut AppState) {
+            state.set_origin(Addr(0x0801));
+            state.raw_data = vec![0xEA; 16];
+            state.block_types = vec![BlockType::Code; 16];
+            let r1 = AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 10,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("Overlay".to_string()),
+                pre_label: Some("stub_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            };
+            state
+                .create_add_region_command(r1)
+                .expect("valid region")
+                .apply(state);
+            state.annotations.update(Location::Offset(0), |e| {
+                e.target_region = Some(TargetSpace::Region(RegionId(1)));
+            });
+            state.pre_label_xrefs.insert(
+                RegionId(1),
+                vec![XRef::new_with_offset(Addr(0x0801), 0, XRefKind::Read)],
+            );
+        }
+
+        // 1. reset_document_state clears address_map, pre_label_xrefs, and target_region pins
+        let mut s1 = AppState::new();
+        seed_multi_region_state(&mut s1);
+        s1.reset_document_state(None, None);
+        assert!(s1.address_map.regions().is_empty());
+        assert!(s1.pre_label_xrefs.is_empty());
+        assert!(s1.annotations.is_empty());
+
+        // 2. load_cartridge_view resets address_map, pre_label_xrefs, and target_region pins
+        let mut s2 = AppState::new();
+        seed_multi_region_state(&mut s2);
+        let cart_data = vec![0xEA; 16];
+        let view = CartridgeView {
+            label: "ROML".to_string(),
+            bank: 0,
+            chip_type: 0,
+            origin: 0x8000,
+            data: cart_data.clone(),
+            is_boot_view: true,
+            detection: cartridge::detect_at_origin(&cart_data, Addr(0x8000)),
+        };
+        s2.load_cartridge_view(&view, None)
+            .expect("cartridge view loads cleanly");
+        assert_eq!(s2.origin(), Addr(0x8000));
+        assert_eq!(s2.address_map.base_origin, Addr(0x8000));
+        assert!(s2.address_map.regions().is_empty());
+        assert!(s2.pre_label_xrefs.is_empty());
+        assert!(
+            s2.annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.target_region)
+                .is_none()
+        );
+
+        // 3. apply_unpack_result_with_mode resets address_map, pre_label_xrefs, and target_region pins
+        let mut s3 = AppState::new();
+        seed_multi_region_state(&mut s3);
+        let unpack = UnpackResult {
+            data: vec![0xA9, 0x01, 0x60, 0xEA],
+            start_addr: 0x080D,
+            end_addr: 0x0810,
+            entry_point: 0x080D,
+            dep_addr: 0x0334,
+            instructions_executed: 42,
+            packer: Some("byte_boozer2"),
+            packer_name: Some("ByteBoozer 2.0".to_string()),
+            report: UnpackReport {
+                exit_reason: ExitReason::WrittenCodeReached { pc: 0x080D },
+                find_depacker_instructions: 10,
+                decompress_instructions: 32,
+                start_source: BoundSource::WriteDiff,
+                end_source: BoundSource::PointerAfterRun { addr: 0x00AE },
+                entry_source: BoundSource::ExitPc,
+                trace_tail: Vec::new(),
+            },
+        };
+        s3.apply_unpack_result_with_mode(&unpack, EntryAnalysisMode::AnalyzeAndLabel);
+        assert_eq!(s3.origin(), Addr(unpack.start_addr));
+        assert_eq!(s3.address_map.base_origin, Addr(unpack.start_addr));
+        assert!(s3.address_map.regions().is_empty());
+        assert!(s3.pre_label_xrefs.is_empty());
+        assert!(
+            s3.annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.target_region)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_dis65_negative_and_oob_user_labels_to_external() {
+        use crate::utils;
+
+        let binary_data = vec![0xEA; 32];
+        let crc = utils::calculate_crc32(&binary_data);
+        let temp_dir = std::env::temp_dir();
+        let bin_path = temp_dir.join("r2000_dis65_ext_labels_test");
+        let dis65_path = temp_dir.join("r2000_dis65_ext_labels_test.dis65");
+        fs::write(&bin_path, &binary_data).expect("write binary");
+
+        let dis65 = format!(
+            "### 6502bench SourceGen dis65 v1.0 ###\n\
+{{\n\
+  \"_ContentVersion\": 5,\n\
+  \"FileDataLength\": 32,\n\
+  \"FileDataCrc32\": {crc},\n\
+  \"ProjectProps\": {{ \"CpuName\": \"6502\" }},\n\
+  \"AddressMap\": [{{ \"Offset\": 0, \"Addr\": 2048 }}],\n\
+  \"TypeHints\": [{{ \"Low\": 0, \"High\": 31, \"Hint\": \"Code\" }}],\n\
+  \"Comments\": {{}},\n\
+  \"LongComments\": {{}},\n\
+  \"UserLabels\": {{\n\
+    \"-1\": {{ \"Label\": \"CHROUT\", \"Value\": 65490, \"Source\": \"User\", \"Type\": \"Subroutine\" }},\n\
+    \"99999\": {{ \"Label\": \"BORDER\", \"Value\": 53280, \"Source\": \"User\", \"Type\": \"GlobalAddr\" }},\n\
+    \"16\": {{ \"Label\": \"in_bounds\", \"Value\": 2064, \"Source\": \"User\", \"Type\": \"GlobalAddr\" }}\n\
+  }}\n\
+}}"
+        );
+        fs::write(&dis65_path, dis65).expect("write dis65");
+
+        let mut state = AppState::new();
+        state
+            .load_dis65_project(&dis65_path)
+            .expect("load_dis65_project should succeed");
+
+        assert!(
+            state
+                .labels
+                .get(&Location::external_base(Addr(0xFFD2)))
+                .is_some_and(|v| v.iter().any(|l| l.name == "CHROUT")),
+            "Negative-offset label '-1' must attach to External Base $FFD2"
+        );
+        assert!(
+            state
+                .labels
+                .get(&Location::external_base(Addr(0xD020)))
+                .is_some_and(|v| v.iter().any(|l| l.name == "BORDER")),
+            "Out-of-bounds label '99999' must attach to External Base $D020"
+        );
+        assert!(
+            state
+                .labels
+                .get(&Location::Offset(16))
+                .is_some_and(|v| v.iter().any(|l| l.name == "in_bounds")),
+            "In-bounds label '16' must attach to Location::Offset(16)"
+        );
+
+        let _ = fs::remove_file(bin_path);
+        let _ = fs::remove_file(dis65_path);
+    }
+
+    #[test]
+    fn test_dis65_local_or_global_addr_scoped_to_region() {
+        use super::super::types::LabelType;
+        use crate::utils;
+
+        let mut binary_data = vec![0xEA; 48];
+        // R1 [16, 32) @ $0334: at offset 24 ($033C), BNE $0342 (D0 04 -> target offset 30)
+        binary_data[24] = 0xD0;
+        binary_data[25] = 0x04;
+        let crc = utils::calculate_crc32(&binary_data);
+
+        let temp_dir = std::env::temp_dir();
+        let bin_path = temp_dir.join("r2000_dis65_scoped_local_test");
+        let dis65_path = temp_dir.join("r2000_dis65_scoped_local_test.dis65");
+        fs::write(&bin_path, &binary_data).expect("write binary");
+
+        let dis65 = format!(
+            "### 6502bench SourceGen dis65 v1.0 ###\n\
+{{\n\
+  \"_ContentVersion\": 5,\n\
+  \"FileDataLength\": 48,\n\
+  \"FileDataCrc32\": {crc},\n\
+  \"ProjectProps\": {{ \"CpuName\": \"6502\" }},\n\
+  \"AddressMap\": [\n\
+    {{ \"Offset\": 0, \"Addr\": 2048, \"Length\": -1 }},\n\
+    {{ \"Offset\": 16, \"Addr\": 820, \"Length\": 16 }},\n\
+    {{ \"Offset\": 32, \"Addr\": 820, \"Length\": 16 }}\n\
+  ],\n\
+  \"TypeHints\": [{{ \"Low\": 0, \"High\": 47, \"Hint\": \"Code\" }}],\n\
+  \"Comments\": {{}},\n\
+  \"LongComments\": {{}},\n\
+  \"UserLabels\": {{\n\
+    \"28\": {{ \"Label\": \"c_r1\", \"Value\": 832, \"Source\": \"User\", \"Type\": \"LocalOrGlobalAddr\" }},\n\
+    \"30\": {{ \"Label\": \"l_r1\", \"Value\": 834, \"Source\": \"User\", \"Type\": \"NonUniqueLocalAddr\" }},\n\
+    \"44\": {{ \"Label\": \"c_r2\", \"Value\": 832, \"Source\": \"User\", \"Type\": \"LocalOrGlobalAddr\" }},\n\
+    \"46\": {{ \"Label\": \"l_r2\", \"Value\": 834, \"Source\": \"User\", \"Type\": \"NonUniqueLocalAddr\" }}\n\
+  }}\n\
+}}"
+        );
+        fs::write(&dis65_path, dis65).expect("write dis65");
+
+        let mut state = AppState::new();
+        state
+            .load_dis65_project(&dis65_path)
+            .expect("load_dis65_project should succeed");
+
+        // c_r1 lies between R1's branch (24) and l_r1 (30) inside R1 -> stays LocalUserDefined
+        let r1_cand = state
+            .labels
+            .get(&Location::Offset(28))
+            .and_then(|v| v.first())
+            .expect("c_r1 label must exist");
+        assert_eq!(
+            r1_cand.label_type,
+            LabelType::LocalUserDefined,
+            "R1 candidate crossed by R1 branch must remain LocalUserDefined"
+        );
+
+        // c_r2 is inside R2 (32..48) with no R2 branch crossing it -> must demote to UserDefined
+        let r2_cand = state
+            .labels
+            .get(&Location::Offset(44))
+            .and_then(|v| v.first())
+            .expect("c_r2 label must exist");
+        assert_eq!(
+            r2_cand.label_type,
+            LabelType::UserDefined,
+            "R2 candidate must be demoted to Global UserDefined without R1 bleed"
+        );
+
+        let _ = fs::remove_file(bin_path);
+        let _ = fs::remove_file(dis65_path);
+    }
+
+    #[test]
+    fn test_dis65_skips_user_labels_in_non_addressable_region_and_vice_skips_pre_label() {
+        use crate::state::{AddressRegion, RegionId, RegionKind};
+        use crate::utils;
+
+        let dir = std::env::temp_dir();
+        let bin_path = dir.join("test_na_skip_vice_prelabel");
+        let dis65_path = dir.join("test_na_skip_vice_prelabel.dis65");
+        let raw = vec![0xEA; 32];
+        fs::write(&bin_path, &raw).expect("write bin");
+        let crc = utils::calculate_crc32(&raw);
+
+        let dis65 = format!(
+            "### 6502bench SourceGen dis65 v1.0 ###\n\
+{{\n\
+  \"_ContentVersion\": 5,\n\
+  \"FileDataLength\": 32,\n\
+  \"FileDataCrc32\": {crc},\n\
+  \"ProjectProps\": {{ \"CpuName\": \"6502\" }},\n\
+  \"AddressMap\": [\n\
+    {{ \"Offset\": 0, \"Addr\": 2048, \"Length\": -1 }},\n\
+    {{ \"Offset\": 16, \"Addr\": -2, \"Length\": 8 }}\n\
+  ],\n\
+  \"TypeHints\": [{{ \"Low\": 0, \"High\": 31, \"Hint\": \"Code\" }}],\n\
+  \"Comments\": {{}},\n\
+  \"LongComments\": {{}},\n\
+  \"UserLabels\": {{\n\
+    \"2\": {{ \"Label\": \"base_lbl\", \"Value\": 2050, \"Source\": \"User\", \"Type\": \"GlobalAddr\" }},\n\
+    \"18\": {{ \"Label\": \"na_lbl\", \"Value\": 0, \"Source\": \"User\", \"Type\": \"GlobalAddr\" }}\n\
+  }}\n\
+}}"
+        );
+        fs::write(&dis65_path, dis65).expect("write dis65");
+
+        let mut state = AppState::new();
+        state
+            .load_dis65_project(&dis65_path)
+            .expect("load_dis65_project should succeed");
+        assert_eq!(state.address_map.offset_to_addr(18), None);
+        assert!(state.labels.contains_key(&Location::Offset(2)));
+        assert!(
+            !state.labels.contains_key(&Location::Offset(18)),
+            "UserLabel inside NonAddressable region must be skipped on .dis65 load"
+        );
+
+        let _ = fs::remove_file(bin_path);
+        let _ = fs::remove_file(dis65_path);
+
+        // Verify import_vice_labels skips labels colliding with any region's `pre_label`.
+        let mut vice_state = AppState::new();
+        vice_state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load bin");
+        vice_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 8,
+                file_end: 16,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: Some("my_pre".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add region")
+            .apply(&mut vice_state);
+
+        let vice_path = dir.join("test_vice_prelabel_skip.vs");
+        fs::write(&vice_path, "al C:0808 .my_pre\nal C:0802 .good_lbl\n")
+            .expect("write vice labels");
+        vice_state
+            .import_vice_labels(&vice_path)
+            .expect("import_vice_labels should succeed");
+        let _ = fs::remove_file(&vice_path);
+
+        assert!(
+            !vice_state
+                .labels
+                .values()
+                .flatten()
+                .any(|l| l.name == "my_pre"),
+            "VICE label colliding with region pre_label must be skipped"
+        );
+        assert!(
+            vice_state
+                .labels
+                .get(&Location::Offset(2))
+                .is_some_and(|v| v.iter().any(|l| l.name == "good_lbl"))
+        );
+
+        // Verify export -> import roundtrip does NOT duplicate labels in `disallow_inward` host overlays.
+        use super::super::address_map::TargetSpace;
+        use super::super::project::ProjectSaveContext;
+        use super::super::types::{GlobalConfigUpdate, LabelLocality};
+
+        let mut asym_state = AppState::new();
+        asym_state
+            .load_binary(Addr(0x0800), vec![0xEA; 32])
+            .expect("load asym");
+        asym_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0x10,
+                file_end: 0x20,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: true,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut asym_state);
+        asym_state
+            .create_set_user_label_command_at(
+                Location::Offset(0x10),
+                "stub_entry",
+                LabelLocality::Global,
+            )
+            .expect("label stub_entry")
+            .apply(&mut asym_state);
+        let roundtrip_vice = dir.join("test_vice_inward_overlay.vs");
+        asym_state
+            .export_vice_labels(&roundtrip_vice)
+            .expect("export vice labels");
+        asym_state
+            .import_vice_labels(&roundtrip_vice)
+            .expect("re-import vice labels");
+        let _ = fs::remove_file(&roundtrip_vice);
+        assert!(
+            !asym_state
+                .labels
+                .contains_key(&Location::external_base(Addr(0x0334))),
+            "re-imported disallow_inward overlay label must not duplicate as External(Base)"
+        );
+        assert!(
+            asym_state
+                .labels
+                .get(&Location::Offset(0x10))
+                .is_some_and(|v| v.iter().any(|l| l.name == "stub_entry")),
+            "overlay label must remain anchored at Location::Offset(0x10)"
+        );
+
+        // Verify v2 `load_project` sanitizes out-of-bounds/cross-region scopes and dangling RegionIds.
+        let mut dirty_proj = AppState::new();
+        dirty_proj
+            .load_binary(Addr(0x0800), vec![0xEA; 12])
+            .expect("load dirty");
+        dirty_proj
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 6,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut dirty_proj);
+        dirty_proj.annotations.update(Location::Offset(0), |e| {
+            e.scope = Some(8); // crosses into R1!
+            e.target_region = Some(TargetSpace::Region(RegionId(99))); // nonexistent region
+        });
+        let dirty_path = dir.join("test_dirty_v2_sanitize.regen2000proj");
+        dirty_proj.project_path = Some(dirty_path.clone());
+        dirty_proj
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+            .expect("save dirty project");
+        let mut reloaded = AppState::new();
+        reloaded
+            .load_project(&dirty_path)
+            .expect("load sanitized project");
+        let _ = fs::remove_file(&dirty_path);
+        assert!(
+            reloaded.annotations.scopes().is_empty(),
+            "cross-region v2 scope must be stripped on load"
+        );
+        assert!(
+            reloaded
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.target_region)
+                .is_none(),
+            "dangling target_region must be cleared on load"
+        );
     }
 }

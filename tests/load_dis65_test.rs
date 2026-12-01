@@ -70,10 +70,12 @@ mod tests {
         );
 
         // Verify origin
-        assert_eq!(app_state.origin.0, 4096);
+        assert_eq!(app_state.origin().0, 4096);
 
         // Verify labels
-        let label = app_state.labels.get(&Addr(4146));
+        let label = app_state
+            .labels
+            .get(&app_state.addr_to_location_fallback(Addr(4146)));
         assert!(label.is_some());
         let label = label.unwrap();
         assert_eq!(label.first().unwrap().name, "my_label");
@@ -81,7 +83,7 @@ mod tests {
         // Verify side comments
         let comment = app_state
             .annotations
-            .get(Addr(4106))
+            .get(app_state.addr_to_location_fallback(Addr(4106)))
             .and_then(|e| e.user_side_comment.as_deref());
         assert!(comment.is_some());
         assert_eq!(comment.unwrap(), "Test comment");
@@ -131,16 +133,16 @@ mod tests {
 
         let res = app_state.load_file(dis65_path.clone());
 
-        let dispatch_addr = Addr(7536);
-        let loop_addr = Addr(7538);
+        let dispatch_loc = app_state.addr_to_location_fallback(Addr(7536));
+        let loop_loc = app_state.addr_to_location_fallback(Addr(7538));
 
-        println!("Labels at 7536: {:?}", app_state.labels.get(&dispatch_addr));
-        println!("Labels at 7538: {:?}", app_state.labels.get(&loop_addr));
+        println!("Labels at 7536: {:?}", app_state.labels.get(&dispatch_loc));
+        println!("Labels at 7538: {:?}", app_state.labels.get(&loop_loc));
         println!(
             "Xrefs to 7536: {:?}",
-            app_state.cross_refs.get(&dispatch_addr)
+            app_state.cross_refs.get(&dispatch_loc)
         );
-        println!("Xrefs to 7538: {:?}", app_state.cross_refs.get(&loop_addr));
+        println!("Xrefs to 7538: {:?}", app_state.cross_refs.get(&loop_loc));
 
         assert!(
             res.is_ok(),

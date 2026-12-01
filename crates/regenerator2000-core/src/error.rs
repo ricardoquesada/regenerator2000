@@ -1,6 +1,6 @@
 //! Domain error types for `regenerator2000-core`.
 
-use crate::state::Addr;
+use crate::state::{Addr, AddressMapError};
 pub use regenerator2000_unpacker::UnpackError;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,10 @@ pub enum CoreError {
     /// Represents a project file persistence failure (`.regen2000proj`).
     #[error("Project file error: {0}")]
     Project(#[from] ProjectError),
+
+    /// Represents an invalid [`AddressMap`](crate::state::AddressMap) or region edit.
+    #[error("Address map error: {0}")]
+    AddressMap(#[from] AddressMapError),
 
     /// Represents a parse failure with a format identifier and message.
     #[error("Parse failure ({format}): {message}")]

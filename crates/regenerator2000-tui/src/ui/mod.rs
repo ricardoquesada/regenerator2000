@@ -4,6 +4,7 @@
 //! Overlays active menu popups and modal [`widget::Widget`] dialogs on top.
 
 pub(crate) mod dialog_about;
+pub(crate) mod dialog_address_region;
 pub(crate) mod dialog_apply_enum;
 pub(crate) mod dialog_bookmarks;
 pub(crate) mod dialog_comment;
@@ -24,6 +25,7 @@ pub(crate) mod dialog_label;
 pub(crate) mod dialog_manage_enums;
 pub(crate) mod dialog_open_recent;
 pub(crate) mod dialog_prompt;
+pub(crate) mod dialog_scope;
 pub(crate) mod dialog_search;
 pub(crate) mod dialog_settings;
 pub(crate) mod dialog_symbolic_offset;

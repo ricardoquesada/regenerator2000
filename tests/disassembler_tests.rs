@@ -2,7 +2,9 @@
 
 use regenerator2000_core::disassembler::{Disassembler, DisassemblyLine};
 use regenerator2000_core::state::Addr;
-use regenerator2000_core::state::{AnnotationManager, Assembler, BlockType, DocumentSettings};
+use regenerator2000_core::state::{
+    AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
@@ -1493,7 +1495,11 @@ fn test_side_comment_propagation_suppressed_for_code() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.user_side_comment = Some(c.clone()));
+                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
+                    Some(o) if o < data.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
             }
             ann
         },
@@ -1524,7 +1530,11 @@ fn test_side_comment_propagation_suppressed_for_code() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.user_side_comment = Some(c.clone()));
+                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
+                    Some(o) if o < full_data.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
             }
             ann
         },
@@ -1562,7 +1572,11 @@ fn test_side_comment_propagation_allowed_for_data() {
             let mut ann = AnnotationManager::default();
             let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
             for (a, c) in m {
-                ann.update(*a, |e| e.user_side_comment = Some(c.clone()));
+                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
+                    Some(o) if o < data.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
             }
             ann
         },
@@ -1811,7 +1825,11 @@ fn test_inverted_binary_format() {
                 regenerator2000_core::state::ImmediateFormat,
             > = &immediate_value_formats;
             for (a, f) in m {
-                ann.update(*a, |e| e.immediate_format = Some(*f));
+                let loc = match a.0.checked_sub(origin.0).map(usize::from) {
+                    Some(o) if o < code.len() => Location::Offset(o),
+                    _ => Location::external_base(*a),
+                };
+                ann.update(loc, |e| e.immediate_format = Some(*f));
             }
             ann
         },
@@ -2018,7 +2036,9 @@ fn test_bytes_per_line() {
 
 #[test]
 fn test_symbolic_offset_target_side_comment_fallback() {
-    use regenerator2000_core::state::{Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset};
+    use regenerator2000_core::state::{
+        Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
+    };
 
     let settings = DocumentSettings {
         assembler: Assembler::Tass64,
@@ -2057,29 +2077,29 @@ fn test_symbolic_offset_target_side_comment_fallback() {
     ];
 
     let mut ann = AnnotationManager::default();
-    ann.update(Addr(0x00FB), |e| {
+    ann.update(Location::external_base(Addr(0x00FB)), |e| {
         e.user_side_comment = Some("16-bit screen pointer".to_string());
     });
-    ann.update(Addr(0x00FC), |e| {
+    ann.update(Location::external_base(Addr(0x00FC)), |e| {
         e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
             offset: 1,
             radix: OffsetRadix::Decimal,
         });
     });
-    ann.update(Addr(0xC100), |e| {
+    ann.update(Location::external_base(Addr(0xC100)), |e| {
         e.user_side_comment = Some("Dispatch handler".to_string());
     });
-    ann.update(Addr(0x1002), |e| {
+    ann.update(Location::Offset(2), |e| {
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0xC100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
             offset: -1,
             radix: OffsetRadix::Decimal,
         });
     });
-    ann.update(Addr(0x1004), |e| {
+    ann.update(Location::Offset(4), |e| {
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0xC100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
             offset: -1,
             radix: OffsetRadix::Decimal,
         });
@@ -2108,10 +2128,10 @@ fn test_symbolic_offset_target_side_comment_fallback() {
     assert_eq!(lines[3].comment, "Dispatch handler");
 
     // 2. When effective_addr has its own target comment, effective_addr's comment wins!
-    ann.update(Addr(0x00FC), |e| {
+    ann.update(Location::external_base(Addr(0x00FC)), |e| {
         e.user_side_comment = Some("Pointer high byte override".to_string());
     });
-    ann.update(Addr(0xC0FF), |e| {
+    ann.update(Location::external_base(Addr(0xC0FF)), |e| {
         e.user_side_comment = Some("RTS minus one override".to_string());
     });
     let lines_override = disassembler.disassemble(
@@ -2135,12 +2155,13 @@ fn test_symbolic_offset_target_side_comment_fallback() {
 fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and_address_offset_set()
  {
     use regenerator2000_core::state::{
-        AppState, Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset,
+        AppState, Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset,
+        SymbolicOffsetBase,
     };
 
     let mut state = AppState::new();
     state.settings.auto_analyze = false;
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     // $1000..=$1002: JMP $1005 (4C 05 10)
     // $1003: DataByte ($AA)
     // $1004: DataByte ($BB)
@@ -2154,11 +2175,11 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         BlockType::DataByte,
         BlockType::Code,
     ];
-    state.splitters.insert(Addr(0x1004));
+    state.splitters.insert(Location::Offset(4));
 
     // Pre-existing Auto labels at $1001 (mid-instruction) and $1004 (body data line)
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![Label {
             name: "entry".to_string(),
             kind: LabelKind::User,
@@ -2166,7 +2187,7 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         }],
     );
     state.labels.insert(
-        Addr(0x1001),
+        Location::Offset(1),
         vec![Label {
             name: "a_1001".to_string(),
             kind: LabelKind::Auto,
@@ -2174,7 +2195,7 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         }],
     );
     state.labels.insert(
-        Addr(0x1003),
+        Location::Offset(3),
         vec![Label {
             name: "struct_base".to_string(),
             kind: LabelKind::User,
@@ -2182,7 +2203,7 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         }],
     );
     state.labels.insert(
-        Addr(0x1004),
+        Location::Offset(4),
         vec![Label {
             name: "f_1004".to_string(),
             kind: LabelKind::Auto,
@@ -2191,16 +2212,16 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
     );
 
     // Apply Tier 2 address_offset on $1001 and $1004 without running analyze()
-    state.annotations.update(Addr(0x1001), |e| {
+    state.annotations.update(Location::Offset(1), |e| {
         e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x1000),
+            base: SymbolicOffsetBase::Location(Location::Offset(0)),
             offset: 1,
             radix: OffsetRadix::Decimal,
         });
     });
-    state.annotations.update(Addr(0x1004), |e| {
+    state.annotations.update(Location::Offset(4), |e| {
         e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x1003),
+            base: SymbolicOffsetBase::Location(Location::Offset(3)),
             offset: 1,
             radix: OffsetRadix::Decimal,
         });

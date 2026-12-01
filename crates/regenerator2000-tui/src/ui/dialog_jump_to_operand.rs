@@ -137,11 +137,24 @@ impl JumpToOperandDialog {
         self.select_index(self.selected_index.saturating_sub(step));
     }
 
-    /// Returns [`AppAction::NavigateToAddress`] for [`Self::selected_index`], or closes if empty.
+    /// Returns [`AppAction::JumpToPreLabel`], [`AppAction::JumpToLocation`], or
+    /// [`AppAction::NavigateToAddress`] for `target`.
+    #[must_use]
+    fn action_for_target(target: &OperandJumpTarget) -> AppAction {
+        if let Some(rid) = target.target_pre_label {
+            AppAction::JumpToPreLabel(rid)
+        } else if let Some(loc) = target.target_location {
+            AppAction::JumpToLocation(loc)
+        } else {
+            AppAction::NavigateToAddress(target.target_address)
+        }
+    }
+
+    /// Returns [`WidgetResult::Action`] for [`Self::selected_index`], or closes if empty.
     #[must_use]
     fn confirm_selected(&self) -> WidgetResult {
         if let Some(target) = self.targets.get(self.selected_index) {
-            WidgetResult::Action(AppAction::NavigateToAddress(target.target_address))
+            WidgetResult::Action(Self::action_for_target(target))
         } else {
             WidgetResult::Close
         }
@@ -453,7 +466,7 @@ impl Widget for JumpToOperandDialog {
             KeyCode::Char(c @ '1'..='9') if key.modifiers.is_empty() => {
                 let idx = (c as usize) - ('1' as usize);
                 if let Some(target) = self.targets.get(idx) {
-                    WidgetResult::Action(AppAction::NavigateToAddress(target.target_address))
+                    WidgetResult::Action(Self::action_for_target(target))
                 } else {
                     // Leave the modal open when the pressed digit exceeds `targets.len()`.
                     WidgetResult::Handled
@@ -497,9 +510,9 @@ impl Widget for JumpToOperandDialog {
                     let rel_row = usize::from(mouse.row.saturating_sub(list_area.y));
                     let clicked_idx = self.list_state.borrow().offset().saturating_add(rel_row);
                     if let Some(target) = self.targets.get(clicked_idx) {
-                        let addr = target.target_address;
+                        let action = Self::action_for_target(target);
                         self.select_index(clicked_idx);
-                        return WidgetResult::Action(AppAction::NavigateToAddress(addr));
+                        return WidgetResult::Action(action);
                     }
                 }
                 WidgetResult::Handled

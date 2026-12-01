@@ -7,7 +7,7 @@ use crate::assets;
 use crate::commands::Command;
 use crate::cpu::AddressingMode;
 use crate::disassembler::symbols;
-use crate::disassembler::{DisassemblyLine, resolve_label};
+use crate::disassembler::{DisassemblyLine, DisassemblyLineKind, resolve_label};
 use crate::event::{CoreEvent, DialogType};
 use crate::navigation::{
     active_pane_byte_offset_range, line_byte_offset_range, slice_byte_offset_range,
@@ -16,11 +16,14 @@ use crate::state::actions::AppAction;
 use crate::state::app_state::SymbolicBaseCache;
 use crate::state::types::CommentKind;
 use crate::state::{
-    Addr, AddrSpan, AppState, BlockItem, BlockType, ImmediateFormat, LabelKind, LabelLocality,
-    LabelType, OffsetAddressing, OffsetRadix, OperandTargetSite, SymbolicOffset,
+    AddScopeCommand, Addr, AddressMapError, AddressRegion, AppState, BlockItem, BlockType,
+    ExternalSpace, ImmediateFormat, LabelKind, LabelLocality, LabelType, Location,
+    OffsetAddressing, OffsetRadix, OffsetSpan, OperandTargetSite, RegionId, RegionKind,
+    ResolutionTarget, ScopeLabelUpdate, SymbolicOffset, SymbolicOffsetBase, SymbolicOffsetUpdate,
+    TargetSpace, UpdateScopeCommand,
 };
 use crate::view_state::ActivePane;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// Handler for disassembly manipulation actions.
@@ -35,19 +38,47 @@ impl DisassemblyActionHandler {
     }
 }
 
-/// Applies `block_cmd`, records the pre-command analysis snapshot, rebuilds disassembly, and pushes a batch command.
-fn apply_block_command_with_analysis(state: &mut AppState, block_cmd: Command) {
-    let old_labels = state.labels.clone();
-    let old_cross_refs = state.cross_refs.clone();
-    block_cmd.apply(state);
-    let analysis_cmd = Command::SetAnalysisData {
-        labels: state.labels.clone(),
-        cross_refs: state.cross_refs.clone(),
-        old_labels,
-        old_cross_refs,
+/// Opens the side or line comment dialog when the cursor sits on an addressable row or equate.
+fn handle_comment_dialog(ctx: &mut ActionContext<'_>, kind: CommentKind) {
+    let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
+        return;
     };
-    state.disassemble();
-    state.push_command(Command::Batch(vec![analysis_cmd, block_cmd]));
+    if (line.file_offset.is_none() && line.external_label_address.is_none())
+        || matches!(
+            line.kind,
+            DisassemblyLineKind::RegionStart(_)
+                | DisassemblyLineKind::RegionEnd(_)
+                | DisassemblyLineKind::PreLabel(_)
+                | DisassemblyLineKind::HeaderComment
+        )
+    {
+        return;
+    }
+    let address = if ctx.state.is_line_non_addressable(line) {
+        line.file_offset
+            .map_or(line.address, |off| ctx.state.address_map.physical_addr(off))
+    } else {
+        line.address
+    };
+    let loc = ctx.state.line_location(line);
+    let current = ctx.state.annotations.get(loc).and_then(|e| match kind {
+        CommentKind::Side => e.user_side_comment.clone(),
+        CommentKind::Line => e.user_line_comment.clone(),
+    });
+    let kind_label = match kind {
+        CommentKind::Side => "Side",
+        CommentKind::Line => "Line",
+    };
+    ctx.events
+        .push(CoreEvent::DialogRequested(DialogType::Comment {
+            address,
+            location: loc,
+            current,
+            kind,
+        }));
+    ctx.events.push(CoreEvent::StatusMessage(format!(
+        "Edit {kind_label} Comment at ${address:04X}"
+    )));
 }
 
 /// Applies `new_type` to the active selection or focused item in the active pane.
@@ -80,14 +111,14 @@ fn apply_block_type(ctx: &mut ActionContext<'_>, new_type: BlockType) {
         ActivePane::Blocks => {
             let blocks = ctx.state.blocks_view_items();
             let idx = ctx.view.blocks_selected_index.unwrap_or(0);
-            if let Some(BlockItem::Block { start, end, .. }) = blocks.get(idx)
-                && !ctx.state.is_external(*start)
-                && !ctx.state.is_external(*end)
+            if let Some(&BlockItem::Block {
+                file_start,
+                file_end,
+                ..
+            }) = blocks.get(idx)
             {
-                let start_offset = start.offset_from(ctx.state.origin);
-                let end_offset = end.offset_from(ctx.state.origin);
-                (start_offset <= end_offset && end_offset < ctx.state.raw_data.len())
-                    .then_some(start_offset..(end_offset + 1))
+                (file_start <= file_end && file_end < ctx.state.raw_data.len())
+                    .then_some(file_start..(file_end + 1))
             } else {
                 None
             }
@@ -126,7 +157,7 @@ fn apply_block_type(ctx: &mut ActionContext<'_>, new_type: BlockType) {
     };
 
     ctx.preserve_cursor(|c| {
-        apply_block_command_with_analysis(c.state, cmd1);
+        c.state.apply_block_command_with_analysis(cmd1);
         // Clear visual mode and every pane selection anchor after conversion.
         c.view.clear_all_selections();
     });
@@ -138,10 +169,11 @@ fn apply_block_type(ctx: &mut ActionContext<'_>, new_type: BlockType) {
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Returns `true` if `line` represents in-range binary content that can anchor a lexical scope.
+/// Returns `true` if `line` represents addressable binary content that can anchor a lexical scope.
 fn is_scope_content_line(state: &AppState, line: &DisassemblyLine) -> bool {
     line.external_label_address.is_none()
-        && !state.is_external(line.address)
+        && line.file_offset.is_some()
+        && !state.is_line_non_addressable(line)
         && (!line.bytes.is_empty() || line.is_collapsed)
 }
 
@@ -160,101 +192,102 @@ fn handle_add_scope(ctx: &mut ActionContext<'_>) {
                 let start = slice
                     .iter()
                     .find(|l| is_scope_content_line(ctx.state, l))
-                    .map(|l| l.address)?;
+                    .and_then(|l| l.file_offset)?;
                 let end = slice
                     .iter()
                     .rev()
                     .find(|l| is_scope_content_line(ctx.state, l))
-                    .map(|l| l.address)?;
+                    .and_then(|l| l.file_offset)?;
                 (start <= end).then_some((start, end))
             })
-    } else if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
+    } else {
+        if let Some(scope_span) = active_scope_at_cursor(ctx) {
+            let start_addr = ctx
+                .state
+                .address_map
+                .offset_to_addr(scope_span.start)
+                .unwrap_or_else(|| ctx.state.address_map.physical_addr(scope_span.start));
+            let end_addr = ctx
+                .state
+                .address_map
+                .offset_to_addr(scope_span.end)
+                .unwrap_or_else(|| ctx.state.address_map.physical_addr(scope_span.end));
+            let initial_label = ctx
+                .state
+                .labels
+                .get(&Location::Offset(scope_span.start))
+                .and_then(|labels| labels.first())
+                .map(|l| l.name.clone())
+                .unwrap_or_default();
+            ctx.events
+                .push(CoreEvent::DialogRequested(DialogType::Scope {
+                    start_offset: scope_span.start,
+                    start_addr,
+                    end_addr,
+                    initial_label,
+                }));
+            ctx.events
+                .push(CoreEvent::StatusMessage("Edit Routine (Scope)".to_string()));
+            return;
+        }
+        let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
+            return;
+        };
         if !is_scope_content_line(ctx.state, line) {
             return;
         }
-        let start_addr = line.address;
-        let in_existing_scope = ctx
-            .state
-            .annotations
-            .scopes()
-            .iter()
-            .any(|(&s, &e)| start_addr >= s && start_addr <= e);
-
-        if in_existing_scope {
-            ctx.events.push(CoreEvent::StatusMessage(
-                "Scope already exists at target position".to_string(),
-            ));
+        let Some(start_off) = line.file_offset else {
             return;
-        }
+        };
 
-        let mut end_addr = start_addr;
-        for line in &ctx.state.disassembly[ctx.view.cursor_index..] {
-            if line.address > start_addr
-                && let Some(op) = &line.opcode
+        let start_region = ctx
+            .state
+            .address_map
+            .region_at_offset(start_off)
+            .map(|r| r.id);
+        let mut end_off = start_off;
+        for cand in &ctx.state.disassembly[ctx.view.cursor_index..] {
+            let Some(cand_off) = cand.file_offset else {
+                continue;
+            };
+            if ctx.state.is_line_non_addressable(cand) {
+                break;
+            }
+            if ctx
+                .state
+                .address_map
+                .region_at_offset(cand_off)
+                .map(|r| r.id)
+                != start_region
+            {
+                break;
+            }
+            if cand_off > start_off
+                && let Some(op) = &cand.opcode
                 && matches!(op.mnemonic, "RTS" | "RTI" | "JMP")
             {
-                end_addr = line.address;
+                end_off = cand_off;
                 break;
             }
         }
-        Some((start_addr, end_addr))
-    } else {
-        None
+        Some((start_off, end_off))
     };
 
-    if let Some((start_addr, end_addr)) = scope_range {
-        if start_addr > end_addr
-            || ctx.state.is_external(start_addr)
-            || ctx.state.is_external(end_addr)
-        {
-            return;
-        }
-
-        let overlaps = ctx
-            .state
-            .annotations
-            .scopes()
-            .iter()
-            .any(|(&s, &e)| !(end_addr < s || start_addr > e));
-
-        if overlaps {
-            ctx.events.push(CoreEvent::StatusMessage(
-                "New scope overlaps with an existing scope".to_string(),
-            ));
-            return;
-        }
-
-        let has_label = ctx
-            .state
-            .labels
-            .get(&start_addr)
-            .is_some_and(|v| !v.is_empty());
-        let mut commands = Vec::new();
-
-        if !has_label {
-            let default_name = format!("scope_{:04X}", start_addr.0);
-            if let Ok(cmd_label) = ctx.state.create_set_user_label_command(
-                start_addr,
-                &default_name,
-                LabelLocality::Global,
-            ) {
-                commands.push(cmd_label);
+    if let Some((start_off, end_off)) = scope_range {
+        let AddScopeCommand {
+            command: cmd,
+            start_addr,
+            end_addr,
+        } = match ctx.state.create_add_scope_command(start_off, end_off) {
+            Ok(res) => res,
+            Err(msg) => {
+                ctx.events.push(CoreEvent::StatusMessage(msg));
+                return;
             }
-        }
+        };
 
-        let old_scope_end = ctx.state.annotations.get(start_addr).and_then(|e| e.scope);
-        commands.push(Command::AddScope {
-            start: start_addr,
-            end: end_addr,
-            old_end: old_scope_end,
-        });
-
-        let batch = Command::Batch(commands);
         ctx.preserve_cursor(|c| {
-            batch.apply(c.state);
-            let outcome = c.state.perform_analysis();
-            let final_cmd = Command::Batch(vec![batch, outcome.command]);
-            c.state.push_command(final_cmd);
+            c.state.apply_command_with_analysis(cmd);
             c.view.clear_all_selections();
         });
 
@@ -267,49 +300,77 @@ fn handle_add_scope(ctx: &mut ActionContext<'_>) {
     }
 }
 
+/// Returns the inclusive [`OffsetSpan`] of the lexical scope containing the cursor, if any.
+#[must_use]
+fn active_scope_at_cursor(ctx: &ActionContext<'_>) -> Option<OffsetSpan> {
+    ctx.state
+        .scope_for_disassembly_index(ctx.view.cursor_index)
+        .and_then(|start| {
+            ctx.state
+                .annotations
+                .scopes()
+                .get(&start)
+                .map(|&end| OffsetSpan { start, end })
+        })
+        .or_else(|| {
+            ctx.state
+                .disassembly
+                .get(ctx.view.cursor_index)
+                .and_then(|line| line.file_offset)
+                .and_then(|off| ctx.state.enclosing_scope_for_offset(off))
+        })
+}
+
 /// Expands or shrinks the end boundary of the active scope by one disassembly content line.
 fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
-    let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
-        return;
-    };
-    let current_addr = line.address;
-    let active_scope = ctx
-        .state
-        .annotations
-        .scopes()
-        .iter()
-        .find(|&(&s, &e)| current_addr >= s && current_addr <= e)
-        .map(|(&s, &e)| (s, e));
-
-    let Some((start_addr, end_addr)) = active_scope else {
+    let Some(scope_span) = active_scope_at_cursor(ctx) else {
         ctx.events.push(CoreEvent::StatusMessage(
             "Cursor is not inside an active scope".to_string(),
         ));
         return;
     };
+    let (start_off, end_off) = (scope_span.start, scope_span.end);
 
-    let Some(end_idx) = ctx
-        .state
-        .line_index_containing_address(end_addr)
-        .or_else(|| ctx.state.line_index_for_address(end_addr))
-    else {
+    let Some(end_idx) = ctx.state.line_index_containing_offset(end_off) else {
         return;
     };
 
     let target_line_idx = if expand {
-        (end_idx + 1..ctx.state.disassembly.len())
-            .find(|&i| !ctx.state.disassembly[i].bytes.is_empty())
+        (end_idx + 1..ctx.state.disassembly.len()).find(|&i| {
+            let line = &ctx.state.disassembly[i];
+            is_scope_content_line(ctx.state, line)
+        })
     } else {
-        (0..end_idx)
-            .rev()
-            .find(|&i| !ctx.state.disassembly[i].bytes.is_empty())
+        (0..end_idx).rev().find(|&i| {
+            let line = &ctx.state.disassembly[i];
+            is_scope_content_line(ctx.state, line)
+        })
     };
     let Some(target_line_idx) = target_line_idx else {
         return;
     };
 
-    let new_end_addr = ctx.state.disassembly[target_line_idx].address;
-    if new_end_addr < start_addr || new_end_addr == end_addr {
+    let target_line = &ctx.state.disassembly[target_line_idx];
+    let Some(new_end_off) = line_byte_offset_range(ctx.state, target_line)
+        .map(|r| r.end.saturating_sub(1))
+        .or(target_line.file_offset)
+    else {
+        return;
+    };
+    if new_end_off < start_off || new_end_off == end_off {
+        return;
+    }
+
+    if new_end_off
+        >= ctx
+            .state
+            .address_map
+            .span_end_at(start_off, ctx.state.raw_data.len())
+        || ctx.state.address_map.offset_to_addr(new_end_off).is_none()
+    {
+        ctx.events.push(CoreEvent::StatusMessage(
+            "Cannot expand scope across Address Region boundary".to_string(),
+        ));
         return;
     }
 
@@ -318,7 +379,7 @@ fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
         .annotations
         .scopes()
         .iter()
-        .any(|(&s, &e)| s != start_addr && !(new_end_addr < s || start_addr > e));
+        .any(|(&s, &e)| s != start_off && !(new_end_off < s || start_off > e));
 
     if other_overlap {
         ctx.events.push(CoreEvent::StatusMessage(
@@ -327,17 +388,19 @@ fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
         return;
     }
 
+    let new_end_addr = ctx
+        .state
+        .address_map
+        .offset_to_addr(new_end_off)
+        .unwrap_or_else(|| ctx.state.address_map.physical_addr(new_end_off));
     let cmd_scope = Command::AddScope {
-        start: start_addr,
-        end: new_end_addr,
-        old_end: Some(end_addr),
+        start: start_off,
+        end: new_end_off,
+        old_end: Some(end_off),
     };
 
     ctx.preserve_cursor(|c| {
-        cmd_scope.apply(c.state);
-        let outcome = c.state.perform_analysis();
-        let final_cmd = Command::Batch(vec![cmd_scope, outcome.command]);
-        c.state.push_command(final_cmd);
+        c.state.apply_command_with_analysis(cmd_scope);
     });
 
     ctx.events.push(CoreEvent::StatusMessage(format!(
@@ -348,64 +411,106 @@ fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Removes the lexical scope that contains the current cursor address.
+/// Removes the lexical scope that contains the current cursor line or offset.
 fn handle_remove_scope(ctx: &mut ActionContext<'_>) {
-    if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-        let current_addr = line.address;
-        let active_scope = ctx.state.enclosing_scope_for_address(current_addr);
+    if let Some(scope_span) = active_scope_at_cursor(ctx) {
+        let (start_off, end_off) = (scope_span.start, scope_span.end);
+        let start_addr = ctx
+            .state
+            .address_map
+            .offset_to_addr(start_off)
+            .unwrap_or_else(|| ctx.state.address_map.physical_addr(start_off));
+        let cmd_scope = Command::RemoveScope {
+            start: start_off,
+            old_end: end_off,
+        };
 
-        if let Some(scope) = active_scope {
-            let cmd_scope = Command::RemoveScope {
-                address: scope.start,
-                old_end: scope.end,
-            };
+        ctx.preserve_cursor(|c| {
+            c.state.apply_command_with_analysis(cmd_scope);
+        });
 
+        ctx.events.push(CoreEvent::StatusMessage(format!(
+            "Removed scope at ${:04X}",
+            start_addr.0
+        )));
+        ctx.events.push(CoreEvent::StateChanged);
+        ctx.events.push(CoreEvent::ViewChanged);
+    } else {
+        ctx.events.push(CoreEvent::StatusMessage(
+            "No scope to remove at cursor".to_string(),
+        ));
+    }
+}
+
+/// Validates and atomically applies bounds and start-label updates to an existing scope.
+fn handle_update_scope(
+    ctx: &mut ActionContext<'_>,
+    old_start: usize,
+    new_start: usize,
+    new_end: usize,
+    label_update: &ScopeLabelUpdate,
+) {
+    match ctx
+        .state
+        .create_update_scope_command(old_start, new_start, new_end, label_update)
+    {
+        Ok(UpdateScopeCommand {
+            command: Some(cmd),
+            start_addr,
+            end_addr,
+        }) => {
             ctx.preserve_cursor(|c| {
-                cmd_scope.apply(c.state);
-                let outcome = c.state.perform_analysis();
-                let final_cmd = Command::Batch(vec![cmd_scope, outcome.command]);
-                c.state.push_command(final_cmd);
+                c.state.apply_command_with_analysis(cmd);
             });
-
             ctx.events.push(CoreEvent::StatusMessage(format!(
-                "Removed scope at ${:04X}",
-                scope.start.0
+                "Updated scope ${:04X}-${:04X}",
+                start_addr.0, end_addr.0
             )));
             ctx.events.push(CoreEvent::StateChanged);
             ctx.events.push(CoreEvent::ViewChanged);
-        } else {
-            ctx.events.push(CoreEvent::StatusMessage(
-                "No scope to remove at cursor".to_string(),
-            ));
+        }
+        Ok(UpdateScopeCommand { command: None, .. }) => {
+            ctx.events
+                .push(CoreEvent::StatusMessage("Ready".to_string()));
+        }
+        Err(msg) => {
+            ctx.events.push(CoreEvent::StatusMessage(msg));
         }
     }
 }
 
-/// Applies or clears a user label or Tier 2 symbolic offset expression at `address`.
-fn handle_apply_label(ctx: &mut ActionContext<'_>, address: Addr, name: &str, is_local: bool) {
+/// Applies or clears a user label or Tier 2 symbolic offset expression at `location`.
+fn handle_apply_label(
+    ctx: &mut ActionContext<'_>,
+    location: Location,
+    address: Addr,
+    name: &str,
+    is_local: bool,
+) {
     let trimmed = name.trim();
-    let site_addr = ctx
+    let site_loc = ctx
         .state
         .disassembly
         .get(ctx.view.cursor_index)
-        .filter(|l| l.external_label_address.is_none() && !ctx.state.is_external(l.address))
-        .map(|l| l.address);
+        .and_then(|l| l.file_offset)
+        .map(Location::Offset);
 
     let mut outcome: Result<Option<SymbolicOffset>, String> = Ok(None);
     ctx.preserve_cursor(|c| {
-        outcome = c.state.apply_user_label_or_address_offset(
+        outcome = c.state.apply_user_label_or_address_offset_at(
+            location,
             address,
             trimmed,
             LabelLocality::from_local(is_local),
-            site_addr,
+            site_loc,
         );
     });
 
     match outcome {
         Ok(Some(sym)) => {
-            let expr = ctx.state.format_symbolic_offset(
+            let expr = ctx.state.format_symbolic_offset_at(
                 sym,
-                site_addr,
+                site_loc,
                 OffsetAddressing::for_address(address),
             );
             ctx.events.push(CoreEvent::StatusMessage(format!(
@@ -432,15 +537,20 @@ fn handle_apply_label(ctx: &mut ActionContext<'_>, address: Addr, name: &str, is
     }
 }
 
-/// Applies or clears an enum operand annotation at `address`.
-fn handle_apply_enum_usage(ctx: &mut ActionContext<'_>, address: Addr, enum_name: Option<&str>) {
+/// Applies or clears an enum operand annotation at `location`.
+fn handle_apply_enum_usage(
+    ctx: &mut ActionContext<'_>,
+    location: Location,
+    address: Addr,
+    enum_name: Option<&str>,
+) {
     let old_enum = ctx
         .state
         .annotations
-        .get(address)
+        .get(location)
         .and_then(|e| e.enum_usage.clone());
     let command = Command::SetEnumUsage {
-        address,
+        location,
         new_enum: enum_name.map(String::from),
         old_enum,
     };
@@ -458,11 +568,17 @@ fn handle_apply_enum_usage(ctx: &mut ActionContext<'_>, address: Addr, enum_name
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Applies a user side comment or line comment at `address`.
-fn handle_apply_comment(ctx: &mut ActionContext<'_>, address: Addr, text: &str, kind: CommentKind) {
+/// Applies a user side comment or line comment at `location`.
+fn handle_apply_comment(
+    ctx: &mut ActionContext<'_>,
+    location: Location,
+    address: Addr,
+    text: &str,
+    kind: CommentKind,
+) {
     let command = ctx
         .state
-        .create_set_comment_command(address, Some(text), kind);
+        .create_set_comment_command_at(location, Some(text), kind);
     ctx.preserve_cursor(|c| {
         command.apply(c.state);
         c.state.push_command(command);
@@ -475,35 +591,63 @@ fn handle_apply_comment(ctx: &mut ActionContext<'_>, address: Addr, text: &str, 
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Opens the label editor dialog for the 6502 [`Addr`] at `(cursor_index, sub_cursor_index)`.
-///
-/// Uses [`DisassemblyLine::address_at_sub_index`](DisassemblyLine::address_at_sub_index)
-/// so mid-instruction label rows (`* + offset`) edit the intermediate byte label. When no user
-/// label exists and a Tier 2 `address_offset` is active, pre-fills `initial_name` with the
-/// formatted offset expression.
+/// Opens the label editor dialog for the [`Location`] at `(cursor_index, sub_cursor_index)`.
 fn handle_set_label(ctx: &mut ActionContext<'_>) {
     let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
         return;
     };
+    if let DisassemblyLineKind::RegionStart(rid) | DisassemblyLineKind::PreLabel(rid) = line.kind {
+        let Some(region) = ctx.state.address_map.region_by_id(rid) else {
+            return;
+        };
+        let physical_address = ctx.state.address_map.physical_addr(region.file_start);
+        let initial_name = region.pre_label.clone().unwrap_or_default();
+        ctx.events
+            .push(CoreEvent::DialogRequested(DialogType::RegionPreLabel {
+                region_id: rid,
+                physical_address,
+                initial_name,
+            }));
+        ctx.events.push(CoreEvent::StatusMessage(format!(
+            "Set Pre-Label for R{} (storage ${:04X})",
+            rid.0, physical_address.0
+        )));
+        return;
+    }
+    if matches!(
+        line.kind,
+        DisassemblyLineKind::RegionEnd(_) | DisassemblyLineKind::HeaderComment
+    ) {
+        return;
+    }
+    if ctx.state.is_line_non_addressable(line) {
+        ctx.events.push(CoreEvent::StatusMessage(
+            "Cannot set label on Non-Addressable bytes".to_string(),
+        ));
+        return;
+    }
+
     let is_external = line.external_label_address.is_some();
     let target_addr = line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+    let target_loc = line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
     let user_label = ctx
         .state
         .labels
-        .get(&target_addr)
+        .get(&target_loc)
         .and_then(|v| v.iter().find(|l| l.kind == LabelKind::User));
 
     let active_addr_offset = if user_label.is_none()
         && symbols::has_active_address_offset(
-            target_addr,
+            target_loc,
             &ctx.state.labels,
             &ctx.state.annotations,
+            &ctx.state.address_map,
         ) {
         ctx.state
             .annotations
-            .get(target_addr)
+            .get(target_loc)
             .and_then(|e| e.address_offset)
-            .filter(|sym| sym.matches_target(target_addr))
+            .filter(|sym| sym.matches_target(target_addr, &ctx.state.address_map))
     } else {
         None
     };
@@ -511,7 +655,7 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
     if is_external {
         let (initial_name, is_local) = if let Some(sym) = active_addr_offset {
             (
-                ctx.state.format_symbolic_offset(
+                ctx.state.format_symbolic_offset_at(
                     sym,
                     None,
                     OffsetAddressing::for_address(target_addr),
@@ -520,13 +664,14 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
             )
         } else {
             let existing =
-                user_label.or_else(|| ctx.state.labels.get(&target_addr).and_then(|v| v.first()));
+                user_label.or_else(|| ctx.state.labels.get(&target_loc).and_then(|v| v.first()));
             let local = existing.is_some_and(|l| l.label_type == LabelType::LocalUserDefined);
             (existing.map(|l| l.name.clone()).unwrap_or_default(), local)
         };
         ctx.events
             .push(CoreEvent::DialogRequested(DialogType::Label {
                 address: target_addr,
+                location: target_loc,
                 initial_name,
                 is_local,
                 is_external: true,
@@ -537,9 +682,9 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
     } else {
         let (initial_name, is_local) = if let Some(sym) = active_addr_offset {
             (
-                ctx.state.format_symbolic_offset(
+                ctx.state.format_symbolic_offset_at(
                     sym,
-                    Some(target_addr),
+                    Some(target_loc),
                     OffsetAddressing::for_address(target_addr),
                 ),
                 false,
@@ -554,6 +699,7 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
         ctx.events
             .push(CoreEvent::DialogRequested(DialogType::Label {
                 address: target_addr,
+                location: target_loc,
                 initial_name,
                 is_local,
                 is_external: false,
@@ -570,10 +716,16 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
 pub struct SymbolicOffsetSubmission<'app> {
     /// Referencing instruction or table entry [`Addr`], when editing an operand site.
     pub site_address: Option<Addr>,
+    /// Canonical referencing site [`Location`], when editing an operand site.
+    pub site_location: Option<Location>,
     /// Primary effective target [`Addr`].
     pub target_address: Addr,
+    /// Canonical effective target [`Location`], when unambiguous.
+    pub target_location: Option<Location>,
     /// Optional inclusive `(start, end)` [`Addr`] range when applying across a visual selection.
     pub address_range: Option<(Addr, Addr)>,
+    /// Optional inclusive [`OffsetSpan`] byte range when applying across an in-binary selection.
+    pub offset_range: Option<OffsetSpan>,
     /// Raw user-entered expression (empty or `"0"` clears the offset).
     pub input: &'app str,
     /// `true` to apply Tier 2 (`address_offset`) globally, or `false` to apply Tier 1 (`operand_offset`).
@@ -585,15 +737,104 @@ pub struct SymbolicOffsetSubmission<'app> {
 /// Checked symbolic offset mutation plan ready for execution on [`AppState`](AppState).
 enum SymbolicOffsetPlan {
     Operand {
-        updates: Vec<(Addr, Option<SymbolicOffset>)>,
+        updates: Vec<SymbolicOffsetUpdate>,
         site_count: usize,
         is_clear: bool,
     },
     Address {
-        updates: Vec<(Addr, Option<SymbolicOffset>)>,
-        site_addresses: Vec<Addr>,
+        updates: Vec<SymbolicOffsetUpdate>,
+        site_locations: Vec<Location>,
         is_clear: bool,
     },
+}
+
+/// Resolves the canonical site [`Location`] for `req` when given explicitly or via `site_address`.
+#[must_use]
+fn submission_site_location(
+    state: &AppState,
+    req: &SymbolicOffsetSubmission<'_>,
+) -> Option<Location> {
+    req.site_location.or_else(|| {
+        req.site_address
+            .map(|sa| state.addr_to_location_fallback(sa))
+    })
+}
+
+/// Resolves `target_addr` relative to an optional `site_loc`, distinguishing normal locations,
+/// region pre-labels, and unpinned ambiguous overlays.
+#[must_use]
+fn resolve_site_resolution_target(
+    state: &AppState,
+    site_loc: Option<Location>,
+    target_addr: Addr,
+) -> ResolutionTarget {
+    if let Some(site) = site_loc {
+        if let Location::External {
+            space: ExternalSpace::Isolated(rid),
+            ..
+        } = site
+        {
+            let loc = state
+                .address_map
+                .region_by_id(rid)
+                .and_then(|r| r.addr_to_offset(target_addr))
+                .map_or_else(
+                    || Location::external_isolated(target_addr, rid),
+                    Location::Offset,
+                );
+            return ResolutionTarget::Location(loc);
+        }
+        let target_pin = state.annotations.get(site).and_then(|e| e.target_region);
+        return state.address_map.resolve_target(
+            site.offset(),
+            target_addr,
+            target_pin,
+            state.raw_data.len(),
+        );
+    }
+    let candidates = state
+        .address_map
+        .candidates_for_addr(target_addr, state.raw_data.len());
+    match candidates.as_slice() {
+        [] => ResolutionTarget::Location(Location::external_base(target_addr)),
+        &[candidate] => ResolutionTarget::Location(Location::Offset(candidate.offset)),
+        _ => ResolutionTarget::Ambiguous(candidates.iter().map(|c| c.space).collect()),
+    }
+}
+
+/// Resolves `target_addr` from `site_loc` for Tier 2 global address-offset targets, rejecting
+/// region pre-labels and unpinned ambiguous overlay targets.
+fn resolve_site_target_location(
+    state: &AppState,
+    site_loc: Location,
+    target_addr: Addr,
+) -> Result<Location, String> {
+    match resolve_site_resolution_target(state, Some(site_loc), target_addr) {
+        ResolutionTarget::Location(loc) => Ok(loc),
+        ResolutionTarget::PreLabel(_) => Err(
+            "Global address offset cannot target a region pre-label; use an operand offset instead"
+                .to_string(),
+        ),
+        ResolutionTarget::Ambiguous(_) => Err(format!(
+            "Target address ${:04X} is ambiguous across multiple regions",
+            target_addr.0
+        )),
+    }
+}
+
+/// Resolves the canonical target [`Location`] for `req`.
+fn submission_target_location(
+    state: &AppState,
+    req: &SymbolicOffsetSubmission<'_>,
+    site_loc: Option<Location>,
+) -> Result<Location, String> {
+    if let Some(loc) = req.target_location {
+        return Ok(loc);
+    }
+    if let Some(site) = site_loc {
+        return resolve_site_target_location(state, site, req.target_address);
+    }
+    Ok(state.base_location_for_addr(req.target_address))
 }
 
 /// Checks `req` against `state` and produces the exact Tier 1 or Tier 2 update plan.
@@ -603,185 +844,360 @@ fn plan_symbolic_offset_submission(
 ) -> Result<SymbolicOffsetPlan, String> {
     let is_clear = AppState::is_symbolic_clear_input(req.input);
 
-    let Some((start_addr, end_addr)) = req.address_range else {
-        if !req.is_global {
-            let Some(site) = req.site_address else {
-                return Err(
-                    "Operand-only symbolic offset requires an instruction or table site"
-                        .to_string(),
-                );
-            };
-            let scope = state.enclosing_scope_for_address(site);
-            let parsed = state.parse_symbolic_offset_input(
+    match (req.offset_range, req.address_range) {
+        (None, None) => {
+            let site_loc = submission_site_location(state, req);
+            if !req.is_global {
+                let Some(site) = site_loc else {
+                    return Err(
+                        "Operand-only symbolic offset requires an instruction or table site"
+                            .to_string(),
+                    );
+                };
+                let scope = site
+                    .offset()
+                    .and_then(|off| state.enclosing_scope_for_offset(off));
+                let parsed = state.parse_symbolic_offset_input_at(
+                    Some(site),
+                    req.input,
+                    req.target_address,
+                    OffsetAddressing::from_zero_page(req.is_zero_page_mode),
+                    scope,
+                )?;
+                let mut updates = Vec::with_capacity(2);
+                if let Some(pc) = site.offset()
+                    && let Some(pair) = state.split_table_pair_at_offset(pc)
+                {
+                    let first_loc = Location::Offset(pair.first_off);
+                    let second_loc = Location::Offset(pair.second_off);
+                    updates.push(SymbolicOffsetUpdate {
+                        location: first_loc,
+                        offset: parsed,
+                    });
+                    if second_loc != first_loc
+                        && state
+                            .annotations
+                            .get(second_loc)
+                            .and_then(|e| e.operand_offset)
+                            .is_some()
+                    {
+                        updates.push(SymbolicOffsetUpdate {
+                            location: second_loc,
+                            offset: None,
+                        });
+                    }
+                } else {
+                    updates.push(SymbolicOffsetUpdate {
+                        location: site,
+                        offset: parsed,
+                    });
+                }
+                return Ok(SymbolicOffsetPlan::Operand {
+                    updates,
+                    site_count: 1,
+                    is_clear: parsed.is_none(),
+                });
+            }
+
+            let target_loc = submission_target_location(state, req, site_loc)?;
+            let scope = site_loc
+                .and_then(Location::offset)
+                .and_then(|off| state.enclosing_scope_for_offset(off))
+                .or_else(|| {
+                    target_loc
+                        .offset()
+                        .and_then(|off| state.enclosing_scope_for_offset(off))
+                });
+            let parsed = state.parse_symbolic_offset_input_at(
+                site_loc.or(Some(target_loc)),
                 req.input,
                 req.target_address,
-                OffsetAddressing::from_zero_page(req.is_zero_page_mode),
+                OffsetAddressing::from_zero_page(
+                    req.is_zero_page_mode || req.target_address.0 <= 0x00FF,
+                ),
                 scope,
             )?;
-            let mut updates = Vec::with_capacity(2);
-            if let Some((first_addr, second_addr, _)) = state.split_table_pair_at_address(site) {
-                // Canonicalize Tier 1 split-table annotations onto `first_addr` and clear any
-                // legacy/hand-edited annotation on `second_addr`.
-                updates.push((first_addr, parsed));
-                if second_addr != first_addr
-                    && state
-                        .annotations
-                        .get(second_addr)
-                        .and_then(|e| e.operand_offset)
-                        .is_some()
-                {
-                    updates.push((second_addr, None));
-                }
-            } else {
-                updates.push((site, parsed));
-            }
-            return Ok(SymbolicOffsetPlan::Operand {
-                updates,
-                site_count: 1,
+            Ok(SymbolicOffsetPlan::Address {
+                updates: vec![SymbolicOffsetUpdate {
+                    location: target_loc,
+                    offset: parsed,
+                }],
+                site_locations: site_loc.into_iter().collect(),
                 is_clear: parsed.is_none(),
-            });
+            })
         }
-
-        let scope = req
-            .site_address
-            .and_then(|sa| state.enclosing_scope_for_address(sa))
-            .or_else(|| state.enclosing_scope_for_address(req.target_address));
-        let parsed = state.parse_symbolic_offset_input(
-            req.input,
-            req.target_address,
-            OffsetAddressing::from_zero_page(
-                req.is_zero_page_mode || req.target_address.0 <= 0x00FF,
-            ),
-            scope,
-        )?;
-        return Ok(SymbolicOffsetPlan::Address {
-            updates: vec![(req.target_address, parsed)],
-            site_addresses: req.site_address.into_iter().collect(),
-            is_clear: parsed.is_none(),
-        });
-    };
-
-    if start_addr > end_addr {
-        return Err(format!(
-            "Invalid symbolic offset range ${start_addr:04X}..=${end_addr:04X}"
-        ));
-    }
-
-    // Share `SymbolicBaseCache` across the range so `K` entries against `L` labels and `S` scopes
-    // resolve in `O(L + K log S)` rather than `O(K * L)`.
-    let mut base_cache = SymbolicBaseCache::default();
-
-    if !req.is_global {
-        if state.is_external(start_addr) || state.is_external(end_addr) {
-            return Err(format!(
-                "Operand scope requires addresses inside loaded binary range, got ${start_addr:04X}..=${end_addr:04X}"
-            ));
-        }
-        // Extract `OperandTargetSite` records in a single `O(N)` pass.
-        let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
-        if targets.is_empty() {
-            return Err(format!(
-                "No instruction operands or address table entries found in ${start_addr:04X}..=${end_addr:04X}"
-            ));
-        }
-        let mut updates = Vec::with_capacity(targets.len() * 2);
-        for t in &targets {
-            let scope = state.enclosing_scope_for_address(t.site_addr);
-            let parsed = state.parse_symbolic_offset_input_cached(
-                req.input,
-                t.raw_target,
-                t.is_zero_page_mode,
-                scope,
-                &mut base_cache,
-            )?;
-            updates.push((t.site_addr, parsed));
-            if let Some(second_addr) = t.second_pair_addr
-                && second_addr != t.site_addr
-                && state
-                    .annotations
-                    .get(second_addr)
-                    .and_then(|e| e.operand_offset)
-                    .is_some()
-            {
-                updates.push((second_addr, None));
+        (Some(span), _) => {
+            let (start_off, end_off) = (span.start, span.end);
+            if start_off > end_off || end_off >= state.raw_data.len() {
+                return Err(format!(
+                    "Invalid symbolic offset byte range +${start_off:04X}..=+${end_off:04X}"
+                ));
             }
-        }
-        return Ok(SymbolicOffsetPlan::Operand {
-            updates,
-            site_count: targets.len(),
-            is_clear,
-        });
-    }
 
-    // When `is_global` is toggled on an operand-bearing selection (`site_address.is_some()`),
-    // apply Tier 2 to the referenced target addresses rather than raw instruction opcode bytes.
-    if req.site_address.is_some() && !state.is_external(start_addr) && !state.is_external(end_addr)
-    {
-        let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
-        if !targets.is_empty() {
-            let mut target_reqs = BTreeMap::<Addr, (Addr, bool)>::new();
-            let mut site_addresses = Vec::with_capacity(targets.len() * 2);
-            for t in &targets {
-                let zp = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
-                target_reqs
-                    .entry(t.raw_target)
-                    .and_modify(|(_, existing_zp)| *existing_zp |= zp)
-                    .or_insert((t.site_addr, zp));
-                site_addresses.push(t.site_addr);
-                if let Some(second_addr) = t.second_pair_addr {
-                    site_addresses.push(second_addr);
+            let mut base_cache = SymbolicBaseCache::default();
+            if !req.is_global {
+                let targets = state.effective_targets_with_pair_in_offset_range(start_off, end_off);
+                if targets.is_empty() {
+                    return Err(format!(
+                        "No instruction operands or address table entries found in +${start_off:04X}..=+${end_off:04X}"
+                    ));
+                }
+                return plan_operand_target_updates(
+                    state,
+                    &targets,
+                    req.input,
+                    is_clear,
+                    &mut base_cache,
+                );
+            }
+
+            if req.site_location.is_some() || req.site_address.is_some() {
+                let targets = state.effective_targets_with_pair_in_offset_range(start_off, end_off);
+                if !targets.is_empty() {
+                    return plan_global_target_updates(
+                        state,
+                        &targets,
+                        req.input,
+                        is_clear,
+                        &mut base_cache,
+                    );
                 }
             }
-            let is_multi_targets = target_reqs.len() > 1;
-            let mut updates = Vec::with_capacity(target_reqs.len());
-            for (raw_target, (site_addr, is_zp_mode)) in target_reqs {
-                let scope = state
-                    .enclosing_scope_for_address(site_addr)
-                    .or_else(|| state.enclosing_scope_for_address(raw_target));
-                let parsed = state.parse_symbolic_offset_input_cached(
+
+            let is_multi_range = start_off < end_off;
+            let mut updates = Vec::with_capacity(end_off - start_off + 1);
+            for off in start_off..=end_off {
+                let Some(addr) = state.address_map.offset_to_addr(off) else {
+                    continue;
+                };
+                let loc = Location::Offset(off);
+                let scope = state.enclosing_scope_for_offset(off);
+                let parsed = state.parse_symbolic_offset_input_at_cached(
+                    Some(loc),
                     req.input,
-                    raw_target,
-                    is_zp_mode,
+                    addr,
+                    OffsetAddressing::for_address(addr),
                     scope,
                     &mut base_cache,
                 )?;
-                if is_multi_targets && !is_clear && parsed.is_none() {
+                if is_multi_range && !is_clear && parsed.is_none() {
                     continue;
                 }
-                updates.push((raw_target, parsed));
+                updates.push(SymbolicOffsetUpdate {
+                    location: loc,
+                    offset: parsed,
+                });
             }
-            return Ok(SymbolicOffsetPlan::Address {
+            Ok(SymbolicOffsetPlan::Address {
                 updates,
-                site_addresses,
+                site_locations: Vec::new(),
                 is_clear,
+            })
+        }
+        (None, Some((start_addr, end_addr))) => {
+            if start_addr > end_addr {
+                return Err(format!(
+                    "Invalid symbolic offset range ${start_addr:04X}..=${end_addr:04X}"
+                ));
+            }
+
+            let mut base_cache = SymbolicBaseCache::default();
+            if !req.is_global {
+                if state.is_external(start_addr) || state.is_external(end_addr) {
+                    return Err(format!(
+                        "Operand scope requires addresses inside loaded binary range, got ${start_addr:04X}..=${end_addr:04X}"
+                    ));
+                }
+                let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
+                if targets.is_empty() {
+                    return Err(format!(
+                        "No instruction operands or address table entries found in ${start_addr:04X}..=${end_addr:04X}"
+                    ));
+                }
+                return plan_operand_target_updates(
+                    state,
+                    &targets,
+                    req.input,
+                    is_clear,
+                    &mut base_cache,
+                );
+            }
+
+            if req.site_address.is_some()
+                && !state.is_external(start_addr)
+                && !state.is_external(end_addr)
+            {
+                let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
+                if !targets.is_empty() {
+                    return plan_global_target_updates(
+                        state,
+                        &targets,
+                        req.input,
+                        is_clear,
+                        &mut base_cache,
+                    );
+                }
+            }
+
+            let isolated_rid = match req.target_location {
+                Some(Location::External {
+                    space: ExternalSpace::Isolated(rid),
+                    ..
+                }) => Some(rid),
+                _ => None,
+            };
+            let is_multi_range = start_addr < end_addr;
+            let mut updates = Vec::with_capacity(usize::from(end_addr.0 - start_addr.0) + 1);
+            for addr_u16 in start_addr.0..=end_addr.0 {
+                let addr = Addr(addr_u16);
+                let loc = if let Some(rid) = isolated_rid {
+                    state
+                        .address_map
+                        .region_by_id(rid)
+                        .and_then(|r| r.addr_to_offset(addr))
+                        .map_or_else(|| Location::external_isolated(addr, rid), Location::Offset)
+                } else {
+                    state.addr_to_location_fallback(addr)
+                };
+                let scope = loc
+                    .offset()
+                    .and_then(|off| state.enclosing_scope_for_offset(off));
+                let parsed = state.parse_symbolic_offset_input_at_cached(
+                    Some(loc),
+                    req.input,
+                    addr,
+                    OffsetAddressing::for_address(addr),
+                    scope,
+                    &mut base_cache,
+                )?;
+                if is_multi_range && !is_clear && parsed.is_none() {
+                    continue;
+                }
+                updates.push(SymbolicOffsetUpdate {
+                    location: loc,
+                    offset: parsed,
+                });
+            }
+
+            Ok(SymbolicOffsetPlan::Address {
+                updates,
+                site_locations: Vec::new(),
+                is_clear,
+            })
+        }
+    }
+}
+
+/// Plans Tier 1 `operand_offset` updates across a list of `OperandTargetSite`s.
+fn plan_operand_target_updates(
+    state: &AppState,
+    targets: &[OperandTargetSite],
+    input: &str,
+    is_clear: bool,
+    base_cache: &mut SymbolicBaseCache,
+) -> Result<SymbolicOffsetPlan, String> {
+    let mut updates = Vec::with_capacity(targets.len() * 2);
+    for t in targets {
+        let scope = t
+            .site_location
+            .offset()
+            .and_then(|off| state.enclosing_scope_for_offset(off));
+        let parsed = state.parse_symbolic_offset_input_at_cached(
+            Some(t.site_location),
+            input,
+            t.raw_target,
+            OffsetAddressing::from_zero_page(t.is_zero_page_mode),
+            scope,
+            base_cache,
+        )?;
+        updates.push(SymbolicOffsetUpdate {
+            location: t.site_location,
+            offset: parsed,
+        });
+        if let Some(second_loc) = t.second_pair_location
+            && second_loc != t.site_location
+            && state
+                .annotations
+                .get(second_loc)
+                .and_then(|e| e.operand_offset)
+                .is_some()
+        {
+            updates.push(SymbolicOffsetUpdate {
+                location: second_loc,
+                offset: None,
             });
         }
     }
+    Ok(SymbolicOffsetPlan::Operand {
+        updates,
+        site_count: targets.len(),
+        is_clear,
+    })
+}
 
-    // Contiguous Tier 2 struct / data / external address range `start_addr..=end_addr`.
-    let is_multi_range = start_addr < end_addr;
-    let mut updates = Vec::with_capacity(usize::from(end_addr.0 - start_addr.0) + 1);
-    for addr_u16 in start_addr.0..=end_addr.0 {
-        let addr = Addr(addr_u16);
-        let scope = state.enclosing_scope_for_address(addr);
-        let parsed = state.parse_symbolic_offset_input_cached(
-            req.input,
-            addr,
-            addr.0 <= 0x00FF,
-            scope,
-            &mut base_cache,
-        )?;
-        // Skip `addr == base` on multi-address struct ranges so the struct base address
-        // retains its explicit `LabelKind::User` label untouched.
-        if is_multi_range && !is_clear && parsed.is_none() {
-            continue;
-        }
-        updates.push((addr, parsed));
+/// Plans deduplicated Tier 2 `address_offset` updates across a list of `OperandTargetSite`s.
+fn plan_global_target_updates(
+    state: &AppState,
+    targets: &[OperandTargetSite],
+    input: &str,
+    is_clear: bool,
+    base_cache: &mut SymbolicBaseCache,
+) -> Result<SymbolicOffsetPlan, String> {
+    struct GlobalTargetRequest {
+        raw_target: Addr,
+        site_loc: Location,
+        is_zero_page: bool,
     }
 
+    let mut target_reqs: BTreeMap<Location, GlobalTargetRequest> = BTreeMap::new();
+    let mut site_locations = Vec::with_capacity(targets.len() * 2);
+    for t in targets {
+        let target_loc = resolve_site_target_location(state, t.site_location, t.raw_target)?;
+        let is_zero_page = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
+        target_reqs
+            .entry(target_loc)
+            .and_modify(|existing| existing.is_zero_page |= is_zero_page)
+            .or_insert(GlobalTargetRequest {
+                raw_target: t.raw_target,
+                site_loc: t.site_location,
+                is_zero_page,
+            });
+        site_locations.push(t.site_location);
+        if let Some(second_loc) = t.second_pair_location {
+            site_locations.push(second_loc);
+        }
+    }
+    let is_multi_targets = target_reqs.len() > 1;
+    let mut updates = Vec::with_capacity(target_reqs.len());
+    for (target_loc, target_req) in target_reqs {
+        let scope = target_req
+            .site_loc
+            .offset()
+            .and_then(|off| state.enclosing_scope_for_offset(off))
+            .or_else(|| {
+                target_loc
+                    .offset()
+                    .and_then(|off| state.enclosing_scope_for_offset(off))
+            });
+        let parsed = state.parse_symbolic_offset_input_at_cached(
+            Some(target_req.site_loc),
+            input,
+            target_req.raw_target,
+            OffsetAddressing::from_zero_page(target_req.is_zero_page),
+            scope,
+            base_cache,
+        )?;
+        if is_multi_targets && !is_clear && parsed.is_none() {
+            continue;
+        }
+        updates.push(SymbolicOffsetUpdate {
+            location: target_loc,
+            offset: parsed,
+        });
+    }
     Ok(SymbolicOffsetPlan::Address {
         updates,
-        site_addresses: Vec::new(),
+        site_locations,
         is_clear,
     })
 }
@@ -802,11 +1218,11 @@ fn plan_symbolic_offset_submission(
 /// use regenerator2000_core::action_handlers::disassembly_handler::{
 ///     SymbolicOffsetSubmission, validate_symbolic_offset_submission,
 /// };
-/// use regenerator2000_core::state::{Addr, AppState, Label, LabelKind, LabelType};
+/// use regenerator2000_core::state::{Addr, AppState, Label, LabelKind, LabelType, Location};
 ///
 /// let mut state = AppState::new();
 /// state.labels.insert(
-///     Addr(0x00FB),
+///     Location::external_base(Addr(0x00FB)),
 ///     vec![Label {
 ///         name: "zp_ptr".to_string(),
 ///         kind: LabelKind::User,
@@ -816,8 +1232,11 @@ fn plan_symbolic_offset_submission(
 ///
 /// let valid = SymbolicOffsetSubmission {
 ///     site_address: Some(Addr(0x1000)),
+///     site_location: None,
 ///     target_address: Addr(0x00FC),
+///     target_location: None,
 ///     address_range: None,
+///     offset_range: None,
 ///     input: "zp_ptr + 1",
 ///     is_global: true,
 ///     is_zero_page_mode: true,
@@ -847,14 +1266,14 @@ fn suggest_multi_operand_expression(state: &AppState, targets: &[OperandTargetSi
     let resolve_tier1 = |t: OperandTargetSite| -> Option<SymbolicOffset> {
         state
             .annotations
-            .get(t.site_addr)
+            .get(t.site_location)
             .and_then(|e| e.operand_offset)
             .or_else(|| {
-                t.second_pair_addr
+                t.second_pair_location
                     .and_then(|s| state.annotations.get(s))
                     .and_then(|e| e.operand_offset)
             })
-            .filter(|sym| sym.matches_target(t.raw_target))
+            .filter(|sym| sym.matches_target(t.raw_target, &state.address_map))
     };
 
     if let Some(first_sym) = resolve_tier1(first) {
@@ -862,9 +1281,9 @@ fn suggest_multi_operand_expression(state: &AppState, targets: &[OperandTargetSi
             .iter()
             .all(|&t| resolve_tier1(t).is_some_and(|s| s.base == first_sym.base));
         if same_base {
-            let full = state.format_symbolic_offset(
+            let full = state.format_symbolic_offset_at(
                 first_sym,
-                Some(first.site_addr),
+                Some(first.site_location),
                 OffsetAddressing::from_zero_page(first.is_zero_page_mode),
             );
             if let Some(op_idx) = full.find(['+', '-']) {
@@ -888,9 +1307,21 @@ fn suggest_multi_operand_expression(state: &AppState, targets: &[OperandTargetSi
     let all_plus1_labelled = targets.iter().all(|t| {
         t.raw_target.0 < 0xFFFF && {
             let cand = Addr(t.raw_target.0 + 1);
+            let cand_loc = state
+                .resolve_location_from_site(Some(t.site_location), cand)
+                .unwrap_or_else(|| state.addr_to_location_fallback(cand));
             (!t.is_zero_page_mode || cand.0 <= 0x00FF)
-                && !state.effective_labels_at(cand).is_empty()
-                && !symbols::has_active_address_offset(cand, &state.labels, &state.annotations)
+                && (!state.labels.get(&cand_loc).is_none_or(Vec::is_empty)
+                    || (cand_loc
+                        .offset()
+                        .is_none_or(|off| state.address_map.region_at_offset(off).is_none())
+                        && !state.effective_labels_at(cand).is_empty()))
+                && !symbols::has_active_address_offset(
+                    cand_loc,
+                    &state.labels,
+                    &state.annotations,
+                    &state.address_map,
+                )
         }
     });
     if all_plus1_labelled {
@@ -910,15 +1341,25 @@ fn extract_base_token(expr: &str) -> String {
     }
 }
 
-/// Suggests a bare struct base symbol name when opening `SymbolicOffsetDialog` across `start_addr..=end_addr`.
+/// Suggests a bare struct base symbol name at `(start_loc, start_addr)` spanning up to
+/// `next_loc_opt`.
 #[must_use]
-fn suggest_struct_range_base(state: &AppState, start_addr: Addr, end_addr: Addr) -> String {
-    let start_suppressed =
-        symbols::has_active_address_offset(start_addr, &state.labels, &state.annotations);
+fn suggest_struct_range_base(
+    state: &AppState,
+    start_loc: Location,
+    start_addr: Addr,
+    next_loc_opt: Option<(Location, Addr)>,
+) -> String {
+    let start_suppressed = symbols::has_active_address_offset(
+        start_loc,
+        &state.labels,
+        &state.annotations,
+        &state.address_map,
+    );
     if !start_suppressed {
         if let Some(label) = state
             .labels
-            .get(&start_addr)
+            .get(&start_loc)
             .filter(|v| {
                 v.iter()
                     .any(|l| matches!(l.kind, LabelKind::User | LabelKind::System))
@@ -927,7 +1368,12 @@ fn suggest_struct_range_base(state: &AppState, start_addr: Addr, end_addr: Addr)
         {
             return label.name.clone();
         }
-        if !state.excluded_addresses.contains(&start_addr)
+        let is_base_space = match start_loc {
+            Location::Offset(off) => state.address_map.region_at_offset(off).is_none(),
+            Location::External { space, .. } => space == ExternalSpace::Base,
+        };
+        if is_base_space
+            && !state.excluded_addresses.contains(&start_addr)
             && let Some(sys_label) = state
                 .system_labels
                 .get(&start_addr)
@@ -937,59 +1383,74 @@ fn suggest_struct_range_base(state: &AppState, start_addr: Addr, end_addr: Addr)
         }
     } else if let Some(sym) = state
         .annotations
-        .get(start_addr)
+        .get(start_loc)
         .and_then(|e| e.address_offset)
-        .filter(|sym| sym.matches_target(start_addr))
+        .filter(|sym| sym.matches_target(start_addr, &state.address_map))
     {
-        return extract_base_token(&state.format_symbolic_offset(
+        return extract_base_token(&state.format_symbolic_offset_at(
             sym,
             None,
             OffsetAddressing::for_address(start_addr),
         ));
     }
 
-    if start_addr < end_addr && start_addr.0 < 0xFFFF {
-        let next_addr = Addr(start_addr.0 + 1);
-        if symbols::has_active_address_offset(next_addr, &state.labels, &state.annotations)
-            && let Some(sym) = state
-                .annotations
-                .get(next_addr)
-                .and_then(|e| e.address_offset)
-                .filter(|sym| sym.matches_target(next_addr))
-        {
-            return extract_base_token(&state.format_symbolic_offset(
-                sym,
-                None,
-                OffsetAddressing::for_address(next_addr),
-            ));
-        }
+    if let Some((next_loc, next_addr)) = next_loc_opt
+        && symbols::has_active_address_offset(
+            next_loc,
+            &state.labels,
+            &state.annotations,
+            &state.address_map,
+        )
+        && let Some(sym) = state
+            .annotations
+            .get(next_loc)
+            .and_then(|e| e.address_offset)
+            .filter(|sym| sym.matches_target(next_addr, &state.address_map))
+    {
+        return extract_base_token(&state.format_symbolic_offset_at(
+            sym,
+            None,
+            OffsetAddressing::for_address(next_addr),
+        ));
     }
 
     if !start_suppressed
         && let Some(auto_label) = state
             .labels
-            .get(&start_addr)
+            .get(&start_loc)
             .and_then(|v| resolve_label(v, start_addr.0, &state.settings))
     {
         return auto_label.name.clone();
     }
 
-    let suggestion =
-        state.suggest_symbolic_offset(None, start_addr, OffsetAddressing::for_address(start_addr));
+    let suggestion = state.suggest_symbolic_offset_at(
+        None,
+        start_addr,
+        OffsetAddressing::for_address(start_addr),
+    );
     extract_base_token(&suggestion.expression)
 }
 
-/// Opens a single-address global Tier 2 `DialogType::SymbolicOffset` for `addr`.
-fn open_single_global_symbolic_offset_dialog(ctx: &mut ActionContext<'_>, addr: Addr) {
+/// Opens a single-address global Tier 2 `DialogType::SymbolicOffset` for `(loc, addr)`.
+fn open_single_global_symbolic_offset_dialog(
+    ctx: &mut ActionContext<'_>,
+    loc: Location,
+    addr: Addr,
+) {
     let is_zp = addr.0 <= 0x00FF;
-    let suggestion =
-        ctx.state
-            .suggest_symbolic_offset(None, addr, OffsetAddressing::from_zero_page(is_zp));
+    let suggestion = ctx.state.suggest_symbolic_offset_at(
+        Some(loc),
+        addr,
+        OffsetAddressing::from_zero_page(is_zp),
+    );
     ctx.events
         .push(CoreEvent::DialogRequested(DialogType::SymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: addr,
+            target_location: Some(loc),
             address_range: None,
+            offset_range: None,
             initial_input: suggestion.expression,
             is_global: true,
             lock_global: true,
@@ -1006,24 +1467,41 @@ fn open_symbolic_offset_dialog_for_byte_range(
     byte_range: Range<usize>,
     has_selection: bool,
 ) {
-    let start_addr = ctx.state.origin.wrapping_add(byte_range.start as u16);
-    let end_addr = ctx.state.origin.wrapping_add((byte_range.end - 1) as u16);
+    let start_off = byte_range.start;
+    let end_off = byte_range.end.saturating_sub(1);
+    let Some(start_addr) = ctx.state.address_map.offset_to_addr(start_off) else {
+        ctx.events.push(CoreEvent::StatusMessage(
+            "Symbolic offset is unavailable for Non-Addressable bytes".to_string(),
+        ));
+        return;
+    };
+    let end_addr = ctx
+        .state
+        .address_map
+        .offset_to_addr(end_off)
+        .unwrap_or_else(|| ctx.state.address_map.physical_addr(end_off));
     let targets = ctx
         .state
-        .effective_targets_with_pair_in_range(start_addr, end_addr);
+        .effective_targets_with_pair_in_offset_range(start_off, end_off);
 
     if targets.len() == 1 {
         let t = targets[0];
-        let suggestion = ctx.state.suggest_symbolic_offset(
-            Some(t.site_addr),
+        let target_loc = ctx
+            .state
+            .resolve_location_from_site(Some(t.site_location), t.raw_target);
+        let suggestion = ctx.state.suggest_symbolic_offset_at(
+            Some(t.site_location),
             t.raw_target,
             OffsetAddressing::from_zero_page(t.is_zero_page_mode),
         );
         ctx.events
             .push(CoreEvent::DialogRequested(DialogType::SymbolicOffset {
                 site_address: Some(t.site_addr),
+                site_location: Some(t.site_location),
                 target_address: t.raw_target,
+                target_location: target_loc,
                 address_range: None,
+                offset_range: None,
                 initial_input: suggestion.expression,
                 is_global: suggestion.default_is_global,
                 lock_global: false,
@@ -1038,12 +1516,21 @@ fn open_symbolic_offset_dialog_for_byte_range(
 
     if targets.len() > 1 {
         let first = targets[0];
+        let first_target_loc = ctx
+            .state
+            .resolve_location_from_site(Some(first.site_location), first.raw_target);
         let initial_input = suggest_multi_operand_expression(ctx.state, &targets);
         ctx.events
             .push(CoreEvent::DialogRequested(DialogType::SymbolicOffset {
                 site_address: Some(first.site_addr),
+                site_location: Some(first.site_location),
                 target_address: first.raw_target,
+                target_location: first_target_loc,
                 address_range: Some((start_addr, end_addr)),
+                offset_range: Some(OffsetSpan {
+                    start: start_off,
+                    end: end_off,
+                }),
                 initial_input,
                 is_global: false,
                 lock_global: false,
@@ -1059,10 +1546,9 @@ fn open_symbolic_offset_dialog_for_byte_range(
     let has_non_code = (byte_range.start..byte_range.end)
         .any(|pc| ctx.state.block_types.get(pc) != Some(&BlockType::Code));
     let has_existing_offset = (byte_range.start..byte_range.end).any(|pc| {
-        let addr = ctx.state.origin.wrapping_add(pc as u16);
         ctx.state
             .annotations
-            .get(addr)
+            .get(Location::Offset(pc))
             .and_then(|e| e.address_offset)
             .is_some()
     });
@@ -1077,13 +1563,29 @@ fn open_symbolic_offset_dialog_for_byte_range(
         return;
     }
 
-    if start_addr < end_addr && (has_non_code || has_selection) {
-        let initial_input = suggest_struct_range_base(ctx.state, start_addr, end_addr);
+    if start_off < end_off && (has_non_code || has_selection) {
+        let next_loc_opt = ctx
+            .state
+            .address_map
+            .offset_to_addr(start_off + 1)
+            .map(|next_addr| (Location::Offset(start_off + 1), next_addr));
+        let initial_input = suggest_struct_range_base(
+            ctx.state,
+            Location::Offset(start_off),
+            start_addr,
+            next_loc_opt,
+        );
         ctx.events
             .push(CoreEvent::DialogRequested(DialogType::SymbolicOffset {
                 site_address: None,
+                site_location: None,
                 target_address: start_addr,
+                target_location: Some(Location::Offset(start_off)),
                 address_range: Some((start_addr, end_addr)),
+                offset_range: Some(OffsetSpan {
+                    start: start_off,
+                    end: end_off,
+                }),
                 initial_input,
                 is_global: true,
                 lock_global: true,
@@ -1093,7 +1595,7 @@ fn open_symbolic_offset_dialog_for_byte_range(
             "Set Symbolic Offset for ${start_addr:04X}..=${end_addr:04X}"
         )));
     } else {
-        open_single_global_symbolic_offset_dialog(ctx, start_addr);
+        open_single_global_symbolic_offset_dialog(ctx, Location::Offset(start_off), start_addr);
     }
 }
 
@@ -1118,21 +1620,45 @@ fn handle_symbolic_offset_dialog(ctx: &mut ActionContext<'_>) {
             return;
         }
 
-        let ext_addrs: Vec<Addr> = slice
+        let ext_entries: Vec<(Location, Addr)> = slice
             .iter()
-            .filter_map(|l| l.external_label_address)
+            .filter_map(|l| {
+                l.external_label_address
+                    .map(|a| (ctx.state.line_location(l), a))
+            })
             .collect();
-        if let (Some(&first_ext), Some(&last_ext)) = (ext_addrs.first(), ext_addrs.last()) {
+        if let (Some(&(first_loc, first_ext)), Some(&(_, last_ext))) =
+            (ext_entries.first(), ext_entries.last())
+        {
             let (min_ext, max_ext) = (first_ext.min(last_ext), first_ext.max(last_ext));
             if min_ext == max_ext {
-                open_single_global_symbolic_offset_dialog(ctx, min_ext);
+                open_single_global_symbolic_offset_dialog(ctx, first_loc, min_ext);
             } else {
-                let initial_input = suggest_struct_range_base(ctx.state, min_ext, max_ext);
+                let min_loc = ext_entries
+                    .iter()
+                    .find(|&&(_, a)| a == min_ext)
+                    .map_or(first_loc, |&(l, _)| l);
+                let next_opt = (min_ext.0 < 0xFFFF).then(|| {
+                    let next_addr = Addr(min_ext.0 + 1);
+                    let next_loc = match min_loc {
+                        Location::External { space, .. } => Location::External {
+                            addr: next_addr,
+                            space,
+                        },
+                        Location::Offset(_) => ctx.state.addr_to_location_fallback(next_addr),
+                    };
+                    (next_loc, next_addr)
+                });
+                let initial_input =
+                    suggest_struct_range_base(ctx.state, min_loc, min_ext, next_opt);
                 ctx.events
                     .push(CoreEvent::DialogRequested(DialogType::SymbolicOffset {
                         site_address: None,
+                        site_location: None,
                         target_address: min_ext,
+                        target_location: Some(min_loc),
                         address_range: Some((min_ext, max_ext)),
+                        offset_range: None,
                         initial_input,
                         is_global: true,
                         lock_global: true,
@@ -1161,14 +1687,16 @@ fn handle_symbolic_offset_dialog(ctx: &mut ActionContext<'_>) {
     };
 
     if let Some(ext_addr) = line.external_label_address {
-        open_single_global_symbolic_offset_dialog(ctx, ext_addr);
+        let ext_loc = ctx.state.line_location(line);
+        open_single_global_symbolic_offset_dialog(ctx, ext_loc, ext_addr);
         return;
     }
 
     // Mid-instruction label sub-cursor edits that intermediate byte's Tier 2 address offset.
     let sub_addr = line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
-    if sub_addr != line.address {
-        open_single_global_symbolic_offset_dialog(ctx, sub_addr);
+    let sub_loc = line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+    if sub_loc != ctx.state.line_location(line) {
+        open_single_global_symbolic_offset_dialog(ctx, sub_loc, sub_addr);
         return;
     }
 
@@ -1194,6 +1722,7 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
         }
     };
 
+    let site_loc_hint = submission_site_location(ctx.state, req);
     let status_msg = match plan {
         SymbolicOffsetPlan::Operand {
             updates,
@@ -1201,10 +1730,10 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
             is_clear,
         } => {
             let single_formatted = (site_count == 1)
-                .then(|| updates.first().and_then(|(_, sym)| *sym))
+                .then(|| updates.first().and_then(|u| u.offset))
                 .flatten();
             ctx.preserve_cursor(|c| {
-                c.state.apply_operand_offsets(&updates);
+                c.state.apply_operand_offsets_at(&updates);
                 c.view.clear_all_selections();
             });
             if is_clear {
@@ -1217,9 +1746,9 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
                     format!("Cleared operand symbolic offset on {site_count} entries")
                 }
             } else if let Some(sym) = single_formatted {
-                let expr = ctx.state.format_symbolic_offset(
+                let expr = ctx.state.format_symbolic_offset_at(
                     sym,
-                    req.site_address,
+                    site_loc_hint,
                     OffsetAddressing::from_zero_page(req.is_zero_page_mode),
                 );
                 format!("Set operand symbolic offset to '{expr}'")
@@ -1229,21 +1758,28 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
         }
         SymbolicOffsetPlan::Address {
             updates,
-            site_addresses,
+            site_locations,
             is_clear,
         } => {
             let count = updates.len();
-            let first_site = site_addresses.first().copied();
+            let first_site = site_locations.first().copied();
             let single_formatted = (count == 1)
                 .then(|| {
-                    updates
-                        .first()
-                        .and_then(|(addr, sym)| sym.map(|s| (*addr, s)))
+                    updates.first().and_then(|u| {
+                        u.offset.map(|s| {
+                            (
+                                ctx.state
+                                    .location_to_addr(u.location)
+                                    .unwrap_or(req.target_address),
+                                s,
+                            )
+                        })
+                    })
                 })
                 .flatten();
             ctx.preserve_cursor(|c| {
                 c.state
-                    .apply_address_offsets_for_sites(&updates, &site_addresses);
+                    .apply_address_offsets_for_sites_at(&updates, &site_locations);
                 c.view.clear_all_selections();
             });
             if is_clear {
@@ -1253,7 +1789,7 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
                     format!("Cleared symbolic offset on {count} addresses")
                 }
             } else if let Some((addr, sym)) = single_formatted {
-                let expr = ctx.state.format_symbolic_offset(
+                let expr = ctx.state.format_symbolic_offset_at(
                     sym,
                     first_site,
                     OffsetAddressing::for_address(addr),
@@ -1273,12 +1809,15 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
 /// Computes the nudged [`SymbolicOffset`](SymbolicOffset) (`new_offset = current_offset + delta`,
 /// `new_base = effective_target - new_offset`), returning `Ok(None)` when `new_offset == 0`.
 fn compute_nudged_symbolic_offset(
+    state: &AppState,
+    site_loc: Option<Location>,
     effective_target: Addr,
     current: Option<SymbolicOffset>,
     delta: i16,
     is_zero_page_mode: bool,
 ) -> Result<Option<SymbolicOffset>, String> {
-    let valid_current = current.filter(|sym| sym.matches_target(effective_target));
+    let valid_current =
+        current.filter(|sym| sym.matches_target(effective_target, &state.address_map));
     let current_offset = valid_current.map_or(0i16, |sym| sym.offset);
     let radix = valid_current.map_or(OffsetRadix::Decimal, |sym| sym.radix);
 
@@ -1299,14 +1838,23 @@ fn compute_nudged_symbolic_offset(
         ));
     }
 
-    let base = Addr(new_base_i32 as u16);
-    if is_zero_page_mode && base.0 > 0x00FF {
+    let base_addr = Addr(new_base_i32 as u16);
+    if is_zero_page_mode && base_addr.0 > 0x00FF {
         return Err(format!(
-            "2-byte zero-page instruction targeting ${:02X} requires a zero-page base address (<= $00FF), got ${base:04X}",
+            "2-byte zero-page instruction targeting ${:02X} requires a zero-page base address (<= $00FF), got ${base_addr:04X}",
             effective_target.0
         ));
     }
 
+    let base = match resolve_site_resolution_target(state, site_loc, base_addr) {
+        ResolutionTarget::Location(loc) => SymbolicOffsetBase::Location(loc),
+        ResolutionTarget::PreLabel(rid) => SymbolicOffsetBase::PreLabel(rid),
+        ResolutionTarget::Ambiguous(_) => {
+            return Err(format!(
+                "Base address ${base_addr:04X} is ambiguous across multiple regions"
+            ));
+        }
+    };
     Ok(Some(SymbolicOffset {
         base,
         offset: new_offset,
@@ -1314,20 +1862,30 @@ fn compute_nudged_symbolic_offset(
     }))
 }
 
-/// Resolves either Tier 1 operand sites or active Tier 2 addresses inside `byte_range`.
+/// Resolves either Tier 1 operand sites or active Tier 2 `(Location, Addr)` entries inside `byte_range`.
 fn resolve_nudge_targets_in_byte_range(
     state: &AppState,
     byte_range: Range<usize>,
-) -> (Vec<OperandTargetSite>, Vec<Addr>) {
-    let start_addr = state.origin.wrapping_add(byte_range.start as u16);
-    let end_addr = state.origin.wrapping_add((byte_range.end - 1) as u16);
-    let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
+) -> (Vec<OperandTargetSite>, Vec<(Location, Addr)>) {
+    let Some(end_off) = byte_range.end.checked_sub(1) else {
+        return (Vec::new(), Vec::new());
+    };
+    let targets = state.effective_targets_with_pair_in_offset_range(byte_range.start, end_off);
     if !targets.is_empty() {
         return (targets, Vec::new());
     }
-    let tier2 = (start_addr.0..=end_addr.0)
-        .map(Addr)
-        .filter(|&a| symbols::has_active_address_offset(a, &state.labels, &state.annotations))
+    let tier2 = (byte_range.start..=end_off)
+        .filter_map(|off| {
+            let addr = state.address_map.offset_to_addr(off)?;
+            let loc = Location::Offset(off);
+            symbols::has_active_address_offset(
+                loc,
+                &state.labels,
+                &state.annotations,
+                &state.address_map,
+            )
+            .then_some((loc, addr))
+        })
         .collect();
     (Vec::new(), tier2)
 }
@@ -1340,8 +1898,7 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
 
     let has_selection = ctx.view.is_visual_mode || ctx.view.selection_start.is_some();
 
-    // Resolve either a set of Tier 2 external/struct/mid-instruction addresses or Tier 1 `OperandTargetSite`s.
-    let (tier1_targets, tier2_addrs) = if has_selection {
+    let (tier1_targets, tier2_locs) = if has_selection {
         let start_idx = ctx.view.selection_start.unwrap_or(ctx.view.cursor_index);
         let end_idx = ctx.view.cursor_index;
         let (min_idx, max_idx) = (start_idx.min(end_idx), start_idx.max(end_idx));
@@ -1352,9 +1909,12 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
         if let Some(byte_range) = slice_byte_offset_range(ctx.state, slice) {
             resolve_nudge_targets_in_byte_range(ctx.state, byte_range)
         } else {
-            let ext_set: BTreeSet<Addr> = slice
+            let ext_set: BTreeMap<Location, Addr> = slice
                 .iter()
-                .filter_map(|l| l.external_label_address)
+                .filter_map(|l| {
+                    l.external_label_address
+                        .map(|a| (ctx.state.line_location(l), a))
+                })
                 .collect();
             (Vec::new(), ext_set.into_iter().collect())
         }
@@ -1363,10 +1923,11 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
             return;
         };
         let sub_addr = line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+        let sub_loc = line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
         if let Some(ext_addr) = line.external_label_address {
-            (Vec::new(), vec![ext_addr])
-        } else if sub_addr != line.address {
-            (Vec::new(), vec![sub_addr])
+            (Vec::new(), vec![(ctx.state.line_location(line), ext_addr)])
+        } else if sub_loc != ctx.state.line_location(line) {
+            (Vec::new(), vec![(sub_loc, sub_addr)])
         } else if let Some(byte_range) = line_byte_offset_range(ctx.state, line) {
             resolve_nudge_targets_in_byte_range(ctx.state, byte_range)
         } else {
@@ -1375,42 +1936,61 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
     };
 
     if !tier1_targets.is_empty() {
+        struct Tier2NudgeRequest {
+            raw_target: Addr,
+            site_loc: Location,
+            is_zero_page: bool,
+        }
+
         let mut tier1_updates = Vec::with_capacity(tier1_targets.len() * 2);
         let mut tier1_sites = Vec::with_capacity(tier1_targets.len());
-        let mut tier2_reqs = BTreeMap::<Addr, (Addr, bool)>::new();
+        let mut tier2_reqs: BTreeMap<Location, Tier2NudgeRequest> = BTreeMap::new();
 
         for t in &tier1_targets {
             let current_tier1 = ctx
                 .state
                 .annotations
-                .get(t.site_addr)
+                .get(t.site_location)
                 .and_then(|e| e.operand_offset)
                 .or_else(|| {
-                    t.second_pair_addr
-                        .and_then(|second_addr| ctx.state.annotations.get(second_addr))
+                    t.second_pair_location
+                        .and_then(|second_loc| ctx.state.annotations.get(second_loc))
                         .and_then(|e| e.operand_offset)
                 })
                 .filter(|sym| {
-                    sym.matches_target(t.raw_target)
-                        && (!t.is_zero_page_mode || sym.base.0 <= 0x00FF)
+                    sym.matches_target(t.raw_target, &ctx.state.address_map)
+                        && (!t.is_zero_page_mode
+                            || sym
+                                .base_addr(&ctx.state.address_map)
+                                .is_some_and(|b| b.0 <= 0x00FF))
                 });
 
             if current_tier1.is_none()
+                && let Some(target_loc) = ctx
+                    .state
+                    .resolve_location_from_site(Some(t.site_location), t.raw_target)
                 && symbols::has_active_address_offset(
-                    t.raw_target,
+                    target_loc,
                     &ctx.state.labels,
                     &ctx.state.annotations,
+                    &ctx.state.address_map,
                 )
             {
-                let zp = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
+                let is_zero_page = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
                 tier2_reqs
-                    .entry(t.raw_target)
-                    .and_modify(|(_, existing_zp)| *existing_zp |= zp)
-                    .or_insert((t.site_addr, zp));
+                    .entry(target_loc)
+                    .and_modify(|existing| existing.is_zero_page |= is_zero_page)
+                    .or_insert(Tier2NudgeRequest {
+                        raw_target: t.raw_target,
+                        site_loc: t.site_location,
+                        is_zero_page,
+                    });
                 continue;
             }
 
             let nudged = match compute_nudged_symbolic_offset(
+                ctx.state,
+                Some(t.site_location),
                 t.raw_target,
                 current_tier1,
                 delta,
@@ -1423,59 +2003,81 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
                 }
             };
 
-            tier1_updates.push((t.site_addr, nudged));
-            tier1_sites.push((t.site_addr, t.raw_target, t.is_zero_page_mode, nudged));
-            if let Some(second_addr) = t.second_pair_addr
-                && second_addr != t.site_addr
+            tier1_updates.push(SymbolicOffsetUpdate {
+                location: t.site_location,
+                offset: nudged,
+            });
+            tier1_sites.push((t.site_location, t.raw_target, t.is_zero_page_mode, nudged));
+            if let Some(second_loc) = t.second_pair_location
+                && second_loc != t.site_location
                 && ctx
                     .state
                     .annotations
-                    .get(second_addr)
+                    .get(second_loc)
                     .and_then(|e| e.operand_offset)
                     .is_some()
             {
-                tier1_updates.push((second_addr, None));
+                tier1_updates.push(SymbolicOffsetUpdate {
+                    location: second_loc,
+                    offset: None,
+                });
             }
         }
 
         let mut tier2_updates = Vec::with_capacity(tier2_reqs.len());
+        let mut tier2_addrs_for_summary = Vec::with_capacity(tier2_reqs.len());
         let mut first_tier2_site = None;
-        for (target_addr, (site_addr, is_zp)) in tier2_reqs {
+        for (target_loc, tier2_req) in tier2_reqs {
             if first_tier2_site.is_none() {
-                first_tier2_site = Some(site_addr);
+                first_tier2_site = Some(tier2_req.site_loc);
             }
             let current_tier2 = ctx
                 .state
                 .annotations
-                .get(target_addr)
+                .get(target_loc)
                 .and_then(|e| e.address_offset);
-            let nudged =
-                match compute_nudged_symbolic_offset(target_addr, current_tier2, delta, is_zp) {
-                    Ok(nudged) => nudged,
-                    Err(err) => {
-                        ctx.events.push(CoreEvent::StatusMessage(err));
-                        return;
-                    }
-                };
-            tier2_updates.push((target_addr, nudged));
+            let nudged = match compute_nudged_symbolic_offset(
+                ctx.state,
+                Some(tier2_req.site_loc),
+                tier2_req.raw_target,
+                current_tier2,
+                delta,
+                tier2_req.is_zero_page,
+            ) {
+                Ok(nudged) => nudged,
+                Err(err) => {
+                    ctx.events.push(CoreEvent::StatusMessage(err));
+                    return;
+                }
+            };
+            tier2_updates.push(SymbolicOffsetUpdate {
+                location: target_loc,
+                offset: nudged,
+            });
+            tier2_addrs_for_summary.push(tier2_req.raw_target);
         }
 
         let total_count = tier1_sites.len() + tier2_updates.len();
         let single_tier1 =
             (tier1_sites.len() == 1 && tier2_updates.is_empty()).then(|| tier1_sites[0]);
-        let single_tier2 = (tier1_sites.is_empty() && tier2_updates.len() == 1)
-            .then(|| (tier2_updates[0].0, tier2_updates[0].1, first_tier2_site));
+        let single_tier2 = (tier1_sites.is_empty() && tier2_updates.len() == 1).then(|| {
+            (
+                tier2_addrs_for_summary[0],
+                tier2_updates[0].offset,
+                first_tier2_site,
+            )
+        });
 
         ctx.preserve_cursor(|c| {
             c.state
-                .apply_combined_symbolic_offsets(&tier1_updates, &tier2_updates, &[]);
+                .apply_combined_symbolic_offsets_at(&tier1_updates, &tier2_updates, &[]);
         });
 
-        let msg = if let Some((site_addr, raw_target, is_zp_mode, maybe_sym)) = single_tier1 {
+        let msg = if let Some((site_loc, raw_target, is_zp_mode, maybe_sym)) = single_tier1 {
             if let Some(sym) = maybe_sym {
-                let expr = ctx.state.format_symbolic_offset(
+                let expr = ctx.state.format_symbolic_offset_at(
                     sym,
-                    Some(site_addr),
+                    Some(site_loc),
                     OffsetAddressing::from_zero_page(is_zp_mode),
                 );
                 format!("Symbolic offset: {expr}")
@@ -1484,7 +2086,7 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
             }
         } else if let Some((target_addr, maybe_sym, site_opt)) = single_tier2 {
             if let Some(sym) = maybe_sym {
-                let expr = ctx.state.format_symbolic_offset(
+                let expr = ctx.state.format_symbolic_offset_at(
                     sym,
                     site_opt,
                     OffsetAddressing::for_address(target_addr),
@@ -1503,15 +2105,18 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
         return;
     }
 
-    if !tier2_addrs.is_empty() {
-        let mut updates = Vec::with_capacity(tier2_addrs.len());
-        for &target_addr in &tier2_addrs {
+    if !tier2_locs.is_empty() {
+        let mut updates = Vec::with_capacity(tier2_locs.len());
+        let mut update_addrs = Vec::with_capacity(tier2_locs.len());
+        for &(target_loc, target_addr) in &tier2_locs {
             let current = ctx
                 .state
                 .annotations
-                .get(target_addr)
+                .get(target_loc)
                 .and_then(|e| e.address_offset);
             let nudged = match compute_nudged_symbolic_offset(
+                ctx.state,
+                Some(target_loc),
                 target_addr,
                 current,
                 delta,
@@ -1523,19 +2128,23 @@ fn handle_nudge_symbolic_offset(ctx: &mut ActionContext<'_>, delta: i16) {
                     return;
                 }
             };
-            updates.push((target_addr, nudged));
+            updates.push(SymbolicOffsetUpdate {
+                location: target_loc,
+                offset: nudged,
+            });
+            update_addrs.push(target_addr);
         }
 
         let count = updates.len();
-        let first_summary = (count == 1).then(|| updates[0]);
+        let first_summary = (count == 1).then(|| (update_addrs[0], updates[0].offset));
 
         ctx.preserve_cursor(|c| {
-            c.state.apply_address_offsets(&updates, None);
+            c.state.apply_address_offsets_for_sites_at(&updates, &[]);
         });
 
         let msg = if let Some((target_addr, maybe_sym)) = first_summary {
             if let Some(sym) = maybe_sym {
-                let expr = ctx.state.format_symbolic_offset(
+                let expr = ctx.state.format_symbolic_offset_at(
                     sym,
                     None,
                     OffsetAddressing::for_address(target_addr),
@@ -1623,8 +2232,16 @@ fn handle_lo_hi_packing(ctx: &mut ActionContext<'_>, lo_first: bool) {
                 let target = (u16::from(hi) << 8) | u16::from(lo);
                 last_target = target;
 
-                let addr1 = ctx.state.disassembly[idx1].address;
-                let addr2 = ctx.state.disassembly[idx2].address;
+                let Some(off1) = ctx.state.disassembly[idx1].file_offset else {
+                    i += 1;
+                    continue;
+                };
+                let Some(off2) = ctx.state.disassembly[idx2].file_offset else {
+                    i += 1;
+                    continue;
+                };
+                let loc1 = Location::Offset(off1);
+                let loc2 = Location::Offset(off2);
 
                 let fmt1 = if lo_first {
                     ImmediateFormat::LowByte(Addr(target))
@@ -1637,15 +2254,15 @@ fn handle_lo_hi_packing(ctx: &mut ActionContext<'_>, lo_first: bool) {
                     ImmediateFormat::LowByte(Addr(target))
                 };
 
-                // Route through `build_set_immediate_format_commands` so any stale non-matching
-                // Tier 1 `operand_offset` on `addr1` or `addr2` clears atomically in the same batch.
-                batch_commands.extend(ctx.state.build_set_immediate_format_commands(
-                    addr1,
+                // Route through `build_set_immediate_format_commands_at` so any stale non-matching
+                // Tier 1 `operand_offset` on `loc1` or `loc2` clears atomically in the same batch.
+                batch_commands.extend(ctx.state.build_set_immediate_format_commands_at(
+                    loc1,
                     Some(fmt1),
                     None,
                 ));
-                batch_commands.extend(ctx.state.build_set_immediate_format_commands(
-                    addr2,
+                batch_commands.extend(ctx.state.build_set_immediate_format_commands_at(
+                    loc2,
                     Some(fmt2),
                     None,
                 ));
@@ -1680,11 +2297,13 @@ fn handle_lo_hi_packing(ctx: &mut ActionContext<'_>, lo_first: bool) {
         if let Some(line) = ctx.state.disassembly.get(idx)
             && let Some(known_byte) = extract_immediate_load_byte(line)
         {
+            let location = ctx.state.line_location(line);
             ctx.events
                 .push(CoreEvent::DialogRequested(DialogType::CompleteAddress {
                     known_byte,
                     lo_first,
                     address: line.address,
+                    location,
                 }));
         } else {
             ctx.events
@@ -1697,12 +2316,14 @@ fn handle_lo_hi_packing(ctx: &mut ActionContext<'_>, lo_first: bool) {
 }
 
 /// Cycles the immediate operand format on the current line. Calls
-/// [`AppState::apply_immediate_format`](AppState::apply_immediate_format) to clear
+/// [`AppState::apply_immediate_format_at`](AppState::apply_immediate_format_at) to clear
 /// any stale Tier 1 `operand_offset` in the same undo batch.
 fn cycle_immediate_format(ctx: &mut ActionContext<'_>, forward: bool) {
     use crate::state::types::ImmediateFormat;
     if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-        let address = line.address;
+        if line.file_offset.is_none() || ctx.state.is_line_non_addressable(line) {
+            return;
+        }
 
         let formats = [
             ImmediateFormat::Hex,
@@ -1713,10 +2334,11 @@ fn cycle_immediate_format(ctx: &mut ActionContext<'_>, forward: bool) {
             ImmediateFormat::InvertedBinary,
         ];
 
+        let loc = ctx.state.line_location(line);
         let current_fmt = ctx
             .state
             .annotations
-            .get(address)
+            .get(loc)
             .and_then(|e| e.immediate_format)
             .unwrap_or(ImmediateFormat::Hex);
 
@@ -1730,7 +2352,7 @@ fn cycle_immediate_format(ctx: &mut ActionContext<'_>, forward: bool) {
 
         let new_fmt = formats[new_idx];
         ctx.preserve_cursor(|c| {
-            c.state.apply_immediate_format(address, Some(new_fmt));
+            c.state.apply_immediate_format_at(loc, Some(new_fmt));
         });
 
         ctx.events.push(CoreEvent::StatusMessage(format!(
@@ -1745,14 +2367,18 @@ fn cycle_immediate_format(ctx: &mut ActionContext<'_>, forward: bool) {
 fn toggle_collapsed_block(ctx: &mut ActionContext<'_>) {
     // In the Blocks pane (`Ctrl+K`), resolve the block from `blocks_selected_index`.
     // This targets the highlighted block even when `sync_blocks_view` is disabled.
-    let block_range = if ctx.view.active_pane == ActivePane::Blocks {
+    let block_info = if ctx.view.active_pane == ActivePane::Blocks {
         let blocks = ctx.state.blocks_view_items();
         let idx = ctx.view.blocks_selected_index.unwrap_or(0);
-        if let Some(BlockItem::Block { start, end, .. }) = blocks.get(idx) {
-            Some(AddrSpan {
-                start: *start,
-                end: *end,
-            })
+        if let Some(&BlockItem::Block {
+            start,
+            end,
+            file_start,
+            file_end,
+            ..
+        }) = blocks.get(idx)
+        {
+            Some(((file_start, file_end), start, end))
         } else {
             None
         }
@@ -1760,14 +2386,24 @@ fn toggle_collapsed_block(ctx: &mut ActionContext<'_>) {
         ctx.state
             .disassembly
             .get(ctx.view.cursor_index)
-            .and_then(|line| ctx.state.block_range(line.address))
+            .and_then(|line| line.file_offset)
+            .and_then(|off| ctx.state.block_range_at_offset(off))
+            .map(|span| {
+                (
+                    (span.start, span.end),
+                    ctx.state
+                        .address_map
+                        .offset_to_addr(span.start)
+                        .unwrap_or_else(|| ctx.state.address_map.physical_addr(span.start)),
+                    ctx.state
+                        .address_map
+                        .offset_to_addr(span.end)
+                        .unwrap_or_else(|| ctx.state.address_map.physical_addr(span.end)),
+                )
+            })
     };
 
-    if let Some(span) = block_range {
-        let origin = ctx.state.origin;
-        let start = span.start.offset_from(origin);
-        let end = span.end.offset_from(origin);
-        let range = (start, end);
+    if let Some((range, start_addr, end_addr)) = block_info {
         let is_collapsed = ctx.state.collapsed_blocks.contains(&range);
         let command = if is_collapsed {
             Command::UncollapseBlock { range }
@@ -1786,11 +2422,173 @@ fn toggle_collapsed_block(ctx: &mut ActionContext<'_>) {
         };
         ctx.events.push(CoreEvent::StatusMessage(format!(
             "{action_str} block ${:04X}-${:04X}",
-            span.start.0, span.end.0
+            start_addr.0, end_addr.0
         )));
         ctx.events.push(CoreEvent::StateChanged);
         ctx.events.push(CoreEvent::ViewChanged);
     }
+}
+
+/// Opens the Address Region dialog (`Shift+R`) pre-populated from the enclosing region or selection.
+fn handle_open_address_region_dialog(ctx: &mut ActionContext<'_>) {
+    let existing = ctx
+        .state
+        .disassembly
+        .get(ctx.view.cursor_index)
+        .and_then(|line| match line.kind {
+            DisassemblyLineKind::RegionStart(rid)
+            | DisassemblyLineKind::RegionEnd(rid)
+            | DisassemblyLineKind::PreLabel(rid) => ctx.state.address_map.region_by_id(rid),
+            _ => line
+                .file_offset
+                .and_then(|off| ctx.state.address_map.region_at_offset(off)),
+        })
+        .cloned();
+
+    let (file_start, file_end) = if let Some(ref region) = existing {
+        (region.file_start, region.file_end)
+    } else if ctx.view.is_visual_mode || ctx.view.selection_start.is_some() {
+        let start_idx = ctx.view.selection_start.unwrap_or(ctx.view.cursor_index);
+        let end_idx = ctx.view.cursor_index;
+        let (min_idx, max_idx) = (start_idx.min(end_idx), start_idx.max(end_idx));
+        ctx.state
+            .disassembly
+            .get(min_idx..=max_idx)
+            .and_then(|slice| slice_byte_offset_range(ctx.state, slice))
+            .map_or((0, ctx.state.raw_data.len().min(1)), |r| (r.start, r.end))
+    } else if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index)
+        && let Some(off) = line.file_offset
+    {
+        let end = off
+            .saturating_add(line.bytes.len().max(1))
+            .min(ctx.state.raw_data.len());
+        (off, end)
+    } else {
+        (0, ctx.state.raw_data.len().min(1))
+    };
+
+    let status_msg = match existing.as_ref() {
+        Some(region) if region.kind == RegionKind::NonAddressable => {
+            "Edit Non-Addressable Region".to_string()
+        }
+        Some(_) => "Edit Relocated Region".to_string(),
+        None => "Relocate Block (Pseudo-PC)".to_string(),
+    };
+    ctx.events
+        .push(CoreEvent::DialogRequested(DialogType::AddressRegion {
+            existing,
+            file_start,
+            file_end,
+        }));
+    ctx.events.push(CoreEvent::StatusMessage(status_msg));
+}
+
+/// Applies `cmd`, re-runs analysis, and pushes one undoable batch.
+fn apply_region_command_and_analyze(
+    ctx: &mut ActionContext<'_>,
+    cmd: Command,
+    status_message: String,
+) {
+    ctx.preserve_cursor(|c| {
+        c.state.apply_command_with_analysis(cmd);
+        c.view.clear_all_selections();
+    });
+    ctx.events.push(CoreEvent::StatusMessage(status_message));
+    ctx.events.push(CoreEvent::StateChanged);
+    ctx.events.push(CoreEvent::ViewChanged);
+}
+
+/// Validates and adds an explicit [`AddressRegion`].
+fn handle_add_address_region(
+    ctx: &mut ActionContext<'_>,
+    region: &AddressRegion,
+) -> Result<(), CoreError> {
+    let mut candidate = region.clone();
+    if candidate.id == RegionId(0) {
+        candidate.id = ctx.state.address_map.next_region_id();
+    }
+    let desc = match candidate.kind {
+        RegionKind::Relocated { runtime_origin } => format!(
+            "Added relocated region R{} (+${:04X}..+${:04X} -> ${:04X})",
+            candidate.id.0, candidate.file_start, candidate.file_end, runtime_origin.0
+        ),
+        RegionKind::NonAddressable => format!(
+            "Added non-addressable region R{} (+${:04X}..+${:04X})",
+            candidate.id.0, candidate.file_start, candidate.file_end
+        ),
+    };
+    let cmd = ctx.state.create_add_region_command(candidate)?;
+    apply_region_command_and_analyze(ctx, cmd, desc);
+    Ok(())
+}
+
+/// Validates and updates an existing [`AddressRegion`].
+fn handle_update_address_region(
+    ctx: &mut ActionContext<'_>,
+    region: &AddressRegion,
+) -> Result<(), CoreError> {
+    let cmd = ctx.state.create_update_region_command(region.clone())?;
+    let msg = format!("Updated address region R{}", region.id.0);
+    apply_region_command_and_analyze(ctx, cmd, msg);
+    Ok(())
+}
+
+/// Removes an explicit [`AddressRegion`] and prunes dangling references cleanly.
+fn handle_remove_address_region(
+    ctx: &mut ActionContext<'_>,
+    region_id: RegionId,
+) -> Result<(), CoreError> {
+    let cmd = ctx.state.create_remove_region_command(region_id)?;
+    let msg = format!("Removed address region R{}", region_id.0);
+    apply_region_command_and_analyze(ctx, cmd, msg);
+    Ok(())
+}
+
+/// Sets or clears the physical storage `pre_label` on an [`AddressRegion`].
+fn handle_set_region_pre_label(
+    ctx: &mut ActionContext<'_>,
+    region_id: RegionId,
+    pre_label: Option<&str>,
+) -> Result<(), CoreError> {
+    let mut region = ctx
+        .state
+        .address_map
+        .region_by_id(region_id)
+        .cloned()
+        .ok_or(AddressMapError::RegionNotFound(region_id))?;
+    let normalized = ctx
+        .state
+        .validate_region_pre_label(pre_label, Some(region_id))?;
+    if region.pre_label == normalized {
+        return Ok(());
+    }
+    let msg = match normalized.as_deref() {
+        Some(name) => format!("Set pre-label '{name}' on R{}", region_id.0),
+        None => format!("Cleared pre-label on R{}", region_id.0),
+    };
+    region.pre_label = normalized;
+    let cmd = ctx.state.create_update_region_command(region)?;
+    apply_region_command_and_analyze(ctx, cmd, msg);
+    Ok(())
+}
+
+/// Pins or clears `target_region` on an instruction/data `site` [`Location`].
+fn handle_set_target_region(
+    ctx: &mut ActionContext<'_>,
+    site: Location,
+    target: Option<TargetSpace>,
+) {
+    if let Err(err) = ctx.state.validate_target_region_pin(site, target) {
+        ctx.events.push(CoreEvent::StatusMessage(err));
+        return;
+    }
+    let cmd = ctx.state.create_set_target_region_command(site, target);
+    let msg = match target {
+        Some(TargetSpace::Base) => "Pinned target region to Base Space".to_string(),
+        Some(TargetSpace::Region(rid)) => format!("Pinned target region to R{}", rid.0),
+        None => "Cleared target region pin".to_string(),
+    };
+    apply_region_command_and_analyze(ctx, cmd, msg);
 }
 
 impl DomainActionHandler for DisassemblyActionHandler {
@@ -1881,18 +2679,32 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 Ok(true)
             }
             AppAction::DisassembleAddress => {
-                let addr = if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    line.address
-                } else {
+                let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
                     ctx.events.push(CoreEvent::StatusMessage(
                         "Invalid cursor position".to_string(),
                     ));
                     return Ok(true);
                 };
-                let ranges = analyzer::flow_analyze(ctx.state, addr);
+                let Some(start_offset) = line.file_offset else {
+                    ctx.events.push(CoreEvent::StatusMessage(
+                        "Cannot disassemble non-binary line".to_string(),
+                    ));
+                    return Ok(true);
+                };
+                if ctx.state.is_line_non_addressable(line) {
+                    ctx.events.push(CoreEvent::StatusMessage(
+                        "Cannot disassemble Non-Addressable bytes".to_string(),
+                    ));
+                    return Ok(true);
+                }
+                let addr = line.address;
+                let ranges = analyzer::flow_analyze_from_offset(ctx.state, start_offset);
                 let mut commands = Vec::new();
                 for range in ranges {
-                    let old_types = ctx.state.block_types[range.start..range.end].to_vec();
+                    let Some(slice) = ctx.state.block_types.get(range.start..range.end) else {
+                        continue;
+                    };
+                    let old_types = slice.to_vec();
                     commands.push(Command::SetBlockType {
                         range,
                         new_type: BlockType::Code,
@@ -1902,7 +2714,7 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 if !commands.is_empty() {
                     let batch = Command::Batch(commands);
                     ctx.preserve_cursor(|c| {
-                        apply_block_command_with_analysis(c.state, batch);
+                        c.state.apply_block_command_with_analysis(batch);
                     });
 
                     ctx.events.push(CoreEvent::StatusMessage(format!(
@@ -1923,6 +2735,15 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 handle_add_scope(ctx);
                 Ok(true)
             }
+            AppAction::UpdateScope {
+                old_start,
+                new_start,
+                new_end,
+                label_update,
+            } => {
+                handle_update_scope(ctx, *old_start, *new_start, *new_end, label_update);
+                Ok(true)
+            }
             AppAction::NudgeScopeBoundary { expand } => {
                 handle_nudge_scope_boundary(ctx, *expand);
                 Ok(true)
@@ -1931,16 +2752,44 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 handle_remove_scope(ctx);
                 Ok(true)
             }
+            AppAction::OpenAddressRegionDialog => {
+                handle_open_address_region_dialog(ctx);
+                Ok(true)
+            }
+            AppAction::AddAddressRegion(region) => {
+                handle_add_address_region(ctx, region)?;
+                Ok(true)
+            }
+            AppAction::UpdateAddressRegion(region) => {
+                handle_update_address_region(ctx, region)?;
+                Ok(true)
+            }
+            AppAction::RemoveAddressRegion(region_id) => {
+                handle_remove_address_region(ctx, *region_id)?;
+                Ok(true)
+            }
+            AppAction::SetRegionPreLabel {
+                region_id,
+                pre_label,
+            } => {
+                handle_set_region_pre_label(ctx, *region_id, pre_label.as_deref())?;
+                Ok(true)
+            }
+            AppAction::SetTargetRegion { site, target } => {
+                handle_set_target_region(ctx, *site, *target);
+                Ok(true)
+            }
             AppAction::SetLabel => {
                 handle_set_label(ctx);
                 Ok(true)
             }
             AppAction::ApplyLabel {
                 address,
+                location,
                 name,
                 is_local,
             } => {
-                handle_apply_label(ctx, *address, name, *is_local);
+                handle_apply_label(ctx, *location, *address, name, *is_local);
                 Ok(true)
             }
             AppAction::PackLoHiAddress => {
@@ -1952,94 +2801,68 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 Ok(true)
             }
             AppAction::SideComment => {
-                if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    let address = line.address;
-                    let current = ctx
-                        .state
-                        .annotations
-                        .get(address)
-                        .and_then(|e| e.user_side_comment.clone());
-                    ctx.events
-                        .push(CoreEvent::DialogRequested(DialogType::Comment {
-                            address,
-                            current,
-                            kind: CommentKind::Side,
-                        }));
-                    ctx.events.push(CoreEvent::StatusMessage(format!(
-                        "Edit Side Comment at ${address:04X}"
-                    )));
-                }
+                handle_comment_dialog(ctx, CommentKind::Side);
                 Ok(true)
             }
             AppAction::LineComment => {
-                if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    let address = line.address;
-                    let current = ctx
-                        .state
-                        .annotations
-                        .get(address)
-                        .and_then(|e| e.user_line_comment.clone());
-                    ctx.events
-                        .push(CoreEvent::DialogRequested(DialogType::Comment {
-                            address,
-                            current,
-                            kind: CommentKind::Line,
-                        }));
-                    ctx.events.push(CoreEvent::StatusMessage(format!(
-                        "Edit Line Comment at ${address:04X}"
-                    )));
-                }
+                handle_comment_dialog(ctx, CommentKind::Line);
                 Ok(true)
             }
             AppAction::ApplyComment {
                 address,
+                location,
                 text,
                 kind,
             } => {
-                handle_apply_comment(ctx, *address, text, *kind);
+                handle_apply_comment(ctx, *location, *address, text, *kind);
                 Ok(true)
             }
-            AppAction::ApplyEnumUsage { address, enum_name } => {
-                handle_apply_enum_usage(ctx, *address, enum_name.as_deref());
+            AppAction::ApplyEnumUsage {
+                address,
+                location,
+                enum_name,
+            } => {
+                handle_apply_enum_usage(ctx, *location, *address, enum_name.as_deref());
                 Ok(true)
             }
             AppAction::ApplyEnumDialog => {
-                if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    let offset = line.address.0 as isize - ctx.state.origin.0 as isize;
-                    if offset >= 0 && (offset as usize) < ctx.state.block_types.len() {
-                        let current_type = ctx.state.block_types[offset as usize];
-                        let value = match current_type {
-                            BlockType::DataWord => {
-                                if offset + 1 < ctx.state.raw_data.len() as isize {
-                                    let low = ctx.state.raw_data[offset as usize];
-                                    let high = ctx.state.raw_data[offset as usize + 1];
-                                    u16::from(high) << 8 | u16::from(low)
-                                } else {
-                                    u16::from(ctx.state.raw_data[offset as usize])
-                                }
+                if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index)
+                    && let Some(offset) = line.file_offset
+                    && !ctx.state.is_line_non_addressable(line)
+                    && offset < ctx.state.block_types.len()
+                {
+                    let current_type = ctx.state.block_types[offset];
+                    let value = match current_type {
+                        BlockType::DataWord => {
+                            if offset + 1 < ctx.state.raw_data.len() {
+                                let low = ctx.state.raw_data[offset];
+                                let high = ctx.state.raw_data[offset + 1];
+                                u16::from(high) << 8 | u16::from(low)
+                            } else {
+                                u16::from(ctx.state.raw_data[offset])
                             }
-                            _ => {
-                                if let Some(opcode) = &line.opcode {
-                                    if opcode.mode == AddressingMode::Immediate
-                                        && line.bytes.len() >= 2
-                                    {
-                                        u16::from(line.bytes[1])
-                                    } else {
-                                        u16::from(ctx.state.raw_data[offset as usize])
-                                    }
+                        }
+                        _ => {
+                            if let Some(opcode) = &line.opcode {
+                                if opcode.mode == AddressingMode::Immediate && line.bytes.len() >= 2
+                                {
+                                    u16::from(line.bytes[1])
                                 } else {
-                                    u16::from(ctx.state.raw_data[offset as usize])
+                                    u16::from(ctx.state.raw_data[offset])
                                 }
+                            } else {
+                                u16::from(ctx.state.raw_data[offset])
                             }
-                        };
-                        ctx.events
-                            .push(CoreEvent::DialogRequested(DialogType::ApplyEnum {
-                                address: line.address,
-                                value,
-                            }));
-                        ctx.events
-                            .push(CoreEvent::StatusMessage("Apply Enum".to_string()));
-                    }
+                        }
+                    };
+                    ctx.events
+                        .push(CoreEvent::DialogRequested(DialogType::ApplyEnum {
+                            address: line.address,
+                            location: Location::Offset(offset),
+                            value,
+                        }));
+                    ctx.events
+                        .push(CoreEvent::StatusMessage("Apply Enum".to_string()));
                 }
                 Ok(true)
             }
@@ -2140,22 +2963,29 @@ impl DomainActionHandler for DisassemblyActionHandler {
             }
             AppAction::ToggleBookmark => {
                 if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) {
-                    if line.external_label_address.is_none() {
-                        // Resolve `sub_cursor_index` via `address_at_sub_index`.
-                        // Mid-instruction label rows (`* + offset`) bookmark that intermediate byte.
+                    if line.external_label_address.is_none()
+                        && !matches!(
+                            line.kind,
+                            DisassemblyLineKind::RegionStart(_)
+                                | DisassemblyLineKind::RegionEnd(_)
+                                | DisassemblyLineKind::PreLabel(_)
+                                | DisassemblyLineKind::HeaderComment
+                        )
+                        && line.file_offset.is_some()
+                    {
                         let address =
                             line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+                        let loc = line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+                        let is_non_addressable = ctx.state.is_line_non_addressable(line);
                         let is_bookmarked = ctx
                             .state
                             .annotations
-                            .get(address)
+                            .get(loc)
                             .and_then(|e| e.bookmark.as_ref())
                             .is_some();
 
-                        // Use a non-empty default bookmark name (`"Bookmark"`).
-                        // `AnnotationManager` normalizes whitespace and removes empty strings.
-                        ctx.state.set_bookmark(
-                            address,
+                        ctx.state.set_bookmark_at(
+                            loc,
                             if is_bookmarked {
                                 None
                             } else {
@@ -2163,16 +2993,21 @@ impl DomainActionHandler for DisassemblyActionHandler {
                             },
                         );
 
-                        let msg = if is_bookmarked {
-                            format!("Bookmark removed at ${address:04X}")
+                        let label = if is_non_addressable {
+                            format!("+${:04X}", loc.offset().unwrap_or(0))
                         } else {
-                            format!("Bookmark set at ${address:04X}")
+                            format!("${address:04X}")
+                        };
+                        let msg = if is_bookmarked {
+                            format!("Bookmark removed at {label}")
+                        } else {
+                            format!("Bookmark set at {label}")
                         };
                         ctx.events.push(CoreEvent::StatusMessage(msg));
                         ctx.events.push(CoreEvent::StateChanged);
                     } else {
                         ctx.events.push(CoreEvent::StatusMessage(
-                            "Cannot bookmark external label definition".to_string(),
+                            "Cannot bookmark external or synthetic line".to_string(),
                         ));
                     }
                 }
@@ -2187,18 +3022,21 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 if let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index)
                     && let Some(ext_addr) = line.external_label_address
                 {
-                    if ctx.state.user_excluded_addresses.contains(&ext_addr) {
+                    let ext_loc = ctx.state.line_location(line);
+                    if ctx.state.user_excluded_addresses.contains(&ext_loc) {
                         ctx.events.push(CoreEvent::StatusMessage(format!(
                             "${ext_addr:04X} is already excluded"
                         )));
                     } else {
                         let old_labels = ctx.state.labels.clone();
                         let old_cross_refs = ctx.state.cross_refs.clone();
+                        let old_pre_label_xrefs = ctx.state.pre_label_xrefs.clone();
                         let command = Command::SetUserExcludedAddress {
-                            address: ext_addr,
+                            location: ext_loc,
                             add: true,
                             old_labels,
                             old_cross_refs,
+                            old_pre_label_xrefs,
                         };
                         ctx.preserve_cursor(|c| {
                             command.apply(c.state);
@@ -2229,7 +3067,7 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 Ok(true)
             }
             AppAction::ApplyOrigin(new_origin) => {
-                let old_origin = ctx.state.origin;
+                let old_origin = ctx.state.origin();
                 let cmd_origin = Command::ChangeOrigin {
                     new_origin: *new_origin,
                     old_origin,
@@ -2263,16 +3101,22 @@ impl DomainActionHandler for DisassemblyActionHandler {
             }
             AppAction::ApplySymbolicOffset {
                 site_address,
+                site_location,
                 target_address,
+                target_location,
                 address_range,
+                offset_range,
                 input,
                 is_global,
                 is_zero_page_mode,
             } => {
                 let submission = SymbolicOffsetSubmission {
                     site_address: *site_address,
+                    site_location: *site_location,
                     target_address: *target_address,
+                    target_location: *target_location,
                     address_range: *address_range,
+                    offset_range: *offset_range,
                     input,
                     is_global: *is_global,
                     is_zero_page_mode: *is_zero_page_mode,
@@ -2319,14 +3163,14 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0x1688)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1003))
+                .get(Location::Offset(3))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::HighByte(Addr(0x1688)))
         );
@@ -2356,14 +3200,14 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::HighByte(Addr(0x1688)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0x1688)))
         );
@@ -2376,7 +3220,7 @@ mod tests {
         let _ = core.state.load_binary(Addr(0x1000), prg);
         core.state.block_types = vec![BlockType::Code; 3];
         core.state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "mid_target".to_string(),
                 kind: LabelKind::User,
@@ -2392,14 +3236,14 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1001))
+                .get(Location::Offset(1))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_none()
         );
@@ -2409,7 +3253,7 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1001))
+                .get(Location::Offset(1))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_none()
         );
@@ -2420,14 +3264,14 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1001))
+                .get(Location::Offset(1))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_none()
         );
@@ -2440,7 +3284,7 @@ mod tests {
         let _ = core.state.load_binary(Addr(0x1000), prg);
         core.state.block_types = vec![BlockType::Code; 3];
         core.state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![
                 Label {
                     name: "a1001".to_string(),
@@ -2455,7 +3299,7 @@ mod tests {
             ],
         );
         core.state.labels.insert(
-            Addr(0x1002),
+            Location::Offset(2),
             vec![Label {
                 name: "user_1002".to_string(),
                 kind: LabelKind::User,
@@ -2509,6 +3353,7 @@ mod tests {
 
         let events1 = core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x1000),
+            location: Location::Offset(0),
             name: "main_loop".to_string(),
             is_local: false,
         });
@@ -2516,6 +3361,7 @@ mod tests {
 
         let events2 = core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x1001),
+            location: Location::Offset(1),
             name: "main_loop".to_string(),
             is_local: false,
         });
@@ -2553,18 +3399,28 @@ mod tests {
             .expect("test binary should load");
         core.state.block_types = vec![BlockType::Code; 4];
         core.state.perform_analysis();
-        assert!(core.state.labels.contains_key(&Addr(0x1003)));
+        assert!(core.state.labels.contains_key(&Location::Offset(3)));
 
         let events = core.apply_action(AppAction::ApplyOrigin(Addr(0x2000)));
         assert!(events.contains(&CoreEvent::StateChanged));
         assert!(events.contains(&CoreEvent::ViewChanged));
-        assert!(!core.state.labels.contains_key(&Addr(0x1003)));
-        assert!(core.state.labels.contains_key(&Addr(0x2003)));
+        assert_eq!(core.state.origin(), Addr(0x2000));
+        assert!(
+            core.state
+                .labels
+                .get(&Location::Offset(3))
+                .is_some_and(|v| v.iter().any(|l| l.name == "r_2003"))
+        );
 
         // Undo restores origin and prior labels
         core.apply_action(AppAction::Undo);
-        assert_eq!(core.state.origin, Addr(0x1000));
-        assert!(core.state.labels.contains_key(&Addr(0x1003)));
+        assert_eq!(core.state.origin(), Addr(0x1000));
+        assert!(
+            core.state
+                .labels
+                .get(&Location::Offset(3))
+                .is_some_and(|v| v.iter().any(|l| l.name == "r_1003"))
+        );
     }
 
     #[test]
@@ -2575,7 +3431,7 @@ mod tests {
             .expect("test binary should load");
         core.state
             .annotations
-            .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1000)));
+            .update(Location::Offset(0), |e| e.scope = Some(0));
         core.state.disassemble();
 
         let undo_before = core.state.undo_stack.can_undo();
@@ -2603,7 +3459,7 @@ mod tests {
         core.state.block_types = vec![BlockType::DataByte; 0x28];
         core.state.block_types[0..11].fill(BlockType::Code);
         core.state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -2611,7 +3467,7 @@ mod tests {
             }],
         );
         core.state.labels.insert(
-            Addr(0x1020),
+            Location::Offset(0x20),
             vec![Label {
                 name: "table".to_string(),
                 kind: LabelKind::User,
@@ -2638,10 +3494,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             Some(SymbolicOffset {
-                base: Addr(0x1020),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x20)),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -2664,7 +3520,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             None
         );
@@ -2679,10 +3535,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             Some(SymbolicOffset {
-                base: Addr(0x101E),
+                base: SymbolicOffsetBase::Location(Location::Offset(0x1E)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -2702,10 +3558,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset),
             Some(SymbolicOffset {
-                base: Addr(0x00FB),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -2744,7 +3600,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1005))
+                .get(Location::Offset(5))
                 .and_then(|e| e.operand_offset),
             None
         );
@@ -2767,7 +3623,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1007))
+                .get(Location::Offset(7))
                 .and_then(|e| e.operand_offset),
             None
         );
@@ -2793,8 +3649,9 @@ mod tests {
             (Addr(0x1024), "sub_b"),
             (Addr(0x1028), "sub_c"),
         ] {
+            let loc = core.state.addr_to_location_fallback(addr);
             core.state.labels.insert(
-                addr,
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -2828,10 +3685,10 @@ mod tests {
         assert!(ev1.contains(&CoreEvent::StateChanged));
 
         for (site, expected_base) in [
-            (Addr(0x1000), Addr(0x1020)),
-            (Addr(0x1001), Addr(0x1024)),
-            (Addr(0x1002), Addr(0x1028)),
-            (Addr(0x1006), Addr(0x1020)),
+            (Location::Offset(0), Location::Offset(0x20)),
+            (Location::Offset(1), Location::Offset(0x24)),
+            (Location::Offset(2), Location::Offset(0x28)),
+            (Location::Offset(6), Location::Offset(0x20)),
         ] {
             assert_eq!(
                 core.state
@@ -2839,7 +3696,7 @@ mod tests {
                     .get(site)
                     .and_then(|e| e.operand_offset),
                 Some(SymbolicOffset {
-                    base: expected_base,
+                    base: SymbolicOffsetBase::Location(expected_base),
                     offset: -1,
                     radix: OffsetRadix::Decimal,
                 }),
@@ -2849,11 +3706,11 @@ mod tests {
 
         // Second-half bytes ($1003..=$1005), DEX ($1009), and BNE ($100A) must remain unannotated!
         for untouched in [
-            Addr(0x1003),
-            Addr(0x1004),
-            Addr(0x1005),
-            Addr(0x1009),
-            Addr(0x100A),
+            Location::Offset(3),
+            Location::Offset(4),
+            Location::Offset(5),
+            Location::Offset(9),
+            Location::Offset(0xA),
         ] {
             assert_eq!(
                 core.state
@@ -2872,10 +3729,10 @@ mod tests {
         let ev2 = core.apply_action(AppAction::NudgeSymbolicOffset { delta: -1 });
         assert!(ev2.contains(&CoreEvent::StateChanged));
         for (site, expected_base) in [
-            (Addr(0x1000), Addr(0x1021)),
-            (Addr(0x1001), Addr(0x1025)),
-            (Addr(0x1002), Addr(0x1029)),
-            (Addr(0x1006), Addr(0x1021)),
+            (Location::Offset(0), Location::Offset(0x21)),
+            (Location::Offset(1), Location::Offset(0x25)),
+            (Location::Offset(2), Location::Offset(0x29)),
+            (Location::Offset(6), Location::Offset(0x21)),
         ] {
             assert_eq!(
                 core.state
@@ -2883,7 +3740,7 @@ mod tests {
                     .get(site)
                     .and_then(|e| e.operand_offset),
                 Some(SymbolicOffset {
-                    base: expected_base,
+                    base: SymbolicOffsetBase::Location(expected_base),
                     offset: -2,
                     radix: OffsetRadix::Decimal,
                 }),
@@ -2914,7 +3771,7 @@ mod tests {
         ];
         core.state.settings.bytes_per_line = 1;
         core.state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -2922,7 +3779,7 @@ mod tests {
             }],
         );
         core.state.labels.insert(
-            Addr(0xC100),
+            Location::external_base(Addr(0xC100)),
             vec![Label {
                 name: "sub_C100".to_string(),
                 kind: LabelKind::User,
@@ -2930,7 +3787,7 @@ mod tests {
             }],
         );
         core.state.labels.insert(
-            Addr(0x1005),
+            Location::Offset(5),
             vec![Label {
                 name: "struct_base".to_string(),
                 kind: LabelKind::User,
@@ -3003,7 +3860,7 @@ mod tests {
             &[(
                 Addr(0x1006),
                 Some(SymbolicOffset {
-                    base: Addr(0x1005),
+                    base: SymbolicOffsetBase::Location(Location::Offset(5)),
                     offset: 1,
                     radix: OffsetRadix::Decimal,
                 }),
@@ -3028,13 +3885,15 @@ mod tests {
         )));
 
         // Also verify external `$00FC` row when Tier 2 `zp_ptr + 1` is active on an external equate line.
-        core.state.annotations.update(Addr(0x00FC), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FB),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
+        core.state
+            .annotations
+            .update(Location::external_base(Addr(0x00FC)), |e| {
+                e.address_offset = Some(SymbolicOffset {
+                    base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                    offset: 1,
+                    radix: OffsetRadix::Decimal,
+                });
             });
-        });
         core.state.disassembly.insert(
             0,
             DisassemblyLine {
@@ -3050,6 +3909,9 @@ mod tests {
                 target_address: None,
                 external_label_address: Some(Addr(0x00FC)),
                 is_collapsed: false,
+                kind: DisassemblyLineKind::ExternalEquate(Addr(0x00FC)),
+                file_offset: None,
+                region_id: None,
             },
         );
         core.view.cursor_index = 0;
@@ -3061,6 +3923,7 @@ mod tests {
                 initial_name,
                 is_local: false,
                 is_external: true,
+                ..
             }) if initial_name == "zp_ptr + 1"
         )));
     }
@@ -3094,8 +3957,9 @@ mod tests {
             (Addr(0xC100), "sub_C100"),
             (Addr(0x1006), "player"),
         ] {
+            let loc = core.state.addr_to_location_fallback(addr);
             core.state.labels.insert(
-                addr,
+                loc,
                 vec![Label {
                     name: name.to_string(),
                     kind: LabelKind::User,
@@ -3107,7 +3971,7 @@ mod tests {
             Addr(0x1000),
             Some(ImmediateFormat::LowByte(Addr(0xC0FF))),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             }),
@@ -3116,8 +3980,11 @@ mod tests {
         // 1. Multi-address Tier 2 struct range `$1006..=$1009` with input `"player"` skips `$1006 == base`!
         let ev_struct = core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: Addr(0x1006),
+            target_location: None,
             address_range: Some((Addr(0x1006), Addr(0x1009))),
+            offset_range: None,
             input: "player".to_string(),
             is_global: true,
             is_zero_page_mode: false,
@@ -3126,14 +3993,14 @@ mod tests {
         assert!(
             core.state
                 .labels
-                .get(&Addr(0x1006))
+                .get(&Location::Offset(6))
                 .is_some_and(|v| v.iter().any(|l| l.name == "player")),
             "Struct base $1006 must keep its User label"
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1006))
+                .get(Location::Offset(6))
                 .and_then(|e| e.address_offset),
             None
         );
@@ -3141,10 +4008,10 @@ mod tests {
             assert_eq!(
                 core.state
                     .annotations
-                    .get(Addr(0x1006 + off))
+                    .get(Location::Offset(6 + usize::from(off)))
                     .and_then(|e| e.address_offset),
                 Some(SymbolicOffset {
-                    base: Addr(0x1006),
+                    base: SymbolicOffsetBase::Location(Location::Offset(6)),
                     offset: off as i16,
                     radix: OffsetRadix::Decimal,
                 })
@@ -3152,17 +4019,20 @@ mod tests {
         }
 
         // 2. Secondary split-pair `operand_offset` on `$1005` is cleared when applying Tier 1 via `$1004`/`$1005`.
-        core.state.annotations.update(Addr(0x1005), |e| {
+        core.state.annotations.update(Location::Offset(5), |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             });
         });
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: Some(Addr(0x1005)),
+            site_location: None,
             target_address: Addr(0xC0FF),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: "$C100 - $1".to_string(),
             is_global: false,
             is_zero_page_mode: false,
@@ -3170,10 +4040,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1004))
+                .get(Location::Offset(4))
                 .and_then(|e| e.operand_offset),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
                 offset: -1,
                 radix: OffsetRadix::Hex,
             })
@@ -3181,7 +4051,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1005))
+                .get(Location::Offset(5))
                 .and_then(|e| e.operand_offset),
             None,
             "Secondary split-pair entry at $1005 must be cleared"
@@ -3191,7 +4061,7 @@ mod tests {
         core.state.apply_operand_offsets(&[(
             Addr(0x1002),
             Some(SymbolicOffset {
-                base: Addr(0x00FA),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
                 offset: 2,
                 radix: OffsetRadix::Decimal,
             }),
@@ -3204,23 +4074,24 @@ mod tests {
             .expect("disassembly line at target address should exist");
         core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x00FC),
+            location: Location::external_base(Addr(0x00FC)),
             name: "zp_ptr + 1".to_string(),
             is_local: false,
         });
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             None
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset),
             Some(SymbolicOffset {
-                base: Addr(0x00FB),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3237,7 +4108,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             None,
             "Cycling immediate format away from LowByte must clear stale operand_offset"
@@ -3246,17 +4117,17 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0xC0FF)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             Some(SymbolicOffset {
-                base: Addr(0xC100),
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             })
@@ -3274,7 +4145,7 @@ mod tests {
             .expect("test binary should load");
         core.state.block_types = vec![BlockType::Code; 4];
         core.state.labels.insert(
-            Addr(0xC100),
+            Location::external_base(Addr(0xC100)),
             vec![Label {
                 name: "sub_C100".to_string(),
                 kind: LabelKind::User,
@@ -3282,7 +4153,7 @@ mod tests {
             }],
         );
         core.state.labels.insert(
-            Addr(0xD100),
+            Location::external_base(Addr(0xD100)),
             vec![Label {
                 name: "sub_D100".to_string(),
                 kind: LabelKind::User,
@@ -3294,12 +4165,12 @@ mod tests {
         // Seed `$1000` with `LowByte($C0FF)` + `operand_offset: sub_C100 - 1` (`$C0FF`),
         // and `$1002` with `HighByte($D000)` + `operand_offset: sub_D100 - $100` (`$D000`).
         let old_sym_1000 = SymbolicOffset {
-            base: Addr(0xC100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xC100))),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
         let old_sym_1002 = SymbolicOffset {
-            base: Addr(0xD100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xD100))),
             offset: -256,
             radix: OffsetRadix::Hex,
         };
@@ -3329,21 +4200,21 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0xD0FF)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::HighByte(Addr(0xD0FF)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             None,
             "PackLoHiAddress must clear non-matching operand_offset on addr1"
@@ -3351,7 +4222,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             None,
             "PackLoHiAddress must clear non-matching operand_offset on addr2"
@@ -3362,28 +4233,28 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0xC0FF)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             Some(old_sym_1000)
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::HighByte(Addr(0xD000)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             Some(old_sym_1002)
         );
@@ -3393,21 +4264,21 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.immediate_format),
             Some(ImmediateFormat::LowByte(Addr(0xD0FF)))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             None
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             None
         );
@@ -3416,13 +4287,13 @@ mod tests {
     #[test]
     fn test_tier2_zp_rejects_non_zp_base_while_tier1_forced_absolute_allows_it() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         core.state.settings.all_labels = true;
         // $1000: LDA $FF (A5 FF), $1002: LDA $00FF,X (BD FF 00), $1005: RTS (60)
         core.state.raw_data = vec![0xA5, 0xFF, 0xBD, 0xFF, 0x00, 0x60];
         core.state.block_types = vec![BlockType::Code; 6];
         core.state.labels.insert(
-            Addr(0x0100),
+            Location::external_base(Addr(0x0100)),
             vec![Label {
                 name: "table_0100".to_string(),
                 kind: LabelKind::User,
@@ -3446,7 +4317,7 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x00FF))
+                .get(Location::external_base(Addr(0x00FF)))
                 .and_then(|e| e.address_offset)
                 .is_none()
         );
@@ -3467,8 +4338,11 @@ mod tests {
         //    and accepts `is_global: false` (Tier 1 `operand_offset`).
         let global_req = SymbolicOffsetSubmission {
             site_address: Some(Addr(0x1002)),
+            site_location: None,
             target_address: Addr(0x00FF),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: "table_0100 - 1",
             is_global: true,
             is_zero_page_mode: false,
@@ -3483,13 +4357,13 @@ mod tests {
 
         // 4. Suggestion and `+` nudge ignore legacy `base = $0100` Tier 1 on 2-byte `LDA $FF` (`$1000`).
         let legacy_non_zp = SymbolicOffset {
-            base: Addr(0x0100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0100))),
             offset: -1,
             radix: OffsetRadix::Decimal,
         };
-        core.state
-            .annotations
-            .update(Addr(0x1000), |e| e.operand_offset = Some(legacy_non_zp));
+        core.state.annotations.update(Location::Offset(0), |e| {
+            e.operand_offset = Some(legacy_non_zp)
+        });
         assert_eq!(
             core.state.suggest_symbolic_offset(
                 Some(Addr(0x1000)),
@@ -3511,22 +4385,25 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FE), 1))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FE))),
+                1
+            ))
         );
     }
 
     #[test]
     fn test_nudge_operand_with_active_tier2_address_offset_and_single_step_undo() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         // $1000: LDA ($FB),Y (B1 FB), $1002: STA $FC (85 FC), $1004: LDA $FC (A5 FC), $1006: RTS (60)
         core.state.raw_data = vec![0xB1, 0xFB, 0x85, 0xFC, 0xA5, 0xFC, 0x60];
         core.state.block_types = vec![BlockType::Code; 7];
         core.state.labels.insert(
-            Addr(0x00FB),
+            Location::external_base(Addr(0x00FB)),
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
@@ -3547,8 +4424,11 @@ mod tests {
         );
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: Some(Addr(0x1002)),
+            site_location: None,
             target_address: Addr(0x00FC),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: suggestion.expression,
             is_global: true,
             is_zero_page_mode: true,
@@ -3566,15 +4446,18 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FA), 2))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
+                2
+            ))
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -3590,10 +4473,13 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FB), 1))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                1
+            ))
         );
 
         core.view.cursor_index = core
@@ -3606,7 +4492,7 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .is_none()
         );
@@ -3623,28 +4509,37 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FB), 1))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                1
+            ))
         );
         core.apply_action(AppAction::Undo);
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FA), 2))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
+                2
+            ))
         );
         core.apply_action(AppAction::Undo);
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FB), 1))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                1
+            ))
         );
 
         // Selecting both `STA $FC` and `LDA $FC` deduplicates Tier 2 nudging on `$00FC` once.
@@ -3667,10 +4562,13 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FA), 2))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
+                2
+            ))
         );
     }
 
@@ -3681,7 +4579,7 @@ mod tests {
         assert_eq!(core.state.settings.addresses_per_line, 5);
         assert_eq!(core.state.settings.bytes_per_line, 8);
 
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         // $1000..=$1005: 3-entry uncollapsed `.word` table ($101F, $101F, $101F)
         // $1006..=$100B: 3-entry uncollapsed `LoHiAddress` table ($101F, $101F, $101F)
         // $100C..=$100F: 4-byte grouped `player: .byte` struct
@@ -3702,7 +4600,7 @@ mod tests {
         btypes.extend(vec![BlockType::DataByte; 14]);
         btypes.extend(vec![BlockType::Code; 7]);
         core.state.block_types = btypes;
-        core.state.splitters.insert(Addr(0x1010));
+        core.state.splitters.insert(Location::Offset(0x10));
 
         core.state.insert_user_labels(&[
             (0x100C, "player"),
@@ -3768,8 +4666,11 @@ mod tests {
 
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: Addr(0x100C),
+            target_location: None,
             address_range: Some((Addr(0x100C), Addr(0x100F))),
+            offset_range: None,
             input: "player".to_string(),
             is_global: true,
             is_zero_page_mode: false,
@@ -3777,10 +4678,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x100D))
+                .get(Location::Offset(0x0D))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x100C), 1))
+            Some((SymbolicOffsetBase::Location(Location::Offset(0x0C)), 1))
         );
 
         // Pressing `+` and `-` on grouped `player: .byte` nudges `$100D..=$100F` and keeps `player`.
@@ -3794,15 +4695,15 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x100D))
+                .get(Location::Offset(0x0D))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x100B), 2))
+            Some((SymbolicOffsetBase::Location(Location::Offset(0x0B)), 2))
         );
         assert_eq!(
             core.state
                 .labels
-                .get(&Addr(0x100C))
+                .get(&Location::Offset(0x0C))
                 .expect("player label should exist at $100C")[0]
                 .name,
             "player"
@@ -3811,17 +4712,20 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x100D))
+                .get(Location::Offset(0x0D))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x100C), 1))
+            Some((SymbolicOffsetBase::Location(Location::Offset(0x0C)), 1))
         );
 
         // 4. Visual Mode selection of multi-line `enemy: .byte` struct (`$1010..=$1019`) + `+`/`-`.
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: Addr(0x1010),
+            target_location: None,
             address_range: Some((Addr(0x1010), Addr(0x1019))),
+            offset_range: None,
             input: "enemy".to_string(),
             is_global: true,
             is_zero_page_mode: false,
@@ -3845,7 +4749,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1019))
+                .get(Location::Offset(0x19))
                 .and_then(|e| e.address_offset)
                 .map(|s| s.offset),
             Some(10)
@@ -3854,7 +4758,7 @@ mod tests {
 
     fn build_two_equate_preamble_core() -> crate::Core {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         core.state.settings.all_labels = true;
         // $1000: JSR $1007 (20 07 10), $1003: STA $FC (85 FC), $1005: STA $FD (85 FD), $1007: RTS (60)
         core.state.raw_data = vec![0x20, 0x07, 0x10, 0x85, 0xFC, 0x85, 0xFD, 0x60];
@@ -3888,8 +4792,11 @@ mod tests {
             .expect("disassembly line referencing $00FD should exist");
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: Addr(0x00FD),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: "+1".to_string(),
             is_global: true,
             is_zero_page_mode: true,
@@ -3908,6 +4815,7 @@ mod tests {
             .expect("disassembly line referencing $00FD should exist");
         core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x00FD),
+            location: Location::external_base(Addr(0x00FD)),
             name: "$fc + 1".to_string(),
             is_local: false,
         });
@@ -3966,7 +4874,7 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -3985,6 +4893,7 @@ mod tests {
 
         core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x1000),
+            location: Location::Offset(0),
             name: "very_long_subroutine_entry_name".to_string(),
             is_local: false,
         });
@@ -4001,6 +4910,7 @@ mod tests {
 
         core.apply_action(AppAction::ApplyLabel {
             address: Addr(0x1000),
+            location: Location::Offset(0),
             name: "main".to_string(),
             is_local: false,
         });
@@ -4012,7 +4922,7 @@ mod tests {
     #[test]
     fn test_nudge_symbolic_offset_targets_mid_instruction_sub_cursor_row() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         // $1000: LDA $1234 (AD 34 12), $1003: STA $1001 (8D 01 10 -> SMC writes $1001), $1006: RTS (60)
         core.state.raw_data = vec![0xAD, 0x34, 0x12, 0x8D, 0x01, 0x10, 0x60];
         core.state.block_types = vec![BlockType::Code; 7];
@@ -4040,10 +4950,10 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1001))
+                .get(Location::Offset(1))
                 .and_then(|e| e.address_offset),
             Some(SymbolicOffset {
-                base: Addr(0x1000),
+                base: SymbolicOffsetBase::Location(Location::Offset(0)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             })
@@ -4051,7 +4961,7 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
@@ -4067,7 +4977,7 @@ mod tests {
     #[test]
     fn test_multi_line_tier2_promotion_clears_all_shadowing_tier1_offsets_and_undoes() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         // $1000: LDA $FC (A5 FC), $1002: STA $FD (85 FD), $1004: RTS (60)
         core.state.raw_data = vec![0xA5, 0xFC, 0x85, 0xFD, 0x60];
         core.state.block_types = vec![BlockType::Code; 5];
@@ -4077,12 +4987,12 @@ mod tests {
 
         // Seed shadowing Tier 1 `operand_offset` entries on BOTH `$1000` and `$1002`.
         let t1_1000 = SymbolicOffset {
-            base: Addr(0x00FA),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
             offset: 2,
             radix: OffsetRadix::Decimal,
         };
         let t1_1002 = SymbolicOffset {
-            base: Addr(0x00FA),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FA))),
             offset: 3,
             radix: OffsetRadix::Decimal,
         };
@@ -4092,8 +5002,11 @@ mod tests {
         // Promote selection `$1000..=$1002` to global Tier 2 (`is_global: true`, `"zp_ptr"`).
         core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: Some(Addr(0x1000)),
+            site_location: None,
             target_address: Addr(0x00FC),
+            target_location: None,
             address_range: Some((Addr(0x1000), Addr(0x1003))),
+            offset_range: None,
             input: "zp_ptr".to_string(),
             is_global: true,
             is_zero_page_mode: true,
@@ -4102,32 +5015,38 @@ mod tests {
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset)
                 .is_none()
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FB), 1))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                1
+            ))
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x00FD))
+                .get(Location::external_base(Addr(0x00FD)))
                 .and_then(|e| e.address_offset)
                 .map(|s| (s.base, s.offset)),
-            Some((Addr(0x00FB), 2))
+            Some((
+                SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                2
+            ))
         );
 
         // Single Undo restores BOTH Tier 1 offsets and clears BOTH Tier 2 offsets.
@@ -4135,28 +5054,28 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.operand_offset),
             Some(t1_1000)
         );
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.operand_offset),
             Some(t1_1002)
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x00FC))
+                .get(Location::external_base(Addr(0x00FC)))
                 .and_then(|e| e.address_offset)
                 .is_none()
         );
         assert!(
             core.state
                 .annotations
-                .get(Addr(0x00FD))
+                .get(Location::external_base(Addr(0x00FD)))
                 .and_then(|e| e.address_offset)
                 .is_none()
         );
@@ -4165,7 +5084,7 @@ mod tests {
     #[test]
     fn test_symbolic_offset_dialog_on_collapsed_blocks_and_mid_instruction_sub_cursor() {
         let mut core = Core::new();
-        core.state.origin = Addr(0x1000);
+        core.state.set_origin(Addr(0x1000));
         // $1000..=$1002: LDA $1234 (AD 34 12) with two mid-instruction labels ($1001, $1002)
         // $1003..=$1008: 3-pair LoHiAddress table ($100F, $100F, $100F)
         // $1009..=$100C: 4-byte DataByte struct (`player` at $1009)
@@ -4212,6 +5131,7 @@ mod tests {
                 is_global: false,
                 lock_global: false,
                 is_zero_page_mode: false,
+                ..
             }) if initial_input == "-1"
         )));
 
@@ -4234,6 +5154,7 @@ mod tests {
                 is_global: true,
                 lock_global: true,
                 is_zero_page_mode: false,
+                ..
             }) if initial_input == "player"
         )));
 
@@ -4262,6 +5183,7 @@ mod tests {
                 is_global: true,
                 lock_global: true,
                 is_zero_page_mode: false,
+                ..
             }) if initial_input == "mid_lo + 1"
         )));
 
@@ -4284,7 +5206,7 @@ mod tests {
         use crate::view_state::RightPane;
 
         let mut core = Core::new();
-        core.state.origin = Addr(0x2000);
+        core.state.set_origin(Addr(0x2000));
         core.state.raw_data = vec![0xEA; 0x4200];
         core.state.block_types = vec![BlockType::Undefined; 0x4200];
         core.state.disassemble();
@@ -4369,7 +5291,7 @@ mod tests {
         // 5. Odd-byte validation failure on unaligned origin ($0801, sprite 0 = 63 bytes)
         //    must preserve all active selection anchors.
         let mut odd_core = Core::new();
-        odd_core.state.origin = Addr(0x0801);
+        odd_core.state.set_origin(Addr(0x0801));
         odd_core.state.raw_data = vec![0xEA; 128];
         odd_core.state.block_types = vec![BlockType::Undefined; 128];
         odd_core.state.disassemble();
@@ -4396,7 +5318,7 @@ mod tests {
 
         // 6. Pre-origin alignment padding only (`origin = $0809`, Charset slot 0) is a no-op.
         let mut padding_core = Core::new();
-        padding_core.state.origin = Addr(0x0809);
+        padding_core.state.set_origin(Addr(0x0809));
         padding_core.state.raw_data = vec![0xEA; 32];
         padding_core.state.block_types = vec![BlockType::Undefined; 32];
         padding_core.state.disassemble();
@@ -4511,8 +5433,11 @@ mod tests {
         seed_stale_anchors(&mut core.view, index_1000);
         let operand_offset_events = core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: Some(Addr(0x1004)),
+            site_location: None,
             target_address: Addr(0xC001),
+            target_location: None,
             address_range: None,
+            offset_range: None,
             input: "tbl_base + 1".to_string(),
             is_global: false,
             is_zero_page_mode: false,
@@ -4524,8 +5449,11 @@ mod tests {
         seed_stale_anchors(&mut core.view, index_1000);
         let address_offset_events = core.apply_action(AppAction::ApplySymbolicOffset {
             site_address: None,
+            site_location: None,
             target_address: Addr(0x1007),
+            target_location: None,
             address_range: Some((Addr(0x1007), Addr(0x1008))),
+            offset_range: None,
             input: "buf_base".to_string(),
             is_global: true,
             is_zero_page_mode: false,
@@ -4539,5 +5467,588 @@ mod tests {
         let bytes_events = core.apply_action(AppAction::Byte);
         assert!(bytes_events.contains(&CoreEvent::StateChanged));
         assert_all_cleared(&core.view, "Byte");
+    }
+
+    #[test]
+    fn test_address_region_crud_anchor_and_relocated_handlers() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x30])
+            .expect("binary loads");
+        // R1 at 0x10..0x20, R2 at 0x20..0x30, both at $0334
+        let r1 = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x10,
+            file_end: 0x20,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r1".to_string()),
+            pre_label: Some("r1_src".to_string()),
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        let ev_add = core.apply_action(AppAction::AddAddressRegion(r1));
+        assert!(ev_add.contains(&CoreEvent::StateChanged));
+        assert_eq!(core.state.address_map.regions().len(), 1);
+
+        // Place cursor at R1's first byte (offset 0x10) and open Shift+R dialog -> pre-populated with R1
+        let r1_idx = core
+            .state
+            .line_index_for_location(Location::Offset(0x10))
+            .expect("R1 row");
+        core.view.cursor_index = r1_idx;
+        let ev_dlg = core.apply_action(AppAction::OpenAddressRegionDialog);
+        assert!(
+            ev_dlg.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::AddressRegion {
+                    existing: Some(reg),
+                    file_start: 0x10,
+                    file_end: 0x20,
+                }) if reg.id == RegionId(1)
+            )),
+            "expected AddressRegion dialog for R1 in {ev_dlg:?}"
+        );
+
+        // Adding R2 preserves cursor inside R1 (file_offset == 0x10), NOT jumping to R2 or Base
+        let r2 = AddressRegion {
+            id: RegionId(2),
+            file_start: 0x20,
+            file_end: 0x30,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("r2".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        core.apply_action(AppAction::AddAddressRegion(r2));
+        assert_eq!(
+            core.state.disassembly[core.view.cursor_index].file_offset,
+            Some(0x10)
+        );
+        assert_eq!(
+            core.state.disassembly[core.view.cursor_index].region_id,
+            Some(RegionId(1))
+        );
+
+        // Label and comment inside R1 at offset 0x10 target Location::Offset(0x10)
+        core.apply_action(AppAction::ApplyLabel {
+            address: Addr(0x0334),
+            location: Location::Offset(0x10),
+            name: "r1_entry".to_string(),
+            is_local: false,
+        });
+        assert!(core.state.labels.contains_key(&Location::Offset(0x10)));
+        assert!(!core.state.labels.contains_key(&Location::Offset(0x20)));
+
+        // Bookmark inside R1
+        core.view.cursor_index = core
+            .state
+            .line_index_for_location(Location::Offset(0x10))
+            .expect("R1 row after label");
+        core.apply_action(AppAction::ToggleBookmark);
+        assert!(
+            core.state
+                .annotations
+                .get(Location::Offset(0x10))
+                .and_then(|e| e.bookmark.as_deref())
+                .is_some()
+        );
+
+        // Remove R2
+        let ev_rm = core.apply_action(AppAction::RemoveAddressRegion(RegionId(2)));
+        assert!(ev_rm.contains(&CoreEvent::StateChanged));
+        assert_eq!(core.state.address_map.regions().len(), 1);
+    }
+
+    #[test]
+    fn test_nudge_scope_boundary_clamps_to_region_span() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        core.state.block_types = vec![BlockType::Code; 8];
+        core.apply_action(AppAction::AddAddressRegion(AddressRegion {
+            id: RegionId(1),
+            file_start: 4,
+            file_end: 8,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        }));
+
+        // Scope covers offsets 1..=3 right up against R1 (4..8).
+        core.state
+            .annotations
+            .add_scope(
+                Location::Offset(1),
+                3,
+                &core.state.address_map,
+                core.state.raw_data.len(),
+            )
+            .expect("valid scope");
+        core.state.disassemble();
+        core.view.cursor_index = core
+            .state
+            .line_index_containing_offset(2)
+            .expect("offset 2 line");
+
+        let events = core.apply_action(AppAction::NudgeScopeBoundary { expand: true });
+        assert_eq!(
+            core.state.annotations.scopes().get(&1),
+            Some(&3),
+            "scope must not expand across region boundary into R1"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CoreEvent::StatusMessage(msg) if msg.contains("Region boundary")
+        )));
+    }
+
+    #[test]
+    fn test_set_label_on_region_start_and_pre_label_opens_region_pre_label_dialog() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("binary loads");
+        core.apply_action(AppAction::AddAddressRegion(AddressRegion {
+            id: RegionId(1),
+            file_start: 4,
+            file_end: 8,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        }));
+
+        // Pressing `l` on `RegionStart(R1)` opens `DialogType::RegionPreLabel`.
+        let start_idx = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.kind == DisassemblyLineKind::RegionStart(RegionId(1)))
+            .expect("RegionStart row");
+        core.view.cursor_index = start_idx;
+        let events = core.apply_action(AppAction::SetLabel);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::RegionPreLabel {
+                    region_id: RegionId(1),
+                    physical_address: Addr(0x0804),
+                    initial_name,
+                }) if initial_name.is_empty()
+            )),
+            "expected RegionPreLabel dialog on RegionStart: {events:?}"
+        );
+
+        // Submitting an empty pre-label when none is set is a no-op (no undo entry or events).
+        let undo_before_empty = core.state.undo_stack.active_commands().len();
+        let noop_empty = core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: Some("   ".to_string()),
+        });
+        assert!(
+            !noop_empty.contains(&CoreEvent::StateChanged),
+            "unchanged None pre_label must not emit StateChanged: {noop_empty:?}"
+        );
+        assert_eq!(
+            core.state.undo_stack.active_commands().len(),
+            undo_before_empty
+        );
+
+        // `AppAction::SetRegionPreLabel` sets `pre_label` cleanly and emits `PreLabel(R1)`.
+        core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: Some("stub_src".to_string()),
+        });
+        assert_eq!(
+            core.state
+                .address_map
+                .region_by_id(RegionId(1))
+                .expect("R1")
+                .pre_label
+                .as_deref(),
+            Some("stub_src")
+        );
+
+        // Submitting the identical pre-label is a no-op (no extra undo entry or StateChanged).
+        let undo_before_same = core.state.undo_stack.active_commands().len();
+        let noop_same = core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: Some(" stub_src ".to_string()),
+        });
+        assert!(
+            !noop_same.contains(&CoreEvent::StateChanged),
+            "unchanged pre_label must not emit StateChanged: {noop_same:?}"
+        );
+        assert_eq!(
+            core.state.undo_stack.active_commands().len(),
+            undo_before_same
+        );
+
+        // Pressing `l` on `PreLabel(R1)` pre-fills `stub_src`.
+        let pre_idx = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.kind == DisassemblyLineKind::PreLabel(RegionId(1)))
+            .expect("PreLabel row");
+        core.view.cursor_index = pre_idx;
+        let edit_events = core.apply_action(AppAction::SetLabel);
+        assert!(
+            edit_events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::RegionPreLabel {
+                    region_id: RegionId(1),
+                    physical_address: Addr(0x0804),
+                    initial_name,
+                }) if initial_name == "stub_src"
+            )),
+            "expected pre-filled RegionPreLabel dialog on PreLabel row: {edit_events:?}"
+        );
+
+        // Clearing `pre_label` removes it, and `Undo` restores `stub_src`.
+        core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: None,
+        });
+        assert_eq!(
+            core.state
+                .address_map
+                .region_by_id(RegionId(1))
+                .expect("R1")
+                .pre_label,
+            None
+        );
+        core.apply_action(AppAction::Undo);
+        assert_eq!(
+            core.state
+                .address_map
+                .region_by_id(RegionId(1))
+                .expect("R1")
+                .pre_label
+                .as_deref(),
+            Some("stub_src")
+        );
+    }
+
+    #[test]
+    fn test_scope_opens_edit_dialog_when_cursor_inside_or_on_boundary_and_updates_atomically() {
+        let mut core = Core::new();
+        // 8 NOPs at $0800..=$0807; bytes 2..6 inside relocated region R1 ($0334..=$0337)
+        core.state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        core.state.block_types = vec![BlockType::Code; 8];
+        core.state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 2,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut core.state);
+        core.state
+            .create_add_scope_command(3, 4)
+            .expect("add scope in R1")
+            .command
+            .apply(&mut core.state);
+        core.state.disassemble();
+        core.view.active_pane = ActivePane::Disassembly;
+
+        // 1. Cursor inside R1 scope (offset 4) emits DialogType::Scope with runtime addresses $0335..=$0336.
+        let off4_idx = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(4))
+            .expect("offset 4 row");
+        core.view.cursor_index = off4_idx;
+        let events = core.apply_action(AppAction::Scope);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::Scope {
+                    start_offset: 3,
+                    start_addr: Addr(0x0335),
+                    end_addr: Addr(0x0336),
+                    initial_label,
+                }) if initial_label == "scope_0335"
+            )),
+            "expected DialogType::Scope inside R1, got: {events:?}"
+        );
+
+        // 2. Cursor on opening `.block` delimiter line (above offset 3) also opens DialogType::Scope.
+        let block_idx = off4_idx
+            .checked_sub(2)
+            .filter(|&i| core.state.disassembly[i].file_offset.is_none())
+            .or_else(|| {
+                let off3_idx = core
+                    .state
+                    .disassembly
+                    .iter()
+                    .position(|l| l.file_offset == Some(3))
+                    .expect("offset 3 row");
+                off3_idx.checked_sub(1)
+            })
+            .expect("block delimiter row");
+        core.view.cursor_index = block_idx;
+        assert!(
+            core.apply_action(AppAction::Scope).iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::Scope {
+                    start_offset: 3,
+                    ..
+                })
+            )),
+            "expected DialogType::Scope on scope delimiter line"
+        );
+
+        // 3. AppAction::UpdateScope moves start+end and sets label atomically, with clean Undo.
+        let update_events = core.apply_action(AppAction::UpdateScope {
+            old_start: 3,
+            new_start: 2,
+            new_end: 5,
+            label_update: ScopeLabelUpdate::Set(Some("drive_irq".to_string())),
+        });
+        assert!(
+            update_events
+                .iter()
+                .any(|e| matches!(e, CoreEvent::StatusMessage(m) if m.contains("$0334-$0337"))),
+            "expected runtime span status message, got: {update_events:?}"
+        );
+        assert_eq!(core.state.annotations.scopes().get(&2), Some(&5));
+        assert!(!core.state.annotations.scopes().contains_key(&3));
+        assert_eq!(core.state.labels[&Location::Offset(2)][0].name, "drive_irq");
+
+        core.apply_action(AppAction::Undo);
+        assert_eq!(core.state.annotations.scopes().get(&3), Some(&4));
+        assert!(!core.state.annotations.scopes().contains_key(&2));
+        assert!(!core.state.labels.contains_key(&Location::Offset(2)));
+
+        // 4. No-op UpdateScope leaves undo stack and status clean ("Ready").
+        let noop_events = core.apply_action(AppAction::UpdateScope {
+            old_start: 3,
+            new_start: 3,
+            new_end: 4,
+            label_update: ScopeLabelUpdate::Unchanged,
+        });
+        assert!(
+            noop_events
+                .iter()
+                .any(|e| matches!(e, CoreEvent::StatusMessage(m) if m == "Ready")),
+            "expected Ready on no-op UpdateScope, got: {noop_events:?}"
+        );
+    }
+
+    #[test]
+    fn test_symbolic_offset_nudge_and_tier2_handle_pre_label_and_ambiguous_overlays() {
+        let mut state = AppState::new();
+        // $0800: LDA $0809,X (BD 09 08) + RTS (60); R1 [4..12) @ $0334 with pre_label `stub_src` ($0804);
+        // R2 [12..20) @ $0334 (creates ambiguous overlay at $0334..=$033B).
+        let mut raw = vec![0xBD, 0x05, 0x08, 0x60];
+        raw.extend_from_slice(&[0xEA; 16]);
+        state.load_binary(Addr(0x0800), raw).expect("load fixture");
+        state.block_types = vec![BlockType::Code; 20];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: Some("stub_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 12,
+                file_end: 20,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R2")
+            .apply(&mut state);
+
+        // (a) Nudging `LDA $0805,X` (+1) where `$0804` is PreLabel(R1) binds SymbolicOffsetBase::PreLabel(R1).
+        let nudged = compute_nudged_symbolic_offset(
+            &state,
+            Some(Location::Offset(0)),
+            Addr(0x0805),
+            None,
+            1,
+            false,
+        )
+        .expect("nudge to PreLabel(R1)");
+        assert_eq!(
+            nudged,
+            Some(SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(1)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            })
+        );
+
+        // (b) Nudging `LDA $0335,X` (+1) where `$0334` is ambiguous across R1/R2 returns Err.
+        let amb_nudge = compute_nudged_symbolic_offset(
+            &state,
+            Some(Location::Offset(0)),
+            Addr(0x0335),
+            None,
+            1,
+            false,
+        );
+        assert!(
+            amb_nudge.is_err_and(|e| e.contains("ambiguous")),
+            "nudging ambiguous overlay base must fail"
+        );
+
+        // (c) Tier 2 global submission targeting PreLabel ($0804) or ambiguous ($0334) returns Err
+        // instead of writing onto R1's Offset(4).
+        let req_pre = SymbolicOffsetSubmission {
+            site_address: Some(Addr(0x0800)),
+            site_location: Some(Location::Offset(0)),
+            target_address: Addr(0x0804),
+            target_location: None,
+            address_range: None,
+            offset_range: None,
+            input: "stub_src",
+            is_global: true,
+            is_zero_page_mode: false,
+        };
+        assert!(
+            plan_symbolic_offset_submission(&state, &req_pre)
+                .is_err_and(|e| e.contains("pre-label")),
+            "Tier 2 targeting PreLabel must return Err"
+        );
+        assert!(
+            plan_global_target_updates(
+                &state,
+                &[OperandTargetSite {
+                    site_location: Location::Offset(0),
+                    site_addr: Addr(0x0800),
+                    second_pair_location: None,
+                    second_pair_addr: None,
+                    raw_target: Addr(0x0334),
+                    is_zero_page_mode: false,
+                }],
+                "lbl",
+                false,
+                &mut SymbolicBaseCache::default(),
+            )
+            .is_err_and(|e| e.contains("ambiguous")),
+            "Tier 2 targeting ambiguous overlay must return Err"
+        );
+    }
+
+    #[test]
+    fn test_handle_comment_dialog_allows_non_addressable_bytes() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x0800), vec![0x01, 0x02, 0x03, 0x04])
+            .expect("load fixture");
+        core.state.block_types = vec![BlockType::DataByte; 4];
+        core.state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 4,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut core.state);
+        core.state.disassemble();
+        core.view.active_pane = ActivePane::Disassembly;
+        core.view.cursor_index = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(0))
+            .expect("NA byte row");
+
+        let events = core.apply_action(AppAction::SideComment);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::Comment {
+                    address: Addr(0x0800),
+                    location: Location::Offset(0),
+                    ..
+                })
+            )),
+            "SideComment on NonAddressable byte must open DialogType::Comment: {events:?}"
+        );
+    }
+
+    #[test]
+    fn test_nudge_scope_boundary_includes_collapsed_block() {
+        let mut core = Core::new();
+        // [0..=2]: NOP, NOP, NOP; [3..=6]: collapsed DataByte; [7]: RTS
+        core.state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        core.state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::DataByte,
+            BlockType::DataByte,
+            BlockType::DataByte,
+            BlockType::DataByte,
+            BlockType::Code,
+        ];
+        core.state.collapsed_blocks.push((3, 6));
+        core.state
+            .create_add_scope_command(0, 2)
+            .expect("add scope [0..=2]")
+            .command
+            .apply(&mut core.state);
+        core.state.disassemble();
+
+        core.view.active_pane = ActivePane::Disassembly;
+        core.view.cursor_index = core
+            .state
+            .line_index_containing_offset(0)
+            .expect("scope start line");
+
+        let _ = core.apply_action(AppAction::NudgeScopeBoundary { expand: true });
+        assert_eq!(
+            core.state.annotations.scopes().get(&0),
+            Some(&6),
+            "NudgeScopeBoundary expand must grow onto adjacent collapsed block [3..=6], not skip to RTS"
+        );
     }
 }

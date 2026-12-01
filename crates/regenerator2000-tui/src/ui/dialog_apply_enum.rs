@@ -11,7 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
 use ratatui_textarea::TextArea;
-use regenerator2000_core::state::{Addr, AppState, EnumDefinition};
+use regenerator2000_core::state::{Addr, AppState, EnumDefinition, Location};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +25,11 @@ enum EnumListItem {
     },
 }
 
-/// Modal dialog for selecting or creating an enum to apply at an address.
+/// Modal dialog for selecting or creating an enum to apply at a [`Location`].
 pub struct ApplyEnumDialog {
     search_textarea: TextArea<'static>,
     address: Addr,
+    location: Location,
     value: u16,
     list_state: ListState,
     filtered_items: Vec<EnumListItem>,
@@ -38,7 +39,7 @@ pub struct ApplyEnumDialog {
 impl ApplyEnumDialog {
     /// Creates a new [`ApplyEnumDialog`] focused on the matching enums for `value`.
     #[must_use]
-    pub fn new(address: Addr, value: u16, app_state: &AppState) -> Self {
+    pub fn new(address: Addr, location: Location, value: u16, app_state: &AppState) -> Self {
         let mut list_state = ListState::default();
         list_state.select(Some(0)); // Start focused on <None> or first item
 
@@ -54,6 +55,7 @@ impl ApplyEnumDialog {
         let mut dialog = Self {
             search_textarea,
             address,
+            location,
             value,
             list_state,
             filtered_items: Vec::new(),
@@ -386,6 +388,7 @@ impl Widget for ApplyEnumDialog {
                         EnumListItem::NoneOption => {
                             WidgetResult::Action(AppAction::ApplyEnumUsage {
                                 address: self.address,
+                                location: self.location,
                                 enum_name: None,
                             })
                         }
@@ -393,6 +396,7 @@ impl Widget for ApplyEnumDialog {
                         EnumListItem::EnumEntry { name, .. } => {
                             WidgetResult::Action(AppAction::ApplyEnumUsage {
                                 address: self.address,
+                                location: self.location,
                                 enum_name: Some(name.clone()),
                             })
                         }
@@ -459,7 +463,7 @@ mod tests {
             .user_global_enums
             .insert("joystick_ports".to_string(), other_def);
 
-        let mut dialog = ApplyEnumDialog::new(Addr(0x1000), 0x00, &app_state);
+        let mut dialog = ApplyEnumDialog::new(Addr(0x1000), Location::Offset(0), 0x00, &app_state);
         let mut ui_state = UIState::new(Theme::default());
 
         // Items: [0] NoneOption, [1] Colors (BLACK), [2] Separator, [3] joystick_ports
@@ -515,6 +519,7 @@ mod tests {
             ),
             WidgetResult::Action(AppAction::ApplyEnumUsage {
                 address: Addr(0x1000),
+                location: Location::Offset(0),
                 enum_name: Some("Colors".to_string()),
             })
         );
@@ -537,6 +542,7 @@ mod tests {
             ),
             WidgetResult::Action(AppAction::ApplyEnumUsage {
                 address: Addr(0x1000),
+                location: Location::Offset(0),
                 enum_name: Some("joystick_ports".to_string()),
             })
         );
@@ -586,6 +592,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
         ui_state.active_dialog = Some(Box::new(ApplyEnumDialog::new(
             Addr(0x1000),
+            Location::Offset(0),
             0x05,
             &core.state,
         )));
@@ -633,7 +640,7 @@ mod tests {
         assert_eq!(
             core.state
                 .annotations
-                .get(Addr(0x1000))
+                .get(Location::Offset(0))
                 .and_then(|e| e.enum_usage.as_deref()),
             Some("NewEnum")
         );

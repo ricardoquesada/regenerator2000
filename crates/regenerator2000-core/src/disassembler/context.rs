@@ -5,7 +5,8 @@
 //! inline `"x-ref: $xxxx, $yyyy"` side comments.
 
 use crate::state::{
-    Addr, AnnotationManager, BlockType, DocumentSettings, EnumDefinition, Label, XRef,
+    Addr, AddressMap, AnnotationManager, BlockType, DocumentSettings, EnumDefinition, Label,
+    Location, RegionId, ResolutionTarget, SymbolicOffsetBase, XRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,23 +19,25 @@ pub struct DisassemblyContext<'app> {
     pub data: &'app [u8],
     /// Per-byte [`BlockType`] classification parallel to [`Self::data`].
     pub block_types: &'app [BlockType],
-    /// Address-keyed map of user, system, and auto-generated [`Label`]s.
-    pub labels: &'app BTreeMap<Addr, Vec<Label>>,
-    /// Base 16-bit load address (origin) of [`Self::data`].
-    pub origin: Addr,
+    /// Location-keyed map of user, system, and auto-generated [`Label`]s.
+    pub labels: &'app BTreeMap<Location, Vec<Label>>,
+    /// Authoritative [`AddressMap`] for mapping byte offsets and runtime addresses.
+    pub address_map: &'app AddressMap,
     /// Document-level disassembly and formatting settings.
     pub settings: &'app DocumentSettings,
-    /// Sparse per-address annotations (comments, immediate formats, bookmarks, scopes, enums,
+    /// Sparse per-location annotations (comments, immediate formats, bookmarks, scopes, enums,
     /// and Tier 1/Tier 2 symbolic offsets).
     pub annotations: &'app AnnotationManager,
-    /// Inverted cross-reference index that maps target [`Addr`]s to typed [`XRef`]s.
-    pub cross_refs: &'app BTreeMap<Addr, Vec<XRef>>,
+    /// Inverted cross-reference index that maps target [`Location`]s to typed [`XRef`]s.
+    pub cross_refs: &'app BTreeMap<Location, Vec<XRef>>,
+    /// Inverted cross-reference index mapping physical `PreLabel` storage sites by [`RegionId`].
+    pub pre_label_xrefs: &'app BTreeMap<RegionId, Vec<XRef>>,
     /// Inclusive `(start_offset, end_offset)` byte-offset ranges of collapsed blocks.
     pub collapsed_blocks: &'app [(usize, usize)],
-    /// Set of addresses with manual user block splitters.
-    pub splitters: &'app BTreeSet<Addr>,
-    /// Pre-computed set of lexical scope end addresses for `O(log S)` boundary checks.
-    pub scope_ends: &'app BTreeSet<Addr>,
+    /// Set of locations with manual user block splitters.
+    pub splitters: &'app BTreeSet<Location>,
+    /// Pre-computed set of lexical scope end byte offsets for `O(log S)` boundary checks.
+    pub scope_ends: &'app BTreeSet<usize>,
 
     /// Project-local enum definitions keyed by enum name.
     pub enums: &'app BTreeMap<String, EnumDefinition>,
@@ -59,11 +62,14 @@ pub struct HandleArgs<'ctx> {
     /// Optional preceding block comment at `address`.
     pub line_comment: Option<String>,
     /// Optional local label names within the current lexical scope.
-    pub local_label_names: Option<&'ctx BTreeMap<Addr, String>>,
+    pub local_label_names: Option<&'ctx BTreeMap<Location, String>>,
     /// Optional map from scoped addresses to their enclosing scope names.
     pub label_scope_names: Option<&'ctx ScopeNameMap>,
     /// Name of the lexical scope that encloses `address`, if any.
-    pub current_scope_name: Option<String>,
+    pub current_scope_name: Option<&'ctx str>,
+    /// Enclosing [`RegionId`] when `pc` lies inside an explicit
+    /// [`AddressRegion`](crate::state::AddressRegion).
+    pub region_id: Option<RegionId>,
 }
 
 /// Enum definition name and matching variant name resolved for an operand value.
@@ -75,7 +81,7 @@ pub struct ResolvedEnumValue {
     pub variant_name: String,
 }
 
-/// Resolves `value` against the enum annotation at `address`.
+/// Resolves `value` against the enum annotation at `location`.
 ///
 /// Searches `enums`, `user_global_enums`, and `builtin_enums` in precedence order.
 #[must_use]
@@ -84,10 +90,10 @@ pub(crate) fn resolve_enum_at(
     enums: &BTreeMap<String, EnumDefinition>,
     user_global_enums: &BTreeMap<String, EnumDefinition>,
     builtin_enums: &BTreeMap<String, EnumDefinition>,
-    address: Addr,
+    location: Location,
     value: u16,
 ) -> Option<ResolvedEnumValue> {
-    let entry = annotations.get(address)?;
+    let entry = annotations.get(location)?;
     let enum_name = entry.enum_usage.as_ref()?;
     let enum_def = enums
         .get(enum_name)
@@ -101,55 +107,65 @@ pub(crate) fn resolve_enum_at(
 }
 
 impl DisassemblyContext<'_> {
-    /// Resolves `value` against the enum annotation at `address`.
-    ///
-    /// Searches project-local, user-global, and built-in enum tables in precedence order.
+    /// Resolves `value` against the enum annotation at byte `offset`.
     #[must_use]
-    pub fn resolve_enum_value(&self, address: Addr, value: u16) -> Option<ResolvedEnumValue> {
+    pub fn resolve_enum_value_at(&self, offset: usize, value: u16) -> Option<ResolvedEnumValue> {
         resolve_enum_at(
             self.annotations,
             self.enums,
             self.user_global_enums,
             self.builtin_enums,
-            address,
+            Location::Offset(offset),
             value,
         )
     }
 
-    /// Returns `true` if `addr` is a manual splitter, scope start, or scope end.
+    /// Returns `true` if byte `offset` is a manual splitter, scope start, or scope end.
     #[must_use]
-    pub fn is_virtual_splitter(&self, addr: Addr) -> bool {
-        self.splitters.contains(&addr)
-            || self.annotations.is_scope_start(addr)
-            || self.scope_ends.contains(&addr)
+    pub fn is_virtual_splitter_at_offset(&self, offset: usize) -> bool {
+        let loc = Location::Offset(offset);
+        self.splitters.contains(&loc)
+            || self.annotations.is_scope_start(offset)
+            || (self.scope_ends.contains(&offset)
+                && offset
+                    > self
+                        .address_map
+                        .span_bounds_at(offset, self.data.len())
+                        .start)
     }
 
-    /// Returns `true` when `addr` starts a new sub-block inside a split byte table.
+    /// Returns `true` when byte `offset` starts a new sub-block inside a split byte table.
     #[must_use]
-    pub fn is_split_table_subblock_boundary(&self, addr: Addr) -> bool {
-        self.is_virtual_splitter(addr)
+    pub fn is_split_table_subblock_boundary_at_offset(&self, offset: usize) -> bool {
+        self.is_virtual_splitter_at_offset(offset)
             || self
                 .annotations
-                .get(addr)
+                .get(Location::Offset(offset))
                 .is_some_and(|e| e.user_line_comment.is_some() || e.user_side_comment.is_some())
     }
 
-    /// Returns `true` if `addr` forces a new line inside a multi-byte data block.
+    /// Returns `true` if byte `offset` forces a new line inside a multi-byte data block.
     #[must_use]
-    pub fn breaks_data_group(&self, addr: Addr) -> bool {
+    pub fn breaks_data_group_at_offset(&self, offset: usize) -> bool {
+        let loc = Location::Offset(offset);
         // Ignore labels suppressed by an active Tier 2 `address_offset` so internal struct
         // fields (`struct_base + 1..N`) stay grouped cleanly unless split or commented.
-        let has_unsuppressed_label = self.labels.contains_key(&addr)
-            && !symbols::has_active_address_offset(addr, self.labels, self.annotations);
-        has_unsuppressed_label || self.is_split_table_subblock_boundary(addr)
+        let has_unsuppressed_label = self.labels.contains_key(&loc)
+            && !symbols::has_active_address_offset(
+                loc,
+                self.labels,
+                self.annotations,
+                self.address_map,
+            );
+        has_unsuppressed_label || self.is_split_table_subblock_boundary_at_offset(offset)
     }
 
-    /// Builds the inline side comment for `address` from annotations and cross-references.
+    /// Builds the inline side comment for `loc` from annotations and cross-references.
     #[must_use]
-    pub fn side_comment(&self, address: Addr, comment_prefix: &str) -> String {
+    pub fn side_comment_at(&self, loc: Location, comment_prefix: &str) -> String {
         let mut comment_parts = Vec::new();
 
-        if let Some(entry) = self.annotations.get(address) {
+        if let Some(entry) = self.annotations.get(loc) {
             if let Some(user_comment) = &entry.user_side_comment {
                 comment_parts.push(user_comment.clone());
             } else if let Some(sys_comment) = &entry.system_comment {
@@ -157,25 +173,56 @@ impl DisassemblyContext<'_> {
             }
         }
 
-        if let Some(refs) = self.cross_refs.get(&address)
+        if let Some(refs) = self.cross_refs.get(&loc)
             && !refs.is_empty()
             && self.settings.max_xref_count > 0
         {
             comment_parts.push(format_cross_references(refs, self.settings.max_xref_count));
         }
 
+        if comment_parts.is_empty() {
+            return String::new();
+        }
+        if comment_parts.len() == 1 {
+            return comment_parts.remove(0);
+        }
         let separator = format!(" {comment_prefix} ");
         comment_parts.join(&separator)
     }
 
-    /// Gets a descriptive comment for an operand `target_addr`, such as a hardware register note.
+    /// Resolves `target_addr` referenced from `site_loc` through [`AddressMap::resolve_target`],
+    /// honoring any per-site `target_region` pin on `site_loc`.
     #[must_use]
-    pub fn target_comment(&self, target_addr: Addr) -> Option<&str> {
-        let entry = self.annotations.get(target_addr)?;
-        let is_code_target = target_addr
-            .0
-            .checked_sub(self.origin.0)
-            .and_then(|off| self.block_types.get(off as usize))
+    pub fn resolve_target_for_site(
+        &self,
+        site_loc: Location,
+        target_addr: Addr,
+    ) -> ResolutionTarget {
+        let pinned_space = self.annotations.get(site_loc).and_then(|e| e.target_region);
+        self.address_map.resolve_target(
+            site_loc.offset(),
+            target_addr,
+            pinned_space,
+            self.data.len(),
+        )
+    }
+
+    /// Gets a descriptive comment for a [`SymbolicOffsetBase`], when backed by a [`Location`].
+    #[must_use]
+    pub fn target_comment_for_base(&self, base: SymbolicOffsetBase) -> Option<&str> {
+        match base {
+            SymbolicOffsetBase::Location(loc) => self.target_comment_at(loc),
+            SymbolicOffsetBase::PreLabel(_) => None,
+        }
+    }
+
+    /// Gets a descriptive comment for a [`Location`], preferring system comments on code targets.
+    #[must_use]
+    pub fn target_comment_at(&self, target_loc: Location) -> Option<&str> {
+        let entry = self.annotations.get(target_loc)?;
+        let is_code_target = target_loc
+            .offset()
+            .and_then(|off| self.block_types.get(off))
             .is_some_and(|bt| *bt == BlockType::Code);
 
         if is_code_target {

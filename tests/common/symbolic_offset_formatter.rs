@@ -1,7 +1,7 @@
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{
-    Addr, AnnotationManager, Assembler, BlockType, DocumentSettings, ImmediateFormat, Label,
-    LabelKind, LabelType, OffsetRadix, SymbolicOffset,
+    Addr, AddressMap, AnnotationManager, Assembler, BlockType, DocumentSettings, ImmediateFormat,
+    Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,11 +16,15 @@ pub fn format_raw_instruction(
     let labels = BTreeMap::new();
     let annotations = AnnotationManager::default();
     let empty_enums = BTreeMap::new();
+    let address_map = AddressMap::new(Addr(address));
     let ctx = regenerator2000_core::disassembler::formatter::FormatContext {
         opcode: opcodes[usize::from(opcode_byte)].as_ref().unwrap(),
         operands,
         address: Addr(address),
-        target_context: None,
+        site_location: Location::Offset(0),
+        address_map: &address_map,
+        data_len: 1 + operands.len(),
+        resolved_target: None,
         labels: &labels,
         settings,
         annotations: &annotations,
@@ -76,11 +80,14 @@ pub fn assert_symbolic_offset_formatting_all_modes(
         );
     }
 
+    let map = AddressMap::new(Addr(0x1000));
     let mut ann = AnnotationManager::default();
+    let code_len = 0x31;
+    let loc_for = |a: u16| map.addr_to_location_fallback(Addr(a), code_len);
     for (addr, base) in [(0x00FC, 0x00FB), (0x00DE, 0x00DD)] {
-        ann.update(Addr(addr), |e| {
+        ann.update(loc_for(addr), |e| {
             e.address_offset = Some(SymbolicOffset {
-                base: Addr(base),
+                base: SymbolicOffsetBase::Location(loc_for(base)),
                 offset: 1,
                 radix: OffsetRadix::Decimal,
             });
@@ -128,9 +135,9 @@ pub fn assert_symbolic_offset_formatting_all_modes(
         (0x1021, 0xC100, -1, OffsetRadix::Decimal),
         (0x1023, 0xC100, -1, OffsetRadix::Decimal),
     ] {
-        ann.update(Addr(addr), |e| {
+        ann.update(loc_for(addr), |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(base),
+                base: SymbolicOffsetBase::Location(loc_for(base)),
                 offset,
                 radix,
             });
@@ -142,7 +149,7 @@ pub fn assert_symbolic_offset_formatting_all_modes(
         (0x1025, ImmediateFormat::LowByte(Addr(0xC100))),
         (0x1027, ImmediateFormat::LowByte(Addr(0x00EE))),
     ] {
-        ann.update(Addr(addr), |e| {
+        ann.update(loc_for(addr), |e| {
             e.immediate_format = Some(fmt);
         });
     }
@@ -249,11 +256,14 @@ fn assert_hilo_split_table_offsets(
     };
     let empty_xrefs = BTreeMap::new();
     let empty_splitters = BTreeSet::new();
+    let hilo_map = AddressMap::new(Addr(0x3000));
     let mut hilo_ann = AnnotationManager::default();
     for (addr, base) in [(0x3000, 0xC100), (0x3003, 0xC105)] {
-        hilo_ann.update(Addr(addr), |e| {
+        hilo_ann.update(hilo_map.addr_to_location_fallback(Addr(addr), 4), |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(base),
+                base: SymbolicOffsetBase::Location(
+                    hilo_map.addr_to_location_fallback(Addr(base), 4),
+                ),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             });

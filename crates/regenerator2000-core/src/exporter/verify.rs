@@ -69,7 +69,15 @@ pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult 
         process::id(),
         unique_id
     ));
-    let _ = fs::create_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return VerifyResult {
+            assembler,
+            success: false,
+            message: format!("Failed to create temp dir: {e}"),
+            diff_count: 0,
+            total_bytes: state.raw_data.len(),
+        };
+    }
 
     let asm_stem = format!("verify_{}", assembler_file_suffix(assembler));
     let asm_file = dir.join(format!("{asm_stem}.asm"));
@@ -121,7 +129,7 @@ pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult 
     // 3. Compare the assembled PRG output against `state.origin` and `state.raw_data`.
     let result = match fs::read(&prg_file) {
         Ok(assembled_bytes) => {
-            compare_assembled_prg(state.origin, &state.raw_data, &assembled_bytes, assembler)
+            compare_assembled_prg(state.origin(), &state.raw_data, &assembled_bytes, assembler)
         }
         Err(e) => VerifyResult {
             assembler,
@@ -217,7 +225,10 @@ fn compare_assembled_prg(
             if a != b {
                 if shown < 5 {
                     let addr = origin.wrapping_add(i as u16);
-                    let _ = write!(msg, "\n    ${addr:04x}: expected ${a:02x}, got ${b:02x}");
+                    let _ = write!(
+                        msg,
+                        "\n    +${i:04x} (${addr:04x}): expected ${a:02x}, got ${b:02x}"
+                    );
                 }
                 shown += 1;
             }
@@ -281,18 +292,45 @@ fn run_assembler(
         }
         Assembler::Ca65 => {
             // cl65 runs both the ca65 assembler and the ld65 linker in one step.
-            let mut cmd = Command::new("cl65");
-            cmd.arg("-t").arg("c64");
-            if use_illegal_opcodes {
-                cmd.arg("--cpu").arg("6502X");
-            }
-            cmd.arg("-C")
-                .arg("c64-asm.cfg")
-                .arg(asm_file)
-                .arg("-o")
-                .arg(prg_file)
-                .current_dir(work_dir)
-                .output()
+            // Use a custom linker config with `size = $10000 - %S` instead of `c64-asm.cfg`
+            // (`size = $D000 - %S`) so valid 52 KB-64 KB binaries link cleanly.
+            const CA65_FULL_MEM_CFG: &str = "\
+FEATURES {
+    STARTADDRESS: default = $0801;
+}
+SYMBOLS {
+    __LOADADDR__: type = import;
+}
+MEMORY {
+    ZP:       file = \"\", start = $0002,  size = $00FE,      define = yes;
+    LOADADDR: file = %O, start = %S - 2, size = $0002;
+    MAIN:     file = %O, start = %S,     size = $10000 - %S;
+}
+SEGMENTS {
+    ZEROPAGE: load = ZP,       type = zp,  optional = yes;
+    LOADADDR: load = LOADADDR, type = ro;
+    EXEHDR:   load = MAIN,     type = ro,  optional = yes;
+    CODE:     load = MAIN,     type = rw;
+    RODATA:   load = MAIN,     type = ro,  optional = yes;
+    DATA:     load = MAIN,     type = rw,  optional = yes;
+    BSS:      load = MAIN,     type = bss, optional = yes, define = yes;
+}
+";
+            let cfg_path = work_dir.join("verify_ca65.cfg");
+            fs::write(&cfg_path, CA65_FULL_MEM_CFG).and_then(|()| {
+                let mut cmd = Command::new("cl65");
+                cmd.arg("-t").arg("c64");
+                if use_illegal_opcodes {
+                    cmd.arg("--cpu").arg("6502X");
+                }
+                cmd.arg("-C")
+                    .arg(&cfg_path)
+                    .arg(asm_file)
+                    .arg("-o")
+                    .arg(prg_file)
+                    .current_dir(work_dir)
+                    .output()
+            })
         }
         Assembler::Kick => {
             // Resolve relative KICKASS_JAR paths before changing current_dir to work_dir.
@@ -354,7 +392,10 @@ fn count_diffs(a: &[u8], b: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Addr, AppState, Assembler, BlockType, EnumDefinition};
+    use crate::state::{
+        Addr, AddressMap, AddressRegion, AppState, Assembler, BlockType, EnumDefinition, Location,
+        OffsetRadix, RegionId, RegionKind, SymbolicOffset, SymbolicOffsetBase, TargetSpace,
+    };
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -392,7 +433,7 @@ mod tests {
     #[test]
     fn test_verify_roundtrip_preserves_enums_without_cloning_state() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // LDA #$00, LDX #$01, LDY #$02, RTS
         state.raw_data = vec![0xA9, 0x00, 0xA2, 0x01, 0xA0, 0x02, 0x60];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -410,7 +451,7 @@ mod tests {
                 source_file: None,
             },
         );
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(Location::Offset(0), |e| {
             e.enum_usage = Some("ProjectColors".to_string());
         });
 
@@ -426,7 +467,7 @@ mod tests {
                 source_file: None,
             },
         );
-        state.annotations.update(Addr(0x1002), |e| {
+        state.annotations.update(Location::Offset(2), |e| {
             e.enum_usage = Some("GlobalModes".to_string());
         });
 
@@ -442,7 +483,7 @@ mod tests {
                 source_file: None,
             },
         );
-        state.annotations.update(Addr(0x1004), |e| {
+        state.annotations.update(Location::Offset(4), |e| {
             e.enum_usage = Some("BuiltinFlags".to_string());
         });
 
@@ -481,5 +522,410 @@ mod tests {
             );
             assert_eq!(result.diff_count, 0);
         }
+    }
+
+    fn assert_roundtrip_all_available_assemblers(state: &AppState, label: &str) {
+        for &asm in Assembler::all() {
+            let result = verify_roundtrip(state, asm);
+            if result.message.contains("not found in PATH") {
+                continue;
+            }
+            assert!(
+                result.success,
+                "{asm} roundtrip failed for {label}: {}",
+                result.message
+            );
+            assert_eq!(
+                result.diff_count, 0,
+                "{asm} diff_count non-zero for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_verify_v1_single_relocated_stub_with_pre_label() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // Base [0..15) ($0801..=$080F):
+        //   0..2  ($0801): LDX #$04       (A2 04)
+        //   2..5  ($0803): LDA $080F,X    (BD 0F 08) -> SymbolicOffset(PreLabel(R1), -1)
+        //   5..8  ($0806): STA $0333,X    (9D 33 03)
+        //   8..9  ($0809): DEX            (CA)
+        //   9..11 ($080A): BNE $0803      (D0 F7)
+        //  11..14 ($080C): JSR $0334      (20 34 03)
+        //  14..15 ($080F): RTS            (60)
+        // R1 [15..23) @ $0334..=$033B (phys $0810):
+        //  15..17 ($0334): LDA #$01       (A9 01)
+        //  17..19 ($0336): BNE $033B      (D0 03)
+        //  19..22 ($0338): JMP $0334      (4C 34 03)
+        //  22..23 ($033B): RTS            (60)
+        state.raw_data = vec![
+            0xA2, 0x04, 0xBD, 0x0F, 0x08, 0x9D, 0x33, 0x03, 0xCA, 0xD0, 0xF7, 0x20, 0x34, 0x03,
+            0x60, 0xA9, 0x01, 0xD0, 0x03, 0x4C, 0x34, 0x03, 0x60,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 15,
+                file_end: 23,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("cassette_stub".to_string()),
+                pre_label: Some("stub_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.annotations.update(Location::Offset(2), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(1)),
+                offset: -1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+
+        state.perform_analysis();
+        assert_roundtrip_all_available_assemblers(&state, "V1 single relocated stub");
+    }
+
+    #[test]
+    fn test_verify_v2_two_overlays_colliding_auto_labels_and_sidecars() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // Base [0..10) ($0801..=$080A):
+        //   0..3  ($0801): LDA $080B,X  (BD 0B 08) -> R1 PreLabel
+        //   3..6  ($0804): JSR $0334    (20 34 03) -> pinned to Region(R1)
+        //   6..9  ($0807): LDA $0813,X  (BD 13 08) -> R2 PreLabel
+        //   9..10 ($080A): RTS          (60)
+        // R1 [10..18) @ $0334..=$033B (phys $080B):
+        //  10..13 ($0334): JMP $0334    (4C 34 03) -> auto label s_0334_r1
+        //  13..14 ($0337): RTS          (60)
+        //  14..18 ($0338): ExternalFile [0xAA, 0xBB, 0xCC, 0xDD]
+        // R2 [18..26) @ $0334..=$033B (phys $0813):
+        //  18..21 ($0334): JMP $0334    (4C 34 03) -> auto label s_0334_r2
+        //  21..22 ($0337): RTS          (60)
+        //  22..26 ($0338): ExternalFile [0x11, 0x22, 0x33, 0x44]
+        state.raw_data = vec![
+            0xBD, 0x0B, 0x08, 0x20, 0x34, 0x03, 0xBD, 0x13, 0x08, 0x60, 0x4C, 0x34, 0x03, 0x60,
+            0xAA, 0xBB, 0xCC, 0xDD, 0x4C, 0x34, 0x03, 0x60, 0x11, 0x22, 0x33, 0x44,
+        ];
+        let mut block_types = vec![BlockType::Code; state.raw_data.len()];
+        block_types[14..18].fill(BlockType::ExternalFile);
+        block_types[22..26].fill(BlockType::ExternalFile);
+        state.block_types = block_types;
+
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 10,
+                    file_end: 18,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("overlay1".to_string()),
+                    pre_label: Some("r1_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 18,
+                    file_end: 26,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("overlay2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.annotations.update(Location::Offset(3), |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(1)));
+        });
+
+        state.perform_analysis();
+
+        let r1_lbl = state
+            .labels
+            .get(&Location::Offset(10))
+            .and_then(|v| v.first())
+            .map(|l| l.name.as_str());
+        let r2_lbl = state
+            .labels
+            .get(&Location::Offset(18))
+            .and_then(|v| v.first())
+            .map(|l| l.name.as_str());
+        assert!(
+            r1_lbl.is_some() && r2_lbl.is_some() && r1_lbl != r2_lbl,
+            "Colliding overlay auto-labels must be disambiguated: r1={r1_lbl:?}, r2={r2_lbl:?}"
+        );
+
+        assert_roundtrip_all_available_assemblers(&state, "V2 overlapping overlays + sidecars");
+    }
+
+    #[test]
+    fn test_verify_v3_zero_page_relocated_forward_and_backward_refs() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        state.settings.preserve_long_bytes = true;
+
+        // Base [0..16) ($0801..=$0810) forward ZP refs + preserve_long_bytes abs ref:
+        //   0..2  : LDA $50      (A5 50) -> ZeroPage
+        //   2..4  : LDA $50,X    (B5 50) -> ZeroPageX
+        //   4..6  : LDA ($50,X)  (A1 50) -> IndirectX
+        //   6..8  : LDA ($50),Y  (B1 50) -> IndirectY
+        //   8..10 : LDX $51      (A6 51) -> ZeroPage
+        //  10..12 : LDX $50,Y    (B6 50) -> ZeroPageY
+        //  12..15 : LDA $0050    (AD 50 00) -> Absolute (preserve_long_bytes)
+        //  15..16 : RTS          (60)
+        // R1 [16..20) @ $0050..=$0053:
+        //  16..18 ($0050): DataByte [0x11, 0x22]
+        //  18..20 ($0052): LDA $50 (A5 50), RTS (60) -> actually make 18..21: A5 50 60!
+        // Base [21..24) ($0816..=$0818) backward ZP ref:
+        //  21..23 : LDA $50      (A5 50)
+        //  23..24 : RTS          (60)
+        state.raw_data = vec![
+            0xA5, 0x50, 0xB5, 0x50, 0xA1, 0x50, 0xB1, 0x50, 0xA6, 0x51, 0xB6, 0x50, 0xAD, 0x50,
+            0x00, 0x60, 0x11, 0x22, 0xA5, 0x50, 0x60, 0xA5, 0x50, 0x60,
+        ];
+        let mut block_types = vec![BlockType::Code; state.raw_data.len()];
+        block_types[16] = BlockType::DataByte;
+        block_types[17] = BlockType::DataByte;
+        state.block_types = block_types;
+
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 16,
+                file_end: 21,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0050),
+                },
+                name: Some("zp_block".to_string()),
+                pre_label: Some("zp_src".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.perform_analysis();
+        assert_roundtrip_all_available_assemblers(&state, "V3 zero-page forward/backward refs");
+    }
+
+    #[test]
+    fn test_verify_v4_adjacent_regions_non_addressable_base_resume_and_eof() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..2)   Base ($0801): NOP, RTS
+        // [2..6)   R1 ($0334) with PreLabel: LDA #$01, JMP $0334 -> wait: 2+3=5 bytes! Make [2..7): A9 01 4C 34 03
+        // [7..12)  R2 ($0400) with PreLabel: LDA #$02, JMP $0400 (A9 02 4C 00 04)
+        // [12..16) R3 (NonAddressable): DE AD BE EF
+        // [16..18) Base ($0811): NOP, RTS (EA 60)
+        // [18..22) R4 ($0500) ending at EOF with PreLabel: LDA #$03, RTS (A9 03 60 EA)
+        state.raw_data = vec![
+            0xEA, 0x60, 0xA9, 0x01, 0x4C, 0x34, 0x03, 0xA9, 0x02, 0x4C, 0x00, 0x04, 0xDE, 0xAD,
+            0xBE, 0xEF, 0xEA, 0x60, 0xA9, 0x03, 0x60, 0xEA,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 2,
+                    file_end: 7,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: Some("r1_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 7,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 12,
+                    file_end: 16,
+                    kind: RegionKind::NonAddressable,
+                    name: Some("na_pad".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(4),
+                    file_start: 18,
+                    file_end: 22,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0500),
+                    },
+                    name: Some("r4_eof".to_string()),
+                    pre_label: Some("r4_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.perform_analysis();
+        assert_roundtrip_all_available_assemblers(
+            &state,
+            "V4 adjacent R1->R2->NonAddressable->Base->R4(EOF)",
+        );
+    }
+
+    #[test]
+    fn test_verify_v5_1541_disallow_outward_isolated_externals() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // Base [0..6) ($0801..=$0806):
+        //   0..3 : LDA $1800 (AD 00 18) -> Base external $1800
+        //   3..5 : LDA $FC   (A5 FC)    -> Base external $00FC
+        //   5..6 : RTS       (60)
+        // R3 [6..12) @ $0500 (disallow_inward = true, disallow_outward = true):
+        //   6..9 : LDA $1800 (AD 00 18) -> Isolated(R3) external $1800
+        //   9..11: LDA $FC   (A5 FC)    -> Isolated(R3) external $00FC
+        //  11..12: RTS       (60)
+        state.raw_data = vec![
+            0xAD, 0x00, 0x18, 0xA5, 0xFC, 0x60, 0xAD, 0x00, 0x18, 0xA5, 0xFC, 0x60,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(3),
+                file_start: 6,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0500),
+                },
+                name: Some("drive_1541".to_string()),
+                pre_label: Some("drive_src".to_string()),
+                disallow_inward: true,
+                disallow_outward: true,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.perform_analysis();
+        assert_roundtrip_all_available_assemblers(&state, "V5 1541 disallow_outward isolation");
+    }
+
+    #[test]
+    fn test_verify_v6_non_addressable_with_pre_label_referenced_from_base() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // Base [0..4) ($0801..=$0804):
+        //   0..3 : LDA $080A,X  (BD 0A 08) -> forward ref to R2 NonAddressable PreLabel `na_blob`
+        //   3..4 : RTS          (60)
+        // R1 [4..10) Relocated @ $0334..=$0339 (phys $0805..=$080A):
+        //   4..7 : JMP $0334    (4C 34 03)
+        //   7..9 : LDA #$01     (A9 01)
+        //   9..10: RTS          (60)
+        // R2 [10..14) NonAddressable (phys $080B..=$080E, pre_label = "na_blob"):
+        //  10..14: [0xDE, 0xAD, 0xBE, 0xEF]
+        // Base [14..18) ($080F..=$0812):
+        //  14..17: LDA $080B,X  (BD 0B 08) -> backward ref to R2 NonAddressable PreLabel `na_blob`
+        //  17..18: RTS          (60)
+        state.raw_data = vec![
+            0xBD, 0x0A, 0x08, 0x60, 0x4C, 0x34, 0x03, 0xA9, 0x01, 0x60, 0xDE, 0xAD, 0xBE, 0xEF,
+            0xBD, 0x0B, 0x08, 0x60,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 10,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("reloc_stub".to_string()),
+                    pre_label: Some("reloc_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 10,
+                    file_end: 14,
+                    kind: RegionKind::NonAddressable,
+                    name: Some("blob".to_string()),
+                    pre_label: Some("na_blob".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.annotations.update(Location::Offset(0), |e| {
+            e.operand_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(2)),
+                offset: -1,
+                radix: OffsetRadix::Decimal,
+            });
+        });
+
+        state.perform_analysis();
+        assert_roundtrip_all_available_assemblers(
+            &state,
+            "V6 Relocated -> NonAddressable(with pre_label) -> BaseSpace",
+        );
+    }
+
+    #[test]
+    fn test_verify_ca65_accepts_large_binary_above_51kb() {
+        if Command::new("cl65").arg("--version").output().is_err() {
+            return;
+        }
+        let mut state = AppState::new();
+        // 56 KB payload at $0801 ($0801..=$E800) exceeds stock `c64-asm.cfg` `$D000` limit.
+        state
+            .load_binary(Addr(0x0801), vec![0xEA; 56 * 1024])
+            .expect("load 56 KB binary");
+        state.block_types = vec![BlockType::DataByte; state.raw_data.len()];
+        state.perform_analysis();
+
+        let res = verify_roundtrip(&state, Assembler::Ca65);
+        assert!(
+            res.success,
+            "56 KB binary must verify under ca65: {}",
+            res.message
+        );
     }
 }

@@ -33,7 +33,7 @@ fn run_tui_unpack_flow(prg_path: &Path) -> (AppState, CoreViewState, Option<&'st
 
     let result = unpack(
         &core.state.raw_data,
-        core.state.origin.0,
+        core.state.origin().0,
         &UnpackConfig::default(),
         None,
     );
@@ -81,7 +81,8 @@ fn assert_project_state_parity(
     mcp_view: &CoreViewState,
 ) {
     assert_eq!(
-        tui_state.origin, mcp_state.origin,
+        tui_state.origin(),
+        mcp_state.origin(),
         "{fixture}: origin mismatch"
     );
     assert_eq!(
@@ -219,7 +220,7 @@ fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
 
     let result = unpack(
         &core.state.raw_data,
-        core.state.origin.0,
+        core.state.origin().0,
         &UnpackConfig::default(),
         None,
     );
@@ -277,14 +278,14 @@ fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
     let entry_address = core.state.entry_point.expect("entry_point must be set");
     core.state.apply_import_context(
         core.state.settings.system.clone(),
-        core.state.origin,
+        core.state.origin(),
         entry_address,
         EntryAnalysisMode::AnalyzeAndLabel,
     );
     assert!(
         core.state
             .labels
-            .get(&Addr(0x080D))
+            .get(&core.state.addr_to_location_fallback(Addr(0x080D)))
             .is_some_and(|labels| labels.iter().any(|label| label.name == "start")),
         "confirming with AnalyzeAndLabel must label entry $080D as start"
     );

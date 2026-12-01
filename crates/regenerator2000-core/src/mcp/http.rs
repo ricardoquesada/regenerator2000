@@ -4,7 +4,7 @@
 //! asynchronous [`McpRequest`] channel.
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, Implementation,
     InitializeRequestParams, InitializeResult, ListResourcesResult, ListToolsResult,
     PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
     ServerCapabilities, ServerConfig, SubscriptionFilter,
@@ -40,7 +40,7 @@ impl RegeneratorOps {
     }
 
     /// Sends an [`McpRequest`] over the channel and waits for the response.
-    async fn send_request(&self, method: &str, params: Value) -> Result<Value, String> {
+    async fn send_request(&self, method: &str, params: Value) -> Result<Value, ErrorData> {
         let (tx, rx) = oneshot::channel();
         let request = McpRequest {
             method: method.to_string(),
@@ -51,14 +51,20 @@ impl RegeneratorOps {
         self.sender
             .send(request)
             .await
-            .map_err(|e| format!("Failed to send request: {e}"))?;
+            .map_err(|e| ErrorData::internal_error(format!("Failed to send request: {e}"), None))?;
 
-        let response = rx
-            .await
-            .map_err(|e| format!("Failed to receive response: {e}"))?;
+        let response = rx.await.map_err(|e| {
+            ErrorData::internal_error(format!("Failed to receive response: {e}"), None)
+        })?;
 
+        // Forward JSON-RPC error codes (such as `-32602` ambiguity rejections) and structured
+        // `data` payloads (such as candidate `{region_id, offset, region_name}` lists) verbatim.
         if let Some(error) = response.error {
-            Err(error.message)
+            Err(ErrorData::new(
+                ErrorCode(error.code),
+                error.message,
+                error.data,
+            ))
         } else {
             Ok(response.result.unwrap_or(Value::Null))
         }
@@ -97,8 +103,7 @@ impl ServerHandler for RegeneratorOps {
             "initialize",
             serde_json::to_value(&request).unwrap_or(Value::Null),
         )
-        .await
-        .map_err(|e| ErrorData::internal_error(e, None))?;
+        .await?;
         self.negotiate_initialize(&request)
     }
 
@@ -108,12 +113,10 @@ impl ServerHandler for RegeneratorOps {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let params = serde_json::to_value(request).unwrap_or(Value::Null);
-        match self.send_request("tools/list", params).await {
-            Ok(val) => serde_json::from_value(val).map_err(|e| {
-                ErrorData::internal_error(format!("Failed to parse tools list: {e}"), None)
-            }),
-            Err(e) => Err(ErrorData::internal_error(e, None)),
-        }
+        let val = self.send_request("tools/list", params).await?;
+        serde_json::from_value(val).map_err(|e| {
+            ErrorData::internal_error(format!("Failed to parse tools list: {e}"), None)
+        })
     }
 
     async fn call_tool(
@@ -126,15 +129,11 @@ impl ServerHandler for RegeneratorOps {
             "arguments": request.arguments
         });
 
-        match self.send_request("tools/call", params).await {
-            Ok(val) => {
-                let result: CallToolResult = serde_json::from_value(val).map_err(|e| {
-                    ErrorData::internal_error(format!("Failed to parse tool result: {e}"), None)
-                })?;
-                Ok(CallToolResponse::Complete(result))
-            }
-            Err(e) => Err(ErrorData::internal_error(e, None)),
-        }
+        let val = self.send_request("tools/call", params).await?;
+        let result: CallToolResult = serde_json::from_value(val).map_err(|e| {
+            ErrorData::internal_error(format!("Failed to parse tool result: {e}"), None)
+        })?;
+        Ok(CallToolResponse::Complete(result))
     }
 
     async fn list_resources(
@@ -143,12 +142,10 @@ impl ServerHandler for RegeneratorOps {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         let params = serde_json::to_value(request).unwrap_or(Value::Null);
-        match self.send_request("resources/list", params).await {
-            Ok(val) => serde_json::from_value(val).map_err(|e| {
-                ErrorData::internal_error(format!("Failed to parse resources list: {e}"), None)
-            }),
-            Err(e) => Err(ErrorData::internal_error(e, None)),
-        }
+        let val = self.send_request("resources/list", params).await?;
+        serde_json::from_value(val).map_err(|e| {
+            ErrorData::internal_error(format!("Failed to parse resources list: {e}"), None)
+        })
     }
 
     async fn read_resource(
@@ -157,18 +154,11 @@ impl ServerHandler for RegeneratorOps {
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let params = serde_json::json!({ "uri": request.uri });
-        match self.send_request("resources/read", params).await {
-            Ok(val) => {
-                let result: ReadResourceResult = serde_json::from_value(val).map_err(|e| {
-                    ErrorData::internal_error(
-                        format!("Failed to parse read resource result: {e}"),
-                        None,
-                    )
-                })?;
-                Ok(ReadResourceResponse::Complete(result))
-            }
-            Err(e) => Err(ErrorData::internal_error(e, None)),
-        }
+        let val = self.send_request("resources/read", params).await?;
+        let result: ReadResourceResult = serde_json::from_value(val).map_err(|e| {
+            ErrorData::internal_error(format!("Failed to parse read resource result: {e}"), None)
+        })?;
+        Ok(ReadResourceResponse::Complete(result))
     }
 }
 

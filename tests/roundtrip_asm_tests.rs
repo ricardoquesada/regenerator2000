@@ -7,11 +7,12 @@
 //!   - 64tass
 //!   - ACME
 //!   - ca65 (via cl65)
-//!   - KickAssembler (via java -jar KickAss.jar)
+//!   - `KickAssembler` (via java -jar KickAss.jar)
 
 use regenerator2000_core::exporter::verify_roundtrip;
 use regenerator2000_core::state::{
-    Addr, AppState, Assembler, BlockType, Label, LabelKind, LabelType,
+    Addr, AppState, Assembler, BlockType, ImmediateFormat, Label, LabelKind, LabelType, Location,
+    OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -21,7 +22,7 @@ use regenerator2000_core::state::{
 #[test]
 fn test_roundtrip_petscii_text() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
 
     // Code: JSR $1007; RTS
     // PETSCII string: "REGENERATOR" (0x52, 0x45, 0x47, 0x45, 0x4E, 0x45, 0x52, 0x41, 0x54, 0x4F, 0x52)
@@ -60,7 +61,7 @@ fn test_roundtrip_petscii_text() {
 #[test]
 fn test_roundtrip_screencode_text() {
     let mut state = AppState::new();
-    state.origin = Addr(0x2000);
+    state.set_origin(Addr(0x2000));
 
     // Code: JMP $2003
     // Screencodes for "C64": 3, 54, 52
@@ -102,7 +103,7 @@ fn test_roundtrip_screencode_text() {
 #[test]
 fn test_roundtrip_lohi_hilo_address_tables() {
     let mut state = AppState::new();
-    state.origin = Addr(0x8000);
+    state.set_origin(Addr(0x8000));
 
     // LDA #$00; RTS; table bytes
     state.raw_data = vec![
@@ -147,7 +148,7 @@ fn test_roundtrip_lohi_hilo_address_tables() {
 #[test]
 fn test_roundtrip_local_label_scopes() {
     let mut state = AppState::new();
-    state.origin = Addr(0x0801);
+    state.set_origin(Addr(0x0801));
 
     // Subroutine 1: JSR $0808; RTS
     // Subroutine 2: LDA #$01; BNE $080B; RTS; RTS
@@ -165,7 +166,7 @@ fn test_roundtrip_local_label_scopes() {
 
     // Add main subroutine label
     state.labels.insert(
-        Addr(0x0808),
+        Location::Offset(7),
         vec![Label {
             name: "main_routine".to_string(),
             kind: LabelKind::User,
@@ -175,7 +176,7 @@ fn test_roundtrip_local_label_scopes() {
 
     // Add local branch label inside main_routine
     state.labels.insert(
-        Addr(0x080C),
+        Location::Offset(11),
         vec![Label {
             name: "loop".to_string(),
             kind: LabelKind::User,
@@ -212,10 +213,8 @@ fn test_roundtrip_local_label_scopes() {
 
 #[test]
 fn test_roundtrip_symbolic_offsets_all_assemblers() {
-    use regenerator2000_core::state::{ImmediateFormat, OffsetRadix, SymbolicOffset};
-
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.settings.preserve_long_bytes = true;
 
     // Memory layout ($1000..=$1101, 258 bytes):
@@ -271,7 +270,9 @@ fn test_roundtrip_symbolic_offsets_all_assemblers() {
     state.block_types = block_types;
 
     // Exclude $00FD from auto-labelling so `LDA $FE` emits unlabelled ZP base `$fd + 1`
-    state.user_excluded_addresses.insert(Addr(0x00FD));
+    state
+        .user_excluded_addresses
+        .insert(Location::external_base(Addr(0x00FD)));
     state.excluded_addresses.insert(Addr(0x00FD));
 
     for (addr, name, ltype) in [
@@ -283,8 +284,9 @@ fn test_roundtrip_symbolic_offsets_all_assemblers() {
         (0x1035, "sub_1035", LabelType::Subroutine),
         (0x1100, "sub_1100", LabelType::Subroutine),
     ] {
+        let loc = state.addr_to_location_fallback(Addr(addr));
         state.labels.insert(
-            Addr(addr),
+            loc,
             vec![Label {
                 name: name.to_string(),
                 kind: LabelKind::User,
@@ -294,69 +296,77 @@ fn test_roundtrip_symbolic_offsets_all_assemblers() {
     }
 
     // Tier 2 global address offsets
-    state.annotations.update(Addr(0x00FC), |e| {
-        e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x00FB),
-            offset: 1,
-            radix: OffsetRadix::Decimal,
+    state
+        .annotations
+        .update(Location::external_base(Addr(0x00FC)), |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
         });
-    });
-    state.annotations.update(Addr(0x00FE), |e| {
-        e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x00FD),
-            offset: 1,
-            radix: OffsetRadix::Decimal,
+    state
+        .annotations
+        .update(Location::external_base(Addr(0x00FE)), |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FD))),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
         });
-    });
-    state.annotations.update(Addr(0x0428), |e| {
-        e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x0400),
-            offset: 0x28,
-            radix: OffsetRadix::Hex,
+    state
+        .annotations
+        .update(Location::external_base(Addr(0x0428)), |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0400))),
+                offset: 0x28,
+                radix: OffsetRadix::Hex,
+            });
         });
-    });
 
     // Tier 1 per-site operand offsets
-    state.annotations.update(Addr(0x1007), |e| {
+    state.annotations.update(Location::Offset(7), |e| {
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0x0100),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0100))),
             offset: -1,
             radix: OffsetRadix::Decimal,
         });
     });
-    state.annotations.update(Addr(0x100C), |e| {
+    state.annotations.update(Location::Offset(0x0C), |e| {
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0x00EB),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00EB))),
             offset: 2,
             radix: OffsetRadix::Decimal,
         });
     });
-    state.annotations.update(Addr(0x100E), |e| {
+    state.annotations.update(Location::Offset(0x0E), |e| {
         e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x1034)));
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0x1035),
+            base: SymbolicOffsetBase::Location(Location::Offset(0x35)),
             offset: -1,
             radix: OffsetRadix::Decimal,
         });
     });
-    state.annotations.update(Addr(0x1010), |e| {
+    state.annotations.update(Location::Offset(0x10), |e| {
         e.immediate_format = Some(ImmediateFormat::HighByte(Addr(0x1034)));
         e.operand_offset = Some(SymbolicOffset {
-            base: Addr(0x1035),
+            base: SymbolicOffsetBase::Location(Location::Offset(0x35)),
             offset: -1,
             radix: OffsetRadix::Decimal,
         });
     });
     for (site, base) in [
-        (0x1013, 0x1035),
+        (0x1013u16, 0x1035u16),
         (0x1015, 0x1030),
         (0x1016, 0x1035),
         (0x1019, 0x1100),
         (0x101A, 0x1035),
     ] {
-        state.annotations.update(Addr(site), |e| {
+        let site_loc = state.addr_to_location_fallback(Addr(site));
+        let base_loc = state.addr_to_location_fallback(Addr(base));
+        state.annotations.update(site_loc, |e| {
             e.operand_offset = Some(SymbolicOffset {
-                base: Addr(base),
+                base: SymbolicOffsetBase::Location(base_loc),
                 offset: -1,
                 radix: OffsetRadix::Decimal,
             });
@@ -393,10 +403,8 @@ fn test_roundtrip_symbolic_offsets_all_assemblers() {
 
 #[test]
 fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
-    use regenerator2000_core::state::{OffsetRadix, SymbolicOffset};
-
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
 
     // Memory layout ($1000..=$1014, 21 bytes):
     // $1000 (3): 8D 21 D0    STA EXTCOL + 1         ($D021 `BGCOL0` System label suppressed by Tier 2!)
@@ -423,7 +431,7 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
 
     // System labels at $D020 (EXTCOL) and $D021 (BGCOL0)
     state.labels.insert(
-        Addr(0xD020),
+        Location::external_base(Addr(0xD020)),
         vec![Label {
             name: "EXTCOL".to_string(),
             kind: LabelKind::System,
@@ -431,7 +439,7 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
         }],
     );
     state.labels.insert(
-        Addr(0xD021),
+        Location::external_base(Addr(0xD021)),
         vec![Label {
             name: "BGCOL0".to_string(),
             kind: LabelKind::System,
@@ -441,7 +449,7 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
 
     // User base labels at $00FB (`zp_ptr`) and $1012 (`internal_base`)
     state.labels.insert(
-        Addr(0x00FB),
+        Location::external_base(Addr(0x00FB)),
         vec![Label {
             name: "zp_ptr".to_string(),
             kind: LabelKind::User,
@@ -449,7 +457,7 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
         }],
     );
     state.labels.insert(
-        Addr(0x1012),
+        Location::Offset(0x12),
         vec![Label {
             name: "internal_base".to_string(),
             kind: LabelKind::User,
@@ -458,23 +466,27 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
     );
 
     // Suppress $D021 (`BGCOL0`), $00FC (`zpa_FC`), and $1013 (`a_1013`) via Tier 2 `address_offset`
-    state.annotations.update(Addr(0xD021), |e| {
-        e.address_offset = Some(SymbolicOffset {
-            base: Addr(0xD020),
-            offset: 1,
-            radix: OffsetRadix::Decimal,
+    state
+        .annotations
+        .update(Location::external_base(Addr(0xD021)), |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xD020))),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
         });
-    });
-    state.annotations.update(Addr(0x00FC), |e| {
-        e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x00FB),
-            offset: 1,
-            radix: OffsetRadix::Decimal,
+    state
+        .annotations
+        .update(Location::external_base(Addr(0x00FC)), |e| {
+            e.address_offset = Some(SymbolicOffset {
+                base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            });
         });
-    });
-    state.annotations.update(Addr(0x1013), |e| {
+    state.annotations.update(Location::Offset(0x13), |e| {
         e.address_offset = Some(SymbolicOffset {
-            base: Addr(0x1012),
+            base: SymbolicOffsetBase::Location(Location::Offset(0x12)),
             offset: 1,
             radix: OffsetRadix::Decimal,
         });
@@ -482,31 +494,33 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
 
     // Reference those suppressed addresses as `sym.base` via both Tier 1 and Tier 2!
     let t1_d022 = SymbolicOffset {
-        base: Addr(0xD021),
+        base: SymbolicOffsetBase::Location(Location::external_base(Addr(0xD021))),
         offset: 1,
         radix: OffsetRadix::Decimal,
     };
     state
         .annotations
-        .update(Addr(0x1003), |e| e.operand_offset = Some(t1_d022));
+        .update(Location::Offset(3), |e| e.operand_offset = Some(t1_d022));
 
     let t2_00fd = SymbolicOffset {
-        base: Addr(0x00FC),
+        base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FC))),
         offset: 1,
         radix: OffsetRadix::Decimal,
     };
     state
         .annotations
-        .update(Addr(0x00FD), |e| e.address_offset = Some(t2_00fd));
+        .update(Location::external_base(Addr(0x00FD)), |e| {
+            e.address_offset = Some(t2_00fd);
+        });
 
     let t1_1014 = SymbolicOffset {
-        base: Addr(0x1013),
+        base: SymbolicOffsetBase::Location(Location::Offset(0x13)),
         offset: 1,
         radix: OffsetRadix::Decimal,
     };
-    state
-        .annotations
-        .update(Addr(0x100D), |e| e.operand_offset = Some(t1_1014));
+    state.annotations.update(Location::Offset(0x0D), |e| {
+        e.operand_offset = Some(t1_1014);
+    });
 
     let _ = state.perform_analysis();
     state.disassemble();
@@ -576,10 +590,8 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
 
 #[test]
 fn test_roundtrip_zp_legacy_out_of_bounds_base_defense_in_depth_all_assemblers() {
-    use regenerator2000_core::state::{OffsetRadix, SymbolicOffset};
-
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.settings.all_labels = true;
     state.settings.preserve_long_bytes = true;
 
@@ -591,7 +603,7 @@ fn test_roundtrip_zp_legacy_out_of_bounds_base_defense_in_depth_all_assemblers()
     state.block_types = vec![BlockType::Code; state.raw_data.len()];
 
     state.labels.insert(
-        Addr(0x0100),
+        Location::external_base(Addr(0x0100)),
         vec![Label {
             name: "table_0100".to_string(),
             kind: LabelKind::User,
@@ -602,19 +614,21 @@ fn test_roundtrip_zp_legacy_out_of_bounds_base_defense_in_depth_all_assemblers()
     // Inject legacy Tier 2 and Tier 1 offsets with base `$0100` at `$00FF` and `$1000`.
     // Keep a valid Tier 1 offset with base `$0100` on 3-byte instruction `$1004`.
     let non_zp_sym = SymbolicOffset {
-        base: Addr(0x0100),
+        base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x0100))),
         offset: -1,
         radix: OffsetRadix::Decimal,
     };
     state
         .annotations
-        .update(Addr(0x00FF), |e| e.address_offset = Some(non_zp_sym));
-    state
-        .annotations
-        .update(Addr(0x1000), |e| e.operand_offset = Some(non_zp_sym));
-    state
-        .annotations
-        .update(Addr(0x1004), |e| e.operand_offset = Some(non_zp_sym));
+        .update(Location::external_base(Addr(0x00FF)), |e| {
+            e.address_offset = Some(non_zp_sym);
+        });
+    state.annotations.update(Location::Offset(0), |e| {
+        e.operand_offset = Some(non_zp_sym);
+    });
+    state.annotations.update(Location::Offset(4), |e| {
+        e.operand_offset = Some(non_zp_sym);
+    });
 
     let _ = state.perform_analysis();
     state.disassemble();
@@ -664,7 +678,7 @@ fn test_roundtrip_zp_legacy_out_of_bounds_base_defense_in_depth_all_assemblers()
 #[test]
 fn test_roundtrip_petscii_all_256_bytes() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.raw_data = (0x00..=0xFF).collect();
     state.block_types = vec![BlockType::PetsciiText; state.raw_data.len()];
     state.disassemble();
@@ -688,7 +702,7 @@ fn test_roundtrip_petscii_all_256_bytes() {
 #[test]
 fn test_roundtrip_screencode_all_256_bytes() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.raw_data = (0x00..=0xFF).collect();
     state.block_types = vec![BlockType::ScreencodeText; state.raw_data.len()];
     state.disassemble();
@@ -712,7 +726,7 @@ fn test_roundtrip_screencode_all_256_bytes() {
 #[test]
 fn test_roundtrip_screencode_many_quotes_and_special_chars() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     // Single 40-char line containing:
     // - 11 `scrcode` parts (`A"B"C"D"E"F` -> exceeds cc65's 9-parameter `scrcode` macro limit)
     // - 12 consecutive `"` (`$22`) bytes

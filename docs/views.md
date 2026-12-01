@@ -82,7 +82,8 @@ Column breakdown (`a`–`h`) in the Disassembly View.
 | **Set Hi/Lo Address Table** | ++greater-than++ |
 | **Set Lo/Hi Word Table** | ++comma++ |
 | **Set Hi/Lo Word Table** | ++period++ |
-| **Create Scope** | ++r++ |
+| **Routine (Scope)** | ++r++ |
+| **Relocate (Pseudo-PC)** | ++shift+r++ |
 | **Remove Scope / Exclude External Address** | ++delete++ |
 | **Nudge Scope Boundary** | ++alt+up++ / ++alt+down++ |
 | **Set Label** | ++l++ |

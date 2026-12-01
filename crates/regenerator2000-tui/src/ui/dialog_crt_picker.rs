@@ -422,7 +422,7 @@ mod tests {
             &mut ui_state,
         );
         assert_eq!(outcome, WidgetResult::Close);
-        assert_eq!(app_state.origin, Addr(0xE000));
+        assert_eq!(app_state.origin(), Addr(0xE000));
         assert_eq!(app_state.import_profile, ImportProfile::C64Ultimax);
         assert_eq!(app_state.settings.system, System::C64);
         assert_eq!(app_state.file_path.as_ref(), Some(&path));
@@ -523,7 +523,7 @@ mod tests {
         );
         assert_eq!(vic_app.settings.system, System::Vic20);
         assert_eq!(vic_app.import_profile, ImportProfile::Vic20A0Cbm);
-        assert_eq!(vic_app.origin, Addr(0xA000));
+        assert_eq!(vic_app.origin(), Addr(0xA000));
         assert_eq!(vic_app.entry_point, Some(Addr(0xA009)));
         assert!(vic_ui.active_dialog.is_some());
 
@@ -608,7 +608,7 @@ mod tests {
         );
         assert_eq!(c128_app.settings.system, System::C128);
         assert_eq!(c128_app.import_profile, ImportProfile::C128FunctionRom);
-        assert_eq!(c128_app.origin, Addr(0x8000));
+        assert_eq!(c128_app.origin(), Addr(0x8000));
         assert_eq!(c128_app.raw_data.len(), 0x8000);
         assert!(c128_ui.active_dialog.is_some());
 
@@ -688,7 +688,7 @@ mod tests {
         );
         assert_eq!(p4_app.settings.system, System::Plus4);
         assert_eq!(p4_app.import_profile, ImportProfile::Plus4Cartridge);
-        assert_eq!(p4_app.origin, Addr(0x8000));
+        assert_eq!(p4_app.origin(), Addr(0x8000));
         assert_eq!(p4_app.raw_data.len(), 0x8000);
         assert!(p4_ui.active_dialog.is_some());
     }

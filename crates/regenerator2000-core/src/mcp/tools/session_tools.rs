@@ -94,7 +94,7 @@ fn unpack_binary_impl(
     }
 
     let result =
-        regenerator2000_unpacker::unpack(&app_state.raw_data, app_state.origin.0, &config, None)
+        regenerator2000_unpacker::unpack(&app_state.raw_data, app_state.origin().0, &config, None)
             .map_err(|e| make_mcp_error(-32603, format!("Unpack failed: {e}")))?;
 
     let outcome = app_state.apply_unpack_result(&result);

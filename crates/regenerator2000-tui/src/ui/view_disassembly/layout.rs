@@ -129,8 +129,8 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
-    use regenerator2000_core::disassembler::SPLITTER_MNEMONIC;
-    use regenerator2000_core::state::{Assembler, Label, LabelKind, LabelType};
+    use regenerator2000_core::disassembler::{DisassemblyLineKind, SPLITTER_MNEMONIC};
+    use regenerator2000_core::state::{Assembler, Label, LabelKind, LabelType, Location};
 
     fn make_test_line(
         addr: u16,
@@ -151,6 +151,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: if len > 0 { Some(0) } else { None },
+            region_id: None,
         }
     }
 
@@ -185,6 +188,7 @@ mod tests {
         let mut app_state = AppState::new();
         let mut line1 = make_test_line(0x1000, 1, None, None);
         line1.is_collapsed = true;
+        line1.kind = DisassemblyLineKind::CollapsedBlock;
         let line2 = make_test_line(0x1001, 1, None, None);
         app_state.disassembly = vec![line1, line2];
 
@@ -226,12 +230,14 @@ mod tests {
 
         let mut scope_line = make_test_line(0x1000, 0, Some("scope_a"), None);
         scope_line.mnemonic = "{".to_string();
+        scope_line.kind = DisassemblyLineKind::ScopeDelimiter;
         let scope_counts = visual_line_counts(&scope_line, &app_state);
         assert_eq!(scope_counts.instruction, 2);
         assert_eq!(scope_counts.opcode_sub_index(), 1);
 
         let mut enum_brace = make_test_line(0x0000, 0, None, None);
         enum_brace.mnemonic = "}".to_string();
+        enum_brace.kind = DisassemblyLineKind::EnumDefinition;
         let enum_counts = visual_line_counts(&enum_brace, &app_state);
         assert_eq!(enum_counts.instruction, 1);
         assert_eq!(enum_counts.opcode_sub_index(), 0);
@@ -246,9 +252,12 @@ mod tests {
             Assembler::Kick,
         ] {
             let mut app_state = AppState::new();
+            app_state.set_origin(Addr(0x1000));
+            app_state.raw_data = vec![0xEA; 3];
             app_state.settings.assembler = assembler;
+            let loc = Location::Offset(1);
             app_state.labels.insert(
-                Addr(0x1001),
+                loc,
                 vec![Label {
                     name: "mid_lbl".to_string(),
                     kind: LabelKind::User,
@@ -258,9 +267,11 @@ mod tests {
 
             let mut splitter = make_test_line(0x1000, 0, None, Some("splitter note"));
             splitter.mnemonic = SPLITTER_MNEMONIC.to_string();
+            splitter.kind = DisassemblyLineKind::Splitter;
 
             let mut named_scope = make_test_line(0x1000, 0, Some("my_scope"), None);
             named_scope.mnemonic = "{".to_string();
+            named_scope.kind = DisassemblyLineKind::ScopeDelimiter;
 
             let mut mid_and_own =
                 make_test_line(0x1000, 3, Some("nineteen_char_label"), Some("c1\nc2"));
@@ -313,6 +324,7 @@ mod tests {
         let line0 = make_test_line(0x1000, 1, None, None);
         let mut separator = make_test_line(0x1001, 0, None, None);
         separator.mnemonic.clear();
+        separator.kind = DisassemblyLineKind::Blank;
         assert!(!separator.is_navigable());
         let line2 = make_test_line(0x1001, 1, None, None);
 

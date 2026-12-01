@@ -1,6 +1,9 @@
 //! `ca65` (cc65 suite) syntax formatter implementation.
 
-use super::formatter::{FileDirective, FormatContext, Formatter, TextFragment};
+use super::formatter::{
+    FileDirective, FormatContext, FormattedDirective, Formatter, RegionSuccessor, TextFragment,
+};
+use crate::cpu::AddressingMode;
 use crate::state::{Addr, EnumDefinition};
 use std::fmt::Write;
 
@@ -297,12 +300,57 @@ impl Formatter for Ca65Formatter {
         let mnemonic = self.format_mnemonic(ctx.opcode.mnemonic);
         let operand = self.format_operand(ctx);
 
-        // `ca65` uses the `a:` operand prefix to force 16-bit absolute addressing on zero-page values.
+        // `ca65` uses the `a:` operand prefix to force 16-bit absolute addressing on zero-page values,
+        // and `z:` to force zero-page addressing for forward direct/indexed zero-page references
+        // (`IndirectX` and `IndirectY` are always zero-page in `ca65` and reject `z:`).
         if ctx.should_force_absolute() {
             return (mnemonic, format!("a:{operand}"));
         }
+        if ctx.needs_forward_zero_page_force()
+            && matches!(
+                ctx.opcode.mode,
+                AddressingMode::ZeroPage | AddressingMode::ZeroPageX | AddressingMode::ZeroPageY
+            )
+        {
+            return (mnemonic, format!("z:{operand}"));
+        }
 
         (mnemonic, operand)
+    }
+
+    fn format_region_start(&self, runtime_origin: Addr) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new(
+            ".org",
+            self.format_address(runtime_origin),
+        )]
+    }
+
+    fn format_region_end(
+        &self,
+        resume_physical_addr: Addr,
+        successor: RegionSuccessor,
+    ) -> Vec<FormattedDirective> {
+        // `ca65` `.org` blocks do not nest, and `.reloc` restores the linker's relocatable
+        // segment origin rather than the physical PC active before `.org`.
+        // - `EndOfFile` / `Relocated`: omit `.reloc` (either EOF or the next `.org` takes over).
+        // - `NonAddressable`: emit `.reloc` now and let `format_resume_base_origin` emit
+        //   `.org $<resume_phys>` when Base Space or a `PreLabel` resumes.
+        // - `BaseSpace`: emit `.reloc` followed immediately by `.org $<resume_physical_addr>`.
+        match successor {
+            RegionSuccessor::EndOfFile | RegionSuccessor::Relocated => Vec::new(),
+            RegionSuccessor::NonAddressable => vec![FormattedDirective::new(".reloc", "")],
+            RegionSuccessor::BaseSpace => vec![
+                FormattedDirective::new(".reloc", ""),
+                FormattedDirective::new(".org", self.format_address(resume_physical_addr)),
+            ],
+        }
+    }
+
+    fn format_resume_base_origin(&self, physical_addr: Addr) -> Option<FormattedDirective> {
+        Some(FormattedDirective::new(
+            ".org",
+            self.format_address(physical_addr),
+        ))
     }
 
     fn supports_scopes(&self) -> bool {
@@ -509,6 +557,409 @@ mod tests {
                     true,
                 ),
                 ("scrcode".to_string(), "$22".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_ca65_in_org_mode_state_machine() {
+        use crate::disassembler::{Disassembler, DisassemblyContext, DisassemblyLineKind};
+        use crate::state::{
+            AddressMap, AddressRegion, AnnotationManager, Assembler, BlockType, DocumentSettings,
+            RegionId, RegionKind,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let formatter = Ca65Formatter;
+        // 1. Direct Formatter state-machine checks
+        assert_eq!(
+            formatter.format_region_start(Addr(0x0334)),
+            vec![FormattedDirective::new(".org", "$0334")]
+        );
+        assert_eq!(
+            formatter.format_region_end(Addr(0x0810), RegionSuccessor::Relocated),
+            Vec::<FormattedDirective>::new()
+        );
+        assert_eq!(
+            formatter.format_region_end(Addr(0x0810), RegionSuccessor::BaseSpace),
+            vec![
+                FormattedDirective::new(".reloc", ""),
+                FormattedDirective::new(".org", "$0810"),
+            ]
+        );
+        assert_eq!(
+            formatter.format_region_end(Addr(0x0810), RegionSuccessor::NonAddressable),
+            vec![FormattedDirective::new(".reloc", "")]
+        );
+        assert_eq!(
+            formatter.format_region_end(Addr(0x0810), RegionSuccessor::EndOfFile),
+            Vec::<FormattedDirective>::new()
+        );
+        assert_eq!(
+            formatter.format_resume_base_origin(Addr(0x0812)),
+            Some(FormattedDirective::new(".org", "$0812"))
+        );
+
+        // 2. End-to-end pipeline state transitions:
+        // [0..2)   Base ($0801..=$0802)
+        // [2..4)   R1 (Relocated $0334)
+        // [4..6)   R2 (Relocated $0334)
+        // [6..8)   Base ($0807..=$0808) -> expects .reloc + .org $0807 after R2
+        // [8..10)  R3 (Relocated $0400)
+        // [10..12) R4 (NonAddressable)  -> expects .reloc before NA
+        // [12..14) Base ($080D..=$080E) -> expects .org $080d returning from NA
+        // [14..16) R5 (Relocated $0500, at EOF) -> expects no trailing .reloc/.org
+        let data = vec![0xEA; 16];
+        let block_types = vec![BlockType::Code; 16];
+        let address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 2,
+                    file_end: 4,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 4,
+                    file_end: 6,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 8,
+                    file_end: 10,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: Some("r3".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(4),
+                    file_start: 10,
+                    file_end: 12,
+                    kind: RegionKind::NonAddressable,
+                    name: Some("na".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(5),
+                    file_start: 14,
+                    file_end: 16,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0500),
+                    },
+                    name: Some("r5_eof".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            16,
+        )
+        .expect("valid ca65 state machine map");
+
+        let labels = BTreeMap::new();
+        let annotations = AnnotationManager::default();
+        let cross_refs = BTreeMap::new();
+        let pre_label_xrefs = BTreeMap::new();
+        let splitters = BTreeSet::new();
+        let empty_enums = BTreeMap::new();
+        let settings = DocumentSettings {
+            assembler: Assembler::Ca65,
+            ..Default::default()
+        };
+        let ctx = DisassemblyContext {
+            data: &data,
+            block_types: &block_types,
+            labels: &labels,
+            address_map: &address_map,
+            settings: &settings,
+            annotations: &annotations,
+            cross_refs: &cross_refs,
+            pre_label_xrefs: &pre_label_xrefs,
+            collapsed_blocks: &[],
+            splitters: &splitters,
+            scope_ends: annotations.scope_ends_set(),
+            enums: &empty_enums,
+            user_global_enums: &empty_enums,
+            builtin_enums: &empty_enums,
+        };
+
+        let lines = Disassembler::new().disassemble_ctx(&ctx);
+        let directives: Vec<(DisassemblyLineKind, String, String)> = lines
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.kind,
+                    DisassemblyLineKind::RegionStart(_) | DisassemblyLineKind::RegionEnd(_)
+                )
+            })
+            .map(|l| (l.kind, l.mnemonic.clone(), l.operand.clone()))
+            .collect();
+
+        assert_eq!(
+            directives,
+            vec![
+                // Base -> R1
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(1)),
+                    ".org".to_string(),
+                    "$0334".to_string()
+                ),
+                // R1 -> R2 (no redundant .reloc)
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(2)),
+                    ".org".to_string(),
+                    "$0334".to_string()
+                ),
+                // R2 -> Base ($0807)
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(2)),
+                    ".reloc".to_string(),
+                    String::new()
+                ),
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(2)),
+                    ".org".to_string(),
+                    "$0807".to_string()
+                ),
+                // Base -> R3
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(3)),
+                    ".org".to_string(),
+                    "$0400".to_string()
+                ),
+                // R3 -> R4 (NonAddressable)
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(3)),
+                    ".reloc".to_string(),
+                    String::new()
+                ),
+                // R4 (NonAddressable) -> Base ($080d)
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(4)),
+                    ".org".to_string(),
+                    "$080d".to_string()
+                ),
+                // Base -> R5 (EOF: no trailing .reloc or .org)
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(5)),
+                    ".org".to_string(),
+                    "$0500".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_ca65_pre_label_reanchors_physical_pc_across_relocated_and_non_addressable() {
+        use crate::disassembler::Disassembler;
+        use crate::disassembler::context::DisassemblyContext;
+        use crate::disassembler::line::DisassemblyLineKind;
+        use crate::state::{
+            AddressMap, AddressRegion, AnnotationManager, Assembler, BlockType, DocumentSettings,
+            RegionId, RegionKind,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+
+        // Layout (12 bytes @ $0801):
+        // [0..2)   Base ($0801..=$0802)
+        // [2..4)   R1 (Relocated $0334)
+        // [4..6)   R2 (Relocated $0400, pre_label = Some("r2_src"))
+        // [6..8)   R3 (NonAddressable)
+        // [8..10)  R4 (Relocated $0500, pre_label = Some("r4_src"))
+        // [10..12) Base ($080b..=$080c)
+        let data = vec![0xEA; 12];
+        let block_types = vec![BlockType::Code; 12];
+        let address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 2,
+                    file_end: 4,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 4,
+                    file_end: 6,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: Some("r2_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 6,
+                    file_end: 8,
+                    kind: RegionKind::NonAddressable,
+                    name: Some("na".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(4),
+                    file_start: 8,
+                    file_end: 10,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0500),
+                    },
+                    name: Some("r4".to_string()),
+                    pre_label: Some("r4_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            12,
+        )
+        .expect("valid ca65 pre_label map");
+
+        let labels = BTreeMap::new();
+        let annotations = AnnotationManager::default();
+        let cross_refs = BTreeMap::new();
+        let pre_label_xrefs = BTreeMap::new();
+        let splitters = BTreeSet::new();
+        let empty_enums = BTreeMap::new();
+        let settings = DocumentSettings {
+            assembler: Assembler::Ca65,
+            ..Default::default()
+        };
+        let ctx = DisassemblyContext {
+            data: &data,
+            block_types: &block_types,
+            labels: &labels,
+            address_map: &address_map,
+            settings: &settings,
+            annotations: &annotations,
+            cross_refs: &cross_refs,
+            pre_label_xrefs: &pre_label_xrefs,
+            collapsed_blocks: &[],
+            splitters: &splitters,
+            scope_ends: annotations.scope_ends_set(),
+            enums: &empty_enums,
+            user_global_enums: &empty_enums,
+            builtin_enums: &empty_enums,
+        };
+
+        let lines = Disassembler::new().disassemble_ctx(&ctx);
+        let region_events: Vec<(DisassemblyLineKind, String, String, Option<String>)> = lines
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.kind,
+                    DisassemblyLineKind::RegionStart(_)
+                        | DisassemblyLineKind::RegionEnd(_)
+                        | DisassemblyLineKind::PreLabel(_)
+                )
+            })
+            .map(|l| {
+                (
+                    l.kind,
+                    l.mnemonic.clone(),
+                    l.operand.clone(),
+                    l.label.clone(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            region_events,
+            vec![
+                // Base -> R1
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(1)),
+                    ".org".to_string(),
+                    "$0334".to_string(),
+                    None,
+                ),
+                // R1 -> R2: must re-anchor physical PC ($0805) strictly BEFORE PreLabel(R2)
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(2)),
+                    ".org".to_string(),
+                    "$0805".to_string(),
+                    None,
+                ),
+                (
+                    DisassemblyLineKind::PreLabel(RegionId(2)),
+                    String::new(),
+                    String::new(),
+                    Some("r2_src".to_string()),
+                ),
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(2)),
+                    ".org".to_string(),
+                    "$0400".to_string(),
+                    None,
+                ),
+                // R2 -> R3 (NonAddressable)
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(2)),
+                    ".reloc".to_string(),
+                    String::new(),
+                    None,
+                ),
+                // R3 (NonAddressable) -> R4: must re-anchor physical PC ($0809) BEFORE PreLabel(R4)
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(4)),
+                    ".org".to_string(),
+                    "$0809".to_string(),
+                    None,
+                ),
+                (
+                    DisassemblyLineKind::PreLabel(RegionId(4)),
+                    String::new(),
+                    String::new(),
+                    Some("r4_src".to_string()),
+                ),
+                (
+                    DisassemblyLineKind::RegionStart(RegionId(4)),
+                    ".org".to_string(),
+                    "$0500".to_string(),
+                    None,
+                ),
+                // R4 -> Base ($080b)
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(4)),
+                    ".reloc".to_string(),
+                    String::new(),
+                    None,
+                ),
+                (
+                    DisassemblyLineKind::RegionEnd(RegionId(4)),
+                    ".org".to_string(),
+                    "$080b".to_string(),
+                    None,
+                ),
             ]
         );
     }

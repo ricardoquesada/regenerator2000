@@ -2,20 +2,20 @@
 #[cfg(test)]
 mod tests {
     use regenerator2000_core::commands::Command;
-    use regenerator2000_core::state::{Addr, AppState, BlockType};
+    use regenerator2000_core::state::{Addr, AppState, BlockType, Location};
 
     #[test]
     fn test_bookmark_add_remove() {
         let mut app_state = AppState::new();
-        app_state.origin = regenerator2000_core::state::Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 10];
         app_state.block_types = vec![BlockType::Code; 10];
 
-        let addr = Addr(0x1005);
+        let loc = Location::Offset(5);
 
         // 1. Add Bookmark
         let cmd = Command::SetBookmark {
-            address: addr,
+            location: loc,
             new_name: Some("TestBookmark".to_string()),
             old_name: None,
         };
@@ -24,14 +24,14 @@ mod tests {
         assert!(
             app_state
                 .annotations
-                .get(addr)
+                .get(loc)
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
         assert_eq!(
             app_state
                 .annotations
-                .get(addr)
+                .get(loc)
                 .and_then(|e| e.bookmark.as_deref())
                 .unwrap(),
             "TestBookmark"
@@ -39,7 +39,7 @@ mod tests {
 
         // 2. Remove Bookmark
         let cmd_remove = Command::SetBookmark {
-            address: addr,
+            location: loc,
             new_name: None,
             old_name: Some("TestBookmark".to_string()),
         };
@@ -48,7 +48,7 @@ mod tests {
         assert!(
             app_state
                 .annotations
-                .get(addr)
+                .get(loc)
                 .and_then(|e| e.bookmark.as_ref())
                 .is_none()
         );
@@ -58,14 +58,14 @@ mod tests {
         assert!(
             app_state
                 .annotations
-                .get(addr)
+                .get(loc)
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
         assert_eq!(
             app_state
                 .annotations
-                .get(addr)
+                .get(loc)
                 .and_then(|e| e.bookmark.as_deref())
                 .unwrap(),
             "TestBookmark"
@@ -79,31 +79,18 @@ mod tests {
         path.push("test_bookmarks.regen2000proj");
         app_state.project_path = Some(path.clone());
 
-        app_state.origin = regenerator2000_core::state::Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 10];
         app_state.block_types = vec![BlockType::Code; 10];
 
         // Add bookmark
-        app_state
-            .annotations
-            .update(regenerator2000_core::state::Addr(0x1002), |e| {
-                e.bookmark = Some("MyBookmark".to_string())
-            });
+        app_state.annotations.update(Location::Offset(2), |e| {
+            e.bookmark = Some("MyBookmark".to_string())
+        });
 
         // Save
         let context = regenerator2000_core::state::project::ProjectSaveContext {
-            cursor_address: None,
-            hex_dump_cursor_address: None,
-            sprites_cursor_address: None,
-            right_pane_visible: None,
-            charset_cursor_address: None,
-            bitmap_cursor_address: None,
-            sprite_multicolor_mode: false,
-            charset_multicolor_mode: false,
-            bitmap_multicolor_mode: false,
-            hexdump_view_mode: Default::default(),
-            splitters: Default::default(),
-            blocks_view_cursor: None,
+            ..Default::default()
         };
         app_state
             .save_project(
@@ -121,14 +108,14 @@ mod tests {
         assert!(
             loaded_state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
         assert_eq!(
             loaded_state
                 .annotations
-                .get(Addr(0x1002))
+                .get(Location::Offset(2))
                 .and_then(|e| e.bookmark.as_deref())
                 .unwrap(),
             "MyBookmark"

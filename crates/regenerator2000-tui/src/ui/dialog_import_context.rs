@@ -703,7 +703,7 @@ impl Widget for ImportContextDialog {
                             app_state.settings.system = sys;
                         }
                         if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
-                            app_state.origin = Addr(new_origin);
+                            app_state.set_origin(Addr(new_origin));
                         }
                         if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
                             app_state.entry_point = Some(Addr(new_start));
@@ -1029,7 +1029,7 @@ mod tests {
 
         let start_labels: Vec<_> = app_state
             .labels
-            .get(&Addr(0x080D))
+            .get(&app_state.addr_to_location_fallback(Addr(0x080D)))
             .expect("labels at $080D must exist")
             .iter()
             .filter(|l| l.name == "start" && l.kind == LabelKind::User)
@@ -1044,10 +1044,11 @@ mod tests {
                 matches!(
                     cmd,
                     Command::SetLabel {
-                        address: Addr(0x080D),
+                        location,
                         new_label: Some(labels),
                         ..
-                    } if labels.iter().any(|l| l.name == "start")
+                    } if *location == app_state.addr_to_location_fallback(Addr(0x080D))
+                        && labels.iter().any(|l| l.name == "start")
                 )
             })
             .count();
@@ -1113,14 +1114,17 @@ mod tests {
         assert!(
             !app_state
                 .labels
-                .get(&Addr(0x0810))
+                .get(&app_state.addr_to_location_fallback(Addr(0x0810)))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start")),
             "old entry $0810 must not retain 'start' label"
         );
         assert!(
-            app_state.labels.get(&Addr(0x0820)).is_some_and(|v| v
-                .iter()
-                .any(|l| l.name == "start" && l.kind == LabelKind::User)),
+            app_state
+                .labels
+                .get(&app_state.addr_to_location_fallback(Addr(0x0820)))
+                .is_some_and(|v| v
+                    .iter()
+                    .any(|l| l.name == "start" && l.kind == LabelKind::User)),
             "new entry $0820 must have 'start' label"
         );
 
@@ -1846,7 +1850,7 @@ mod tests {
         );
         assert_eq!(outcome, WidgetResult::Close);
         assert_eq!(app_state.import_profile, ImportProfile::C64Ultimax);
-        assert_eq!(app_state.origin, Addr(0xE000));
+        assert_eq!(app_state.origin(), Addr(0xE000));
         assert_eq!(app_state.entry_point, Some(Addr(0xE100)));
         assert_eq!(
             app_state.block_types[0x1FFA..0x2000],
@@ -1855,7 +1859,7 @@ mod tests {
         assert!(
             app_state
                 .labels
-                .get(&Addr(0xE100))
+                .get(&app_state.addr_to_location_fallback(Addr(0xE100)))
                 .is_some_and(|v| v.iter().any(|l| l.name == "start"))
         );
     }
@@ -1883,7 +1887,7 @@ mod tests {
 
         let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
             current_system: app_state.settings.system.as_str(),
-            current_origin: app_state.origin,
+            current_origin: app_state.origin(),
             suggested_entry: app_state.entry_point,
             suggested_system: None,
             entropy: None,

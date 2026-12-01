@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn test_jump_to_line_updates_cursor_and_history() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 10];
         app_state.block_types = vec![BlockType::Code; 10];
         app_state.disassemble();
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn test_hex_prompt_modes_filter_and_submit() {
         let mut app_state = AppState::new();
-        app_state.origin = Addr(0x0801);
+        app_state.set_origin(Addr(0x0801));
         app_state.raw_data = vec![0xEA; 16];
         let mut ui_state = UIState::new(Theme::default());
 

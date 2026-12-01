@@ -10,70 +10,198 @@ use crate::disassembler::symbols::{
     resolve_effective_symbolic_offset_for_mode, resolve_split_pair_effective_symbolic_offset,
 };
 use crate::state::{
-    Addr, AppState, BlockType, ImmediateFormat, Label, LabelKind, LabelType, XRef, XRefKind,
+    Addr, AppState, BlockType, ExternalSpace, ImmediateFormat, Label, LabelKind, LabelType,
+    Location, OffsetAddressing, RegionId, ResolutionTarget, SymbolicOffsetBase, XRef, XRefKind,
 };
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 /// Contains the generated label map and typed cross-reference index from [`analyze`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisResult {
-    /// Address-keyed map of preserved user/system labels and generated [`LabelKind::Auto`] labels.
-    pub labels: BTreeMap<Addr, Vec<Label>>,
-    /// Inverted index that maps each target [`Addr`] to a sorted, deduplicated [`XRef`] list.
-    pub cross_refs: BTreeMap<Addr, Vec<XRef>>,
+    /// Location-keyed map of preserved user/system labels and generated [`LabelKind::Auto`] labels.
+    pub labels: BTreeMap<Location, Vec<Label>>,
+    /// Inverted index that maps each target [`Location`] to a sorted, deduplicated [`XRef`] list.
+    pub cross_refs: BTreeMap<Location, Vec<XRef>>,
+    /// Inverted index that maps each region `PreLabel` [`RegionId`] to a sorted, deduplicated [`XRef`] list.
+    pub pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
 }
 
-/// Stores incoming [`XRef`] edges and the first observed [`LabelType`] for a target address.
+/// Stores incoming [`XRef`] edges and the first observed [`LabelType`] for a target location.
 struct UsageData {
     xrefs: Vec<XRef>,
     label_type: LabelType,
 }
 
-/// Redirects `raw_target` to `sym.base` when an active [`SymbolicOffset`](crate::state::SymbolicOffset) applies.
-///
-/// Normalizes `label_type` only when an offset applies, preserving 16-bit prefixes on direct 3-byte zero-page operands.
+enum AnalyzedTarget {
+    Location(Location, LabelType),
+    PreLabel(RegionId),
+    Ambiguous,
+}
+
+/// Checks Tier 1 (`operand_offset`) on `site_loc` independently of target space resolution.
 #[must_use]
-fn resolve_analyzed_target(
-    site_addr: Addr,
+fn resolve_tier1_target(
+    site_loc: Location,
     raw_target: Addr,
     label_type: LabelType,
-    is_zero_page_mode: bool,
+    addressing: OffsetAddressing,
     state: &AppState,
-) -> (Addr, LabelType) {
-    if let Some(sym) = resolve_effective_symbolic_offset_for_mode(
-        site_addr,
+) -> Option<AnalyzedTarget> {
+    let sym = state
+        .annotations
+        .get(site_loc)
+        .and_then(|e| e.operand_offset)
+        .filter(|sym| {
+            sym.matches_target(raw_target, &state.address_map)
+                && (!addressing.is_zero_page()
+                    || sym
+                        .base_addr(&state.address_map)
+                        .is_some_and(|b| b.0 <= 0x00FF))
+        })?;
+    Some(match sym.base {
+        SymbolicOffsetBase::Location(base_loc) => {
+            let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
+            AnalyzedTarget::Location(base_loc, label_type.normalize_for_address(base_addr))
+        }
+        SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
+    })
+}
+
+/// Resolves `raw_target` from `site_loc` through [`AddressMap::resolve_target`] and redirects to
+/// `sym.base` when an active [`SymbolicOffset`](crate::state::SymbolicOffset) applies.
+///
+/// Withholds auto-label and cross-reference generation when `resolve_target` returns
+/// [`ResolutionTarget::Ambiguous`] (unless explicitly overridden by a Tier 1 `operand_offset`).
+#[must_use]
+fn resolve_analyzed_target(
+    site_loc: Location,
+    raw_target: Addr,
+    label_type: LabelType,
+    addressing: OffsetAddressing,
+    state: &AppState,
+) -> AnalyzedTarget {
+    let pinned_space = state
+        .annotations
+        .get(site_loc)
+        .and_then(|e| e.target_region);
+    match state.address_map.resolve_target(
+        site_loc.offset(),
         raw_target,
-        is_zero_page_mode,
-        &state.labels,
-        &state.annotations,
+        pinned_space,
+        state.raw_data.len(),
     ) {
-        (sym.base, label_type.normalize_for_address(sym.base))
-    } else {
-        (raw_target, label_type)
+        ResolutionTarget::Location(resolved_loc) => {
+            if let Some(sym) = resolve_effective_symbolic_offset_for_mode(
+                site_loc,
+                resolved_loc,
+                raw_target,
+                addressing,
+                &state.labels,
+                &state.annotations,
+                &state.address_map,
+            ) {
+                match sym.base {
+                    SymbolicOffsetBase::Location(base_loc) => {
+                        let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
+                        AnalyzedTarget::Location(
+                            base_loc,
+                            label_type.normalize_for_address(base_addr),
+                        )
+                    }
+                    SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
+                }
+            } else {
+                AnalyzedTarget::Location(resolved_loc, label_type)
+            }
+        }
+        ResolutionTarget::PreLabel(rid) => {
+            resolve_tier1_target(site_loc, raw_target, label_type, addressing, state)
+                .unwrap_or(AnalyzedTarget::PreLabel(rid))
+        }
+        ResolutionTarget::Ambiguous(_) => {
+            resolve_tier1_target(site_loc, raw_target, label_type, addressing, state)
+                .unwrap_or(AnalyzedTarget::Ambiguous)
+        }
     }
+}
+
+/// Computes a globally unique auto-label name, suffixing collisions with `_r{id}` / `_base` / `_ext`
+/// (plus a numeric tie-breaker if that suffix is already taken by another label).
+#[must_use]
+fn allocate_unique_auto_name(
+    loc: Location,
+    base_name: String,
+    collides: bool,
+    state: &AppState,
+    used_names: &mut HashSet<String>,
+) -> String {
+    if !collides {
+        used_names.insert(base_name.clone());
+        return base_name;
+    }
+
+    let suffix = match loc {
+        Location::Offset(off) => match state.address_map.region_at_offset(off) {
+            Some(region) => format!("_r{}", region.id.0),
+            None => "_base".to_string(),
+        },
+        Location::External {
+            space: ExternalSpace::Base,
+            ..
+        } => "_ext".to_string(),
+        Location::External {
+            space: ExternalSpace::Isolated(rid),
+            ..
+        } => format!("_r{}_ext", rid.0),
+    };
+
+    let base_candidate = format!("{base_name}{suffix}");
+    let final_name = if !used_names.contains(&base_candidate) {
+        base_candidate
+    } else {
+        let mut n = 2usize;
+        loop {
+            let try_name = format!("{base_candidate}_{n}");
+            if !used_names.contains(&try_name) {
+                break try_name;
+            }
+            n += 1;
+        }
+    };
+    used_names.insert(final_name.clone());
+    final_name
 }
 
 /// Runs a full static analysis pass over `state` and returns generated labels and cross-references.
 ///
 /// The analyzer executes four stages:
 ///
-/// 1. **Linear scan**: Decodes [`BlockType::Code`] instructions and address tables, routing any
-///    active [`SymbolicOffset`](crate::state::SymbolicOffset) reference to `sym.base`.
+/// 1. **Linear scan**: Decodes [`BlockType::Code`] instructions and address tables within each
+///    addressable region span (skipping `NonAddressable` spans and breaking hard at region
+///    boundaries), routing any active [`SymbolicOffset`](crate::state::SymbolicOffset) reference to
+///    `sym.base`.
 /// 2. **Return-stub promotion**: Promotes jump and branch targets that start with `RTS` (`$60`)
 ///    or `RTI` (`$40`) to [`LabelType::Return`].
 /// 3. **Immediate byte offsets**: Records [`XRefKind::Offset`] edges for `LowByte` and `HighByte`
 ///    immediates, redirecting displaced pointers to `sym.base`.
-/// 4. **Normalization**: Sorts and deduplicates [`XRef`] lists by `(from, kind)` and generates
-///    auto-labels while preserving user and system labels.
+/// 4. **Normalization**: Sorts and deduplicates [`XRef`] lists by `(from, from_offset, kind)` and
+///    generates globally unique auto-labels while preserving user and Base Space system labels.
 #[must_use]
 pub fn analyze(state: &AppState) -> AnalysisResult {
-    let mut usage_map: BTreeMap<Addr, UsageData> = BTreeMap::new();
+    let mut usage_map: BTreeMap<Location, UsageData> = BTreeMap::new();
+    let mut pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>> = BTreeMap::new();
     let mut pc = 0;
     let data_len = state.raw_data.len();
-    let origin = state.origin;
 
     while pc < data_len {
+        let span_end = state.address_map.span_end_at(pc, data_len);
+        let Some(pc_addr) = state.address_map.offset_to_addr(pc) else {
+            // Skip `RegionKind::NonAddressable` spans completely.
+            pc = span_end;
+            continue;
+        };
+
         let current_type = state
             .block_types
             .get(pc)
@@ -92,10 +220,11 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                     continue;
                 }
 
-                // Consume the signature byte for 2-byte `BRK` when the next byte is also `Code`.
+                // Consume the signature byte for 2-byte `BRK` when the next byte is in the same
+                // region (`pc + 1 < span_end`) and also `Code`.
                 if opcode.mnemonic == "BRK"
                     && !state.settings.brk_single_byte
-                    && pc + 1 < data_len
+                    && pc + 1 < span_end
                     && state.block_types.get(pc + 1) == Some(&BlockType::Code)
                 {
                     pc += 2;
@@ -103,7 +232,7 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                 }
 
                 let size = opcode.size as usize;
-                let all_code = pc + size <= data_len
+                let all_code = pc + size <= span_end
                     && (1..size).all(|i| state.block_types.get(pc + i) == Some(&BlockType::Code));
 
                 if all_code {
@@ -111,8 +240,10 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                         state,
                         opcode,
                         &state.raw_data[pc + 1..pc + size],
-                        origin.wrapping_add(pc as u16),
+                        pc,
+                        pc_addr,
                         &mut usage_map,
+                        &mut pre_label_xrefs,
                     );
                     pc += size;
                 } else {
@@ -124,19 +255,18 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                     let low = state.raw_data[pc];
                     let high = state.raw_data[pc + 1];
                     let val = Addr(u16::from(high) << 8 | u16::from(low));
-                    let site_addr = origin.wrapping_add(pc as u16);
-                    let (effective_target, effective_label_type) = resolve_analyzed_target(
-                        site_addr,
+                    let target = resolve_analyzed_target(
+                        Location::Offset(pc),
                         val,
                         LabelType::AbsoluteAddress,
-                        false,
+                        OffsetAddressing::Absolute,
                         state,
                     );
                     update_usage(
                         &mut usage_map,
-                        effective_target,
-                        effective_label_type,
-                        XRef::new(site_addr, XRefKind::Offset),
+                        &mut pre_label_xrefs,
+                        &target,
+                        XRef::new_with_offset(pc_addr, pc, XRefKind::Offset),
                     );
                     pc += 2;
                 } else {
@@ -152,12 +282,26 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
             }
             BlockType::LoHiAddress => {
                 let count = contiguous_block_len(state, pc, BlockType::LoHiAddress);
-                analyze_split_address_table(state, pc, count, true, &mut usage_map);
+                analyze_split_address_table(
+                    state,
+                    pc,
+                    count,
+                    true,
+                    &mut usage_map,
+                    &mut pre_label_xrefs,
+                );
                 pc += count;
             }
             BlockType::HiLoAddress => {
                 let count = contiguous_block_len(state, pc, BlockType::HiLoAddress);
-                analyze_split_address_table(state, pc, count, false, &mut usage_map);
+                analyze_split_address_table(
+                    state,
+                    pc,
+                    count,
+                    false,
+                    &mut usage_map,
+                    &mut pre_label_xrefs,
+                );
                 pc += count;
             }
             BlockType::LoHiWord | BlockType::HiLoWord => {
@@ -171,60 +315,103 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
 
     promote_return_labels(state, &mut usage_map);
 
-    let mut labels: BTreeMap<Addr, Vec<Label>> = BTreeMap::new();
-    let mut cross_refs: BTreeMap<Addr, Vec<XRef>> = BTreeMap::new();
+    let mut labels: BTreeMap<Location, Vec<Label>> = BTreeMap::new();
+    let mut cross_refs: BTreeMap<Location, Vec<XRef>> = BTreeMap::new();
 
     // Record immediate low-byte and high-byte pointer references.
-    for (addr, entry) in state.annotations.iter() {
+    for (site_loc, entry) in state.annotations.iter() {
         let Some(ImmediateFormat::LowByte(target_addr) | ImmediateFormat::HighByte(target_addr)) =
             &entry.immediate_format
         else {
             continue;
         };
-        let (effective_target, effective_label_type) =
-            resolve_analyzed_target(addr, *target_addr, LabelType::Pointer, false, state);
-        update_usage(
-            &mut usage_map,
-            effective_target,
-            effective_label_type,
-            XRef::new(addr, XRefKind::Offset),
+        let Some(site_addr) = state.location_to_addr(site_loc) else {
+            continue;
+        };
+        let target = resolve_analyzed_target(
+            site_loc,
+            *target_addr,
+            LabelType::Pointer,
+            OffsetAddressing::Absolute,
+            state,
         );
+        let xref = match site_loc {
+            Location::Offset(off) => XRef::new_with_offset(site_addr, off, XRefKind::Offset),
+            Location::External { .. } => XRef::new(site_addr, XRefKind::Offset),
+        };
+        update_usage(&mut usage_map, &mut pre_label_xrefs, &target, xref);
     }
 
-    // Normalize cross-references and build canonical label lists for referenced addresses.
-    for (addr, usage) in usage_map {
+    for refs in pre_label_xrefs.values_mut() {
+        refs.sort_unstable();
+        refs.dedup();
+    }
+
+    // Pre-seed global symbol namespace with all `User` labels and all `AddressRegion::pre_label`s.
+    let mut used_names: HashSet<String> = HashSet::new();
+    for region in state.address_map.regions() {
+        if let Some(pre) = region.pre_label.as_ref().filter(|s| !s.is_empty()) {
+            used_names.insert(pre.clone());
+        }
+    }
+    for label_vec in state.labels.values() {
+        for label in label_vec {
+            if label.kind == LabelKind::User {
+                used_names.insert(label.name.clone());
+            }
+        }
+    }
+
+    let mut pending_autos: Vec<(Location, LabelType, String)> = Vec::new();
+    let mut base_name_counts: HashMap<String, usize> = HashMap::new();
+
+    // Normalize cross-references, preserve user/system labels, and queue auto-label generation.
+    for (loc, usage) in usage_map {
+        let Some(addr) = state.location_to_addr(loc) else {
+            continue;
+        };
         let mut refs = usage.xrefs;
         let first_type = usage.label_type;
-        let mut addr_labels = Vec::new();
+        let mut loc_labels = Vec::new();
+        let is_base_space = match loc {
+            Location::Offset(off) => state.address_map.region_at_offset(off).is_none(),
+            Location::External { space, .. } => space == ExternalSpace::Base,
+        };
+        let is_excluded = state.user_excluded_addresses.contains(&loc)
+            || (is_base_space && state.excluded_addresses.contains(&addr));
 
         if !refs.is_empty() {
             refs.sort_unstable();
             refs.dedup();
-            cross_refs.insert(addr, refs);
+            cross_refs.insert(loc, refs);
         }
 
-        if let Some(existing_vec) = state.labels.get(&addr) {
+        if let Some(existing_vec) = state.labels.get(&loc) {
             for existing in existing_vec {
                 if existing.kind == LabelKind::User {
-                    addr_labels.push(existing.clone());
+                    loc_labels.push(existing.clone());
                 }
             }
         }
 
-        if !state.excluded_addresses.contains(&addr) {
+        if !is_excluded && is_base_space {
             if let Some(sys_vec) = state.system_labels.get(&addr).filter(|v| !v.is_empty()) {
-                addr_labels.extend(sys_vec.iter().cloned());
-            } else if let Some(existing_vec) = state.labels.get(&addr) {
+                for sys in sys_vec {
+                    used_names.insert(sys.name.clone());
+                    loc_labels.push(sys.clone());
+                }
+            } else if let Some(existing_vec) = state.labels.get(&loc) {
                 for existing in existing_vec {
                     if existing.kind == LabelKind::System {
-                        addr_labels.push(existing.clone());
+                        used_names.insert(existing.name.clone());
+                        loc_labels.push(existing.clone());
                     }
                 }
             }
         }
 
-        if addr_labels.is_empty() && !state.excluded_addresses.contains(&addr) {
-            let final_type = if state.is_external(addr)
+        if loc_labels.is_empty() && !is_excluded {
+            let final_type = if matches!(loc, Location::External { .. })
                 && matches!(
                     first_type,
                     LabelType::Jump | LabelType::Subroutine | LabelType::Branch | LabelType::Return
@@ -233,22 +420,19 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
             } else {
                 first_type
             };
-
-            addr_labels.push(Label {
-                name: final_type.format_label(addr.0),
-                label_type: final_type,
-                kind: LabelKind::Auto,
-            });
+            let base_name = final_type.format_label(addr.0);
+            *base_name_counts.entry(base_name.clone()).or_insert(0) += 1;
+            pending_autos.push((loc, final_type, base_name));
         }
 
-        if !addr_labels.is_empty() {
-            labels.insert(addr, addr_labels);
+        if !loc_labels.is_empty() {
+            labels.insert(loc, loc_labels);
         }
     }
 
     // Preserve unreferenced user-defined labels.
-    for (addr, label_vec) in &state.labels {
-        if labels.contains_key(addr) {
+    for (loc, label_vec) in &state.labels {
+        if labels.contains_key(loc) {
             continue;
         }
         let preserved: Vec<Label> = label_vec
@@ -257,39 +441,54 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
             .cloned()
             .collect();
         if !preserved.is_empty() {
-            labels.insert(*addr, preserved);
+            labels.insert(*loc, preserved);
         }
     }
 
-    AnalysisResult { labels, cross_refs }
+    // Emit globally unique auto-labels in deterministic `Location` order.
+    for (loc, final_type, base_name) in pending_autos {
+        let collides = base_name_counts.get(&base_name).copied().unwrap_or(0) > 1
+            || used_names.contains(&base_name);
+        let name = allocate_unique_auto_name(loc, base_name, collides, state, &mut used_names);
+        labels.entry(loc).or_default().push(Label {
+            name,
+            label_type: final_type,
+            kind: LabelKind::Auto,
+        });
+    }
+
+    AnalysisResult {
+        labels,
+        cross_refs,
+        pre_label_xrefs,
+    }
 }
 
-/// Returns `true` when `pc` and `pc + 1` both have `block_type` with no splitter between them.
+/// Returns `true` when `pc` and `pc + 1` both have `block_type` inside the same region span
+/// with no virtual splitter between them.
 #[must_use]
 fn has_unsplit_pair(state: &AppState, pc: usize, block_type: BlockType) -> bool {
-    pc + 2 <= state.raw_data.len()
+    let span_end = state.address_map.span_end_at(pc, state.raw_data.len());
+    pc + 2 <= span_end
         && state.block_types.get(pc) == Some(&block_type)
         && state.block_types.get(pc + 1) == Some(&block_type)
-        && !state.is_virtual_splitter(state.origin.wrapping_add((pc + 1) as u16))
+        && !state.is_virtual_splitter_at_offset(pc + 1)
 }
 
 /// Returns the byte length of the contiguous split-table `block_type` sub-block starting at `pc`,
-/// stopping at virtual splitters and user line/side comments via
-/// [`AppState::is_split_table_subblock_boundary`].
+/// stopping at [`AddressRegion`](crate::state::AddressRegion) boundaries, virtual splitters, and
+/// user line/side comments via [`AppState::is_split_table_subblock_boundary_at_offset`].
 ///
-/// Sharing [`AppState::is_split_table_subblock_boundary`] guarantees that adjacent `LoHiAddress`
-/// or `HiLoAddress` tables separated solely by a user comment pair `(lo, hi)` bytes identically
-/// across the analyzer, `AppState`, and `disassembler::handlers`.
+/// Sharing [`AppState::is_split_table_subblock_boundary_at_offset`] guarantees that adjacent
+/// `LoHiAddress` or `HiLoAddress` tables separated solely by a user comment pair `(lo, hi)` bytes
+/// identically across the analyzer, `AppState`, and `disassembler::handlers`.
 #[must_use]
 fn contiguous_block_len(state: &AppState, pc: usize, block_type: BlockType) -> usize {
-    let data_len = state.raw_data.len();
-    let origin = state.origin;
+    let span_end = state.address_map.span_end_at(pc, state.raw_data.len());
     let mut count = 0;
 
-    while pc + count < data_len && state.block_types.get(pc + count) == Some(&block_type) {
-        if count > 0
-            && state.is_split_table_subblock_boundary(origin.wrapping_add((pc + count) as u16))
-        {
+    while pc + count < span_end && state.block_types.get(pc + count) == Some(&block_type) {
+        if count > 0 && state.is_split_table_subblock_boundary_at_offset(pc + count) {
             break;
         }
         count += 1;
@@ -300,7 +499,7 @@ fn contiguous_block_len(state: &AppState, pc: usize, block_type: BlockType) -> u
 
 /// Extracts 16-bit target addresses from a split `LoHiAddress` or `HiLoAddress` table.
 ///
-/// Queries Tier 1 `operand_offset` on both `first_addr` (canonical) and `second_addr` (fallback)
+/// Queries Tier 1 `operand_offset` on both `first_loc` (canonical) and `second_loc` (fallback)
 /// before Tier 2 `address_offset`, while emitting strictly **one** [`XRefKind::Offset`] edge from
 /// `first_addr` per pair.
 fn analyze_split_address_table(
@@ -308,42 +507,108 @@ fn analyze_split_address_table(
     pc: usize,
     count: usize,
     lo_first: bool,
-    usage_map: &mut BTreeMap<Addr, UsageData>,
+    usage_map: &mut BTreeMap<Location, UsageData>,
+    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
 ) {
     let pair_count = count / 2;
-    let origin = state.origin;
 
     for i in 0..pair_count {
-        let first = state.raw_data[pc + i];
-        let second = state.raw_data[pc + pair_count + i];
+        let first_off = pc + i;
+        let second_off = pc + pair_count + i;
+        let Some(first_addr) = state.address_map.offset_to_addr(first_off) else {
+            continue;
+        };
+        let first = state.raw_data[first_off];
+        let second = state.raw_data[second_off];
         let (lo, hi) = if lo_first {
             (first, second)
         } else {
             (second, first)
         };
         let val = Addr(u16::from(hi) << 8 | u16::from(lo));
-        let first_addr = origin.wrapping_add((pc + i) as u16);
-        let second_addr = origin.wrapping_add((pc + pair_count + i) as u16);
-        let (effective_target, effective_label_type) = if let Some(sym) =
-            resolve_split_pair_effective_symbolic_offset(
-                first_addr,
-                second_addr,
+        let first_loc = Location::Offset(first_off);
+        let second_loc = Location::Offset(second_off);
+        let pinned_space = state
+            .annotations
+            .get(first_loc)
+            .and_then(|e| e.target_region)
+            .or_else(|| {
+                state
+                    .annotations
+                    .get(second_loc)
+                    .and_then(|e| e.target_region)
+            });
+
+        let target = match state.address_map.resolve_target(
+            Some(first_off),
+            val,
+            pinned_space,
+            state.raw_data.len(),
+        ) {
+            ResolutionTarget::Location(eff_loc) => {
+                if let Some(sym) = resolve_split_pair_effective_symbolic_offset(
+                    first_loc,
+                    second_loc,
+                    eff_loc,
+                    val,
+                    &state.labels,
+                    &state.annotations,
+                    &state.address_map,
+                ) {
+                    match sym.base {
+                        SymbolicOffsetBase::Location(base_loc) => {
+                            let base_addr = sym.base_addr(&state.address_map).unwrap_or(val);
+                            AnalyzedTarget::Location(
+                                base_loc,
+                                LabelType::AbsoluteAddress.normalize_for_address(base_addr),
+                            )
+                        }
+                        SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
+                    }
+                } else {
+                    AnalyzedTarget::Location(eff_loc, LabelType::AbsoluteAddress)
+                }
+            }
+            ResolutionTarget::PreLabel(rid) => resolve_tier1_target(
+                first_loc,
                 val,
-                &state.labels,
-                &state.annotations,
-            ) {
-            (
-                sym.base,
-                LabelType::AbsoluteAddress.normalize_for_address(sym.base),
+                LabelType::AbsoluteAddress,
+                OffsetAddressing::Absolute,
+                state,
             )
-        } else {
-            (val, LabelType::AbsoluteAddress)
+            .or_else(|| {
+                resolve_tier1_target(
+                    second_loc,
+                    val,
+                    LabelType::AbsoluteAddress,
+                    OffsetAddressing::Absolute,
+                    state,
+                )
+            })
+            .unwrap_or(AnalyzedTarget::PreLabel(rid)),
+            ResolutionTarget::Ambiguous(_) => resolve_tier1_target(
+                first_loc,
+                val,
+                LabelType::AbsoluteAddress,
+                OffsetAddressing::Absolute,
+                state,
+            )
+            .or_else(|| {
+                resolve_tier1_target(
+                    second_loc,
+                    val,
+                    LabelType::AbsoluteAddress,
+                    OffsetAddressing::Absolute,
+                    state,
+                )
+            })
+            .unwrap_or(AnalyzedTarget::Ambiguous),
         };
         update_usage(
             usage_map,
-            effective_target,
-            effective_label_type,
-            XRef::new(first_addr, XRefKind::Offset),
+            pre_label_xrefs,
+            &target,
+            XRef::new_with_offset(first_addr, first_off, XRefKind::Offset),
         );
     }
 }
@@ -353,11 +618,14 @@ fn analyze_instruction(
     state: &AppState,
     opcode: &Opcode,
     operands: &[u8],
+    pc: usize,
     address: Addr,
-    usage_map: &mut BTreeMap<Addr, UsageData>,
+    usage_map: &mut BTreeMap<Location, UsageData>,
+    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
 ) {
+    let site_loc = Location::Offset(pc);
     let kind = opcode.xref_kind().unwrap_or(XRefKind::Read);
-    let xref = XRef::new(address, kind);
+    let xref = XRef::new_with_offset(address, pc, kind);
 
     match opcode.mode {
         AddressingMode::Implied
@@ -366,89 +634,115 @@ fn analyze_instruction(
         | AddressingMode::Unknown => {}
         AddressingMode::ZeroPage => {
             if let Some(&zp) = operands.first() {
-                let (effective_target, effective_label_type) = resolve_analyzed_target(
-                    address,
+                let target = resolve_analyzed_target(
+                    site_loc,
                     Addr(u16::from(zp)),
                     LabelType::ZeroPageAbsoluteAddress,
-                    true,
+                    OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
         AddressingMode::ZeroPageX | AddressingMode::ZeroPageY => {
             if let Some(&zp) = operands.first() {
-                let (effective_target, effective_label_type) = resolve_analyzed_target(
-                    address,
+                let target = resolve_analyzed_target(
+                    site_loc,
                     Addr(u16::from(zp)),
                     LabelType::ZeroPageField,
-                    true,
+                    OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
         AddressingMode::Relative => {
             if let Some(&rel) = operands.first() {
                 let offset = rel as i8;
-                let target = Addr((address.0.wrapping_add(2)).wrapping_add(offset as u16));
-                let (effective_target, effective_label_type) =
-                    resolve_analyzed_target(address, target, LabelType::Branch, false, state);
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                let target_addr = Addr((address.0.wrapping_add(2)).wrapping_add(offset as u16));
+                let target = resolve_analyzed_target(
+                    site_loc,
+                    target_addr,
+                    LabelType::Branch,
+                    OffsetAddressing::Absolute,
+                    state,
+                );
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
         AddressingMode::Absolute => {
             if operands.len() >= 2 {
-                let target = Addr(u16::from(operands[1]) << 8 | u16::from(operands[0]));
+                let target_addr = Addr(u16::from(operands[1]) << 8 | u16::from(operands[0]));
                 let label_type = match opcode.mnemonic {
                     "JSR" => LabelType::Subroutine,
                     "JMP" => LabelType::Jump,
                     _ => LabelType::AbsoluteAddress,
                 };
-                let (effective_target, effective_label_type) =
-                    resolve_analyzed_target(address, target, label_type, false, state);
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                let target = resolve_analyzed_target(
+                    site_loc,
+                    target_addr,
+                    label_type,
+                    OffsetAddressing::Absolute,
+                    state,
+                );
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
         AddressingMode::AbsoluteX | AddressingMode::AbsoluteY => {
             if operands.len() >= 2 {
-                let target = Addr(u16::from(operands[1]) << 8 | u16::from(operands[0]));
-                let (effective_target, effective_label_type) =
-                    resolve_analyzed_target(address, target, LabelType::Field, false, state);
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                let target_addr = Addr(u16::from(operands[1]) << 8 | u16::from(operands[0]));
+                let target = resolve_analyzed_target(
+                    site_loc,
+                    target_addr,
+                    LabelType::Field,
+                    OffsetAddressing::Absolute,
+                    state,
+                );
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
         AddressingMode::Indirect => {
             if operands.len() >= 2 {
                 let pointer_addr = Addr(u16::from(operands[1]) << 8 | u16::from(operands[0]));
-                let (effective_target, effective_label_type) = resolve_analyzed_target(
-                    address,
+                let ptr_target = resolve_analyzed_target(
+                    site_loc,
                     pointer_addr,
                     LabelType::Pointer,
-                    false,
+                    OffsetAddressing::Absolute,
                     state,
                 );
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                update_usage(usage_map, pre_label_xrefs, &ptr_target, xref);
 
-                // When `JMP ($xxxx)` points to an internal 2-byte `BlockType::Address` vector,
-                // route the `Pointer` usage above to `effective_target` (`sym.base`) while still
-                // dereferencing `raw_data` at the actual runtime `pointer_addr` vector bytes.
-                if opcode.mnemonic == "JMP" && !state.is_external(pointer_addr) {
-                    let ptr_offset = pointer_addr.offset_from(state.origin);
-                    if has_unsplit_pair(state, ptr_offset, BlockType::Address) {
+                // When `JMP ($xxxx)` resolves unambiguously to an internal 2-byte `BlockType::Address`
+                // vector within the same region span, dereference it and record a `Jump` X-ref from `pc`.
+                if opcode.mnemonic == "JMP" {
+                    let pinned_space = state
+                        .annotations
+                        .get(site_loc)
+                        .and_then(|e| e.target_region);
+                    if let ResolutionTarget::Location(Location::Offset(ptr_offset)) = state
+                        .address_map
+                        .resolve_target(Some(pc), pointer_addr, pinned_space, state.raw_data.len())
+                        && has_unsplit_pair(state, ptr_offset, BlockType::Address)
+                    {
                         let raw_dest = Addr(
                             u16::from(state.raw_data[ptr_offset + 1]) << 8
                                 | u16::from(state.raw_data[ptr_offset]),
                         );
-                        let (dest_target, dest_type) = resolve_analyzed_target(
-                            pointer_addr,
+                        let dest_target = resolve_analyzed_target(
+                            Location::Offset(ptr_offset),
                             raw_dest,
                             LabelType::Jump,
-                            false,
+                            OffsetAddressing::Absolute,
                             state,
                         );
-                        update_usage(usage_map, dest_target, dest_type, xref);
-                        if let Some(usage) = usage_map.get_mut(&dest_target)
+                        let dest_loc = match &dest_target {
+                            AnalyzedTarget::Location(loc, _) => Some(*loc),
+                            AnalyzedTarget::PreLabel(_) | AnalyzedTarget::Ambiguous => None,
+                        };
+                        update_usage(usage_map, pre_label_xrefs, &dest_target, xref);
+                        if let Some(loc) = dest_loc
+                            && let Some(usage) = usage_map.get_mut(&loc)
                             && usage.label_type == LabelType::AbsoluteAddress
                         {
                             usage.label_type = LabelType::Jump;
@@ -459,14 +753,14 @@ fn analyze_instruction(
         }
         AddressingMode::IndirectX | AddressingMode::IndirectY => {
             if let Some(&base) = operands.first() {
-                let (effective_target, effective_label_type) = resolve_analyzed_target(
-                    address,
+                let target = resolve_analyzed_target(
+                    site_loc,
                     Addr(u16::from(base)),
                     LabelType::ZeroPagePointer,
-                    true,
+                    OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, effective_target, effective_label_type, xref);
+                update_usage(usage_map, pre_label_xrefs, &target, xref);
             }
         }
     }
@@ -474,22 +768,19 @@ fn analyze_instruction(
 
 /// Promotes `Branch`, `Jump`, and `Subroutine` targets to [`LabelType::Return`] when the target
 /// is an internal [`BlockType::Code`] byte containing `RTS` (`$60`) or `RTI` (`$40`).
-fn promote_return_labels(state: &AppState, usage_map: &mut BTreeMap<Addr, UsageData>) {
-    let origin = state.origin;
+fn promote_return_labels(state: &AppState, usage_map: &mut BTreeMap<Location, UsageData>) {
     let data = &state.raw_data;
 
-    for (addr, usage) in usage_map.iter_mut() {
+    for (loc, usage) in usage_map.iter_mut() {
         if !matches!(
             usage.label_type,
             LabelType::Branch | LabelType::Jump | LabelType::Subroutine
         ) {
             continue;
         }
-        if state.is_external(*addr) {
+        let Location::Offset(offset) = *loc else {
             continue;
-        }
-
-        let offset = addr.offset_from(origin);
+        };
         if state
             .block_types
             .get(offset)
@@ -500,54 +791,88 @@ fn promote_return_labels(state: &AppState, usage_map: &mut BTreeMap<Addr, UsageD
             continue;
         }
 
-        if matches!(data[offset], 0x60 | 0x40) {
+        if offset < data.len() && matches!(data[offset], 0x60 | 0x40) {
             usage.label_type = LabelType::Return;
         }
     }
 }
 
-/// Appends `xref` to `addr` in `map` and retains the first [`LabelType`] recorded for `addr`.
-fn update_usage(map: &mut BTreeMap<Addr, UsageData>, addr: Addr, priority: LabelType, xref: XRef) {
-    map.entry(addr)
-        .and_modify(|usage| {
-            usage.xrefs.push(xref);
-        })
-        .or_insert_with(|| UsageData {
-            xrefs: vec![xref],
-            label_type: priority,
-        });
+/// Appends `xref` to `target` in `map` (or `pre_label_xrefs`) and retains the first [`LabelType`].
+fn update_usage(
+    map: &mut BTreeMap<Location, UsageData>,
+    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
+    target: &AnalyzedTarget,
+    xref: XRef,
+) {
+    match *target {
+        AnalyzedTarget::Location(loc, priority) => {
+            map.entry(loc)
+                .and_modify(|usage| {
+                    usage.xrefs.push(xref);
+                })
+                .or_insert_with(|| UsageData {
+                    xrefs: vec![xref],
+                    label_type: priority,
+                });
+        }
+        AnalyzedTarget::PreLabel(rid) => {
+            pre_label_xrefs.entry(rid).or_default().push(XRef {
+                from: xref.from,
+                from_offset: xref.from_offset,
+                kind: XRefKind::Offset,
+            });
+        }
+        AnalyzedTarget::Ambiguous => {}
+    }
 }
 
-/// Traces reachable code segments from `start` using breadth-first search and returns their
-/// byte-offset ranges in `state.raw_data`.
+/// Traces reachable code segments starting from byte `start_offset` using breadth-first search
+/// and returns their byte-offset ranges in `state.raw_data`.
+///
+/// Halts linear fallthrough at [`AddressRegion`](crate::state::AddressRegion) boundaries, skips
+/// `NonAddressable` spans, and resolves branch/jump/call targets via [`AddressMap::resolve_target`](crate::state::AddressMap::resolve_target).
 #[must_use]
-pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
+pub fn flow_analyze_from_offset(state: &AppState, start_offset: usize) -> Vec<Range<usize>> {
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
     let mut ranges = Vec::new();
 
-    let origin = state.origin;
     let data_len = state.raw_data.len();
-
-    let to_offset = |addr: Addr| -> Option<usize> {
-        let offset = addr.offset_from(origin);
-        (offset < data_len).then_some(offset)
-    };
-
-    let Some(offset) = to_offset(start) else {
+    if start_offset >= data_len || state.address_map.offset_to_addr(start_offset).is_none() {
         return ranges;
+    }
+
+    let resolve_branch_offset = |from_pc: usize, target_addr: Addr| -> Option<usize> {
+        let pinned_space = state
+            .annotations
+            .get(Location::Offset(from_pc))
+            .and_then(|e| e.target_region);
+        match state
+            .address_map
+            .resolve_target(Some(from_pc), target_addr, pinned_space, data_len)
+        {
+            ResolutionTarget::Location(Location::Offset(off))
+                if off < data_len && state.address_map.offset_to_addr(off).is_some() =>
+            {
+                Some(off)
+            }
+            _ => None,
+        }
     };
-    queue.push_back(offset);
+
+    queue.push_back(start_offset);
 
     while let Some(mut pc) = queue.pop_front() {
-        if visited.contains(&pc) {
+        if visited.contains(&pc) || pc >= data_len || state.address_map.offset_to_addr(pc).is_none()
+        {
             continue;
         }
 
+        let span_end = state.address_map.span_end_at(pc, data_len);
         let segment_start = pc;
 
         loop {
-            if pc >= data_len || visited.contains(&pc) {
+            if pc >= span_end || visited.contains(&pc) {
                 if pc > segment_start {
                     ranges.push(segment_start..pc);
                 }
@@ -563,7 +888,7 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
             };
 
             if (op.illegal && !state.settings.use_illegal_opcodes)
-                || pc + op.size as usize > data_len
+                || pc + op.size as usize > span_end
             {
                 if pc > segment_start {
                     ranges.push(segment_start..pc);
@@ -580,7 +905,7 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
                         let lo = state.raw_data[pc + 1];
                         let hi = state.raw_data[pc + 2];
                         let target_addr = Addr(u16::from(hi) << 8 | u16::from(lo));
-                        if let Some(target_offset) = to_offset(target_addr) {
+                        if let Some(target_offset) = resolve_branch_offset(pc, target_addr) {
                             queue.push_back(target_offset);
                         }
                     }
@@ -600,7 +925,7 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
                         let lo = state.raw_data[pc + 1];
                         let hi = state.raw_data[pc + 2];
                         let target_addr = Addr(u16::from(hi) << 8 | u16::from(lo));
-                        if let Some(target_offset) = to_offset(target_addr) {
+                        if let Some(target_offset) = resolve_branch_offset(pc, target_addr) {
                             queue.push_back(target_offset);
                         }
                     }
@@ -608,12 +933,16 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
                 }
                 _ => {
                     if op.mode == AddressingMode::Relative {
+                        let Some(current_addr) = state.address_map.offset_to_addr(pc) else {
+                            if next_pc > segment_start {
+                                ranges.push(segment_start..next_pc);
+                            }
+                            break;
+                        };
                         let rel_offset = state.raw_data[pc + 1] as i8;
-                        let current_addr_u16 = origin.0.wrapping_add(pc as u16);
-                        let target_addr = Addr(
-                            (current_addr_u16.wrapping_add(2)).wrapping_add(rel_offset as u16),
-                        );
-                        if let Some(target_offset) = to_offset(target_addr) {
+                        let target_addr =
+                            Addr((current_addr.0.wrapping_add(2)).wrapping_add(rel_offset as u16));
+                        if let Some(target_offset) = resolve_branch_offset(pc, target_addr) {
                             queue.push_back(target_offset);
                         }
                     }
@@ -626,15 +955,43 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
     ranges
 }
 
+/// Traces reachable code segments from `start` using breadth-first search and returns their
+/// byte-offset ranges in `state.raw_data`.
+///
+/// Resolves `start` unambiguously across Base Space and non-`disallow_inward` regions; returns an
+/// empty vector if `start` is external or matches multiple overlapping regions.
+#[must_use]
+pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
+    let candidates = state
+        .address_map
+        .candidates_for_addr(start, state.raw_data.len());
+    match candidates.as_slice() {
+        &[candidate] => flow_analyze_from_offset(state, candidate.offset),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{AppState, BlockType};
+    use crate::state::{AppState, BlockType, OffsetRadix, SymbolicOffset};
+
+    fn loc(state: &AppState, addr: u16) -> Location {
+        state.addr_to_location_fallback(Addr(addr))
+    }
+
+    fn sym_loc(state: &AppState, base: u16, offset: i16, radix: OffsetRadix) -> SymbolicOffset {
+        SymbolicOffset {
+            base: SymbolicOffsetBase::Location(loc(state, base)),
+            offset,
+            radix,
+        }
+    }
 
     #[test]
     fn test_analyze_simple() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // JMP $1005 (4C 05 10)
         // JSR $1008 (20 08 10)
         // NOP (EA)
@@ -649,7 +1006,7 @@ mod tests {
         // $1005 is JMP target -> j1005
         assert_eq!(
             labels
-                .get(&0x1005)
+                .get(&loc(&state, 0x1005))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("j_1005")
@@ -657,7 +1014,7 @@ mod tests {
         // $1008 is JSR target -> s1008
         assert_eq!(
             labels
-                .get(&0x1008)
+                .get(&loc(&state, 0x1008))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("s_1008")
@@ -665,7 +1022,7 @@ mod tests {
         // $1000 is accessed via LDA (Absolute) -> a1000
         assert_eq!(
             labels
-                .get(&0x1000)
+                .get(&loc(&state, 0x1000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("a_1000")
@@ -675,7 +1032,7 @@ mod tests {
     #[test]
     fn test_priority_override() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // JMP $2000 (4C 00 20) -> usage j2000 -> external e2000
         // JSR $2000 (20 00 20) -> usage s2000 -> external e2000
         // Since both are external, and both allow external prefix, result is e2000.
@@ -688,7 +1045,7 @@ mod tests {
         // Changed expectations: explicit ExternalJump type logic
         assert_eq!(
             labels
-                .get(&0x2000)
+                .get(&loc(&state, 0x2000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_2000")
@@ -698,7 +1055,7 @@ mod tests {
     #[test]
     fn test_access_types_zp() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // LDA $10 (ZP) -> A5 10
         let data = vec![0xA5, 0x10];
         state.raw_data = data;
@@ -709,7 +1066,7 @@ mod tests {
         // ZP access -> ZeroPage Priority -> a10
         assert_eq!(
             labels
-                .get(&0x0010)
+                .get(&loc(&state, 0x0010))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("zpa_10")
@@ -719,7 +1076,7 @@ mod tests {
     #[test]
     fn test_zp_field() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // LDA $50, X (B5 50) -> Field usage, ZP address
         let data = vec![0xB5, 0x50];
         state.raw_data = data;
@@ -730,7 +1087,7 @@ mod tests {
         // Field usage in ZP -> f50
         assert_eq!(
             labels
-                .get(&0x0050)
+                .get(&loc(&state, 0x0050))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("zpf_50")
@@ -740,7 +1097,7 @@ mod tests {
     #[test]
     fn test_external() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // JMP $0010 (External, out of range [1000..1003])
         let data = vec![0x4C, 0x10, 0x00];
         state.raw_data = data;
@@ -748,16 +1105,9 @@ mod tests {
 
         let result = analyze(&state);
         let labels = result.labels;
-        // External Jump -> e0010
-        // (Note: Jumps use 4 digits usually, unless we want e10?
-        // User said "Only for external jumps... not for data".
-        // Standard external handling logic still uses 4 digits for 'e' prefix in my code:
-        // format!("{}{:04X}", prefix, addr)
-        // ZeroPage special formatting is only for ZP priority or ZP Field.
-        // Jump is Jump priority. So e0010 is correct.)
         assert_eq!(
             labels
-                .get(&0x0010)
+                .get(&loc(&state, 0x0010))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_0010")
@@ -767,7 +1117,7 @@ mod tests {
     #[test]
     fn test_data_word_vs_address() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000: DataWord ($2000) -> 00 20
         // $1002: Address ($1000) -> 00 10 (Internal)
         let data = vec![0x00, 0x20, 0x00, 0x10];
@@ -783,24 +1133,21 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // DataWord at $1000 should NOT generate label for ITSELF ($1000)
-        // BUT $1002 IS Reference to $1000. So $1000 SHOULD have a label now.
-        // Address type usage at 1002 -> Absolute priority -> a1000
         assert_eq!(
             labels
-                .get(&0x1000)
+                .get(&loc(&state, 0x1000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("a_1000")
         );
 
         // And content of DataWord ($2000) should still be None (assuming it's external/ignored)
-        assert_eq!(labels.get(&0x2000), None);
+        assert_eq!(labels.get(&loc(&state, 0x2000)), None);
     }
     #[test]
     fn test_branch_offsets() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         // BNE instructions
         let data = vec![0xD0, 0x00, 0xD0, 0x7F, 0xD0, 0x80, 0xD0, 0xFF, 0xD0, 0xFE];
@@ -813,7 +1160,7 @@ mod tests {
         // Case 1: $1000 -> jump to $1002. Usage: b1002 (Internal)
         assert_eq!(
             labels
-                .get(&0x1002)
+                .get(&loc(&state, 0x1002))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1002")
@@ -822,7 +1169,7 @@ mod tests {
         // Case 2: $1002 -> jump to $1083. Usage: e1083 (External logic applies to Branch too now)
         assert_eq!(
             labels
-                .get(&0x1083)
+                .get(&loc(&state, 0x1083))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_1083")
@@ -831,7 +1178,7 @@ mod tests {
         // Case 3: $1004 -> jump to $0F86. Usage: e0F86
         assert_eq!(
             labels
-                .get(&0x0F86)
+                .get(&loc(&state, 0x0F86))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_0F86")
@@ -840,7 +1187,7 @@ mod tests {
         // Case 4: $1006 -> jump to $1007. Usage: b1007
         assert_eq!(
             labels
-                .get(&0x1007)
+                .get(&loc(&state, 0x1007))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1007")
@@ -849,7 +1196,7 @@ mod tests {
         // Case 5: $1008 -> jump to $1008. Usage: b1008
         assert_eq!(
             labels
-                .get(&0x1008)
+                .get(&loc(&state, 0x1008))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1008")
@@ -859,7 +1206,7 @@ mod tests {
     #[test]
     fn test_new_pointer_field_types() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
         // Indirect JMP (JMP ($1000)) -> 6C 00 10
         // LDA ($10, X) -> A1 10
@@ -884,7 +1231,7 @@ mod tests {
         // Indirect JMP -> p1000
         assert_eq!(
             labels
-                .get(&0x1000)
+                .get(&loc(&state, 0x1000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("p_1000")
@@ -893,7 +1240,7 @@ mod tests {
         // Indirect X -> p10
         assert_eq!(
             labels
-                .get(&0x0010)
+                .get(&loc(&state, 0x0010))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("zpp_10")
@@ -902,7 +1249,7 @@ mod tests {
         // Indirect Y -> p20
         assert_eq!(
             labels
-                .get(&0x0020)
+                .get(&loc(&state, 0x0020))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("zpp_20")
@@ -911,7 +1258,7 @@ mod tests {
         // Absolute X -> f1050
         assert_eq!(
             labels
-                .get(&0x1050)
+                .get(&loc(&state, 0x1050))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("f_1050")
@@ -920,7 +1267,7 @@ mod tests {
         // Absolute Y -> f1060
         assert_eq!(
             labels
-                .get(&0x1060)
+                .get(&loc(&state, 0x1060))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("f_1060")
@@ -929,7 +1276,7 @@ mod tests {
         // ZeroPage X -> f30
         assert_eq!(
             labels
-                .get(&0x0030)
+                .get(&loc(&state, 0x0030))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("zpf_30")
@@ -939,19 +1286,7 @@ mod tests {
     #[test]
     fn test_internal_label_priority() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-
-        // Scenario: Internal address $1005 accessed via:
-        // 1. Branch (BNE $1005) -> D0 03 (assuming PC is 1000 + 2 = 1002. 1002+3=1005)
-        // 2. Jump (JMP $1005) -> 4C 05 10
-        // 3. Subroutine (JSR $1005) -> 20 05 10
-        //
-        // Priority should be Subroutine ("s") > Jump ("j") > Branch ("b").
-        // Result should be b1005 (First usage wins).
-
-        // $1000: BNE $1005 (D0 03)
-        // $1002: JMP $1005 (4C 05 10)
-        // $1005: JSR $1005 (20 05 10) (recursive call just for usage)
+        state.set_origin(Addr(0x1000));
 
         let data = vec![
             0xD0, 0x03, // 1000: BNE +3 -> 1005
@@ -965,29 +1300,20 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Check 1005
-        // Expect 'b' because it was referenced by Branch FIRST.
         assert_eq!(
             labels
-                .get(&0x1005)
+                .get(&loc(&state, 0x1005))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1005")
         );
-
-        // Also verify usage map contains all types?
-        // We can't easily check usage map here as it's internal to analyze, but we check the result name.
     }
 
     #[test]
     fn test_internal_label_first_wins() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
 
-        // BEQ $1005 (D0 03) -> Branch type
-        // JMP $1005 (4C 05 10) -> Jump type
-        // Internal address $1005.
-        // BEQ appears first, so it should define the label as 'b1005'.
         let data = vec![
             0xD0, 0x03, // 1000: BEQ $1005
             0x4C, 0x05, 0x10, // 1002: JMP $1005
@@ -999,11 +1325,9 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Expectation: b1005 (Branch) because it was first.
-        // (Before fix, this would likely be j1005 because Jump > Branch in priority)
         assert_eq!(
             labels
-                .get(&0x1005)
+                .get(&loc(&state, 0x1005))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1005")
@@ -1013,25 +1337,15 @@ mod tests {
     #[test]
     fn test_external_label_still_prioritized() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         let len = 100;
-        state.raw_data = vec![0; len]; // Just dummy data placeholder
+        state.raw_data = vec![0; len];
         state.block_types = vec![BlockType::Code; len];
-
-        // We construct a specific scenario:
-        // LDA $E000 (AD 00 E0) -> Absolute usage
-        // JMP $E000 (4C 00 E0) -> Jump usage
-        // Address $E000 is external.
-        // LDA appears first.
-        // WE apply "first wins" to external.
-        // LDA appears first, so we expect aE000.
-        // (Previously it was eE000 because ExternalJump > Absolute priority).
 
         let data = [
             0xAD, 0x00, 0xE0, // 1000: LDA $E000
             0x4C, 0x00, 0xE0, // 1003: JMP $E000
         ];
-        // replace beginning of dummy data
         for (i, b) in data.iter().enumerate() {
             state.raw_data[i] = *b;
         }
@@ -1039,10 +1353,9 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Result should be aE000
         assert_eq!(
             labels
-                .get(&0xE000)
+                .get(&loc(&state, 0xE000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("a_E000")
@@ -1052,9 +1365,7 @@ mod tests {
     #[test]
     fn test_excluded_addresses() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // JMP $E500 (4C 00 E5) -> normally eE500
-        // But we exclude E500.
+        state.set_origin(Addr(0x1000));
         let data = vec![0x4C, 0x00, 0xE5];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 3];
@@ -1064,16 +1375,14 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Should be None
-        assert_eq!(labels.get(&0xE500), None);
+        assert_eq!(labels.get(&loc(&state, 0xE500)), None);
 
-        // Verification: if we remove it from excludes, it should appear
         state.excluded_addresses.remove(&Addr(0xE500));
         let result = analyze(&state);
         let labels = result.labels;
         assert_eq!(
             labels
-                .get(&0xE500)
+                .get(&loc(&state, 0xE500))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_E500")
@@ -1083,11 +1392,7 @@ mod tests {
     #[test]
     fn test_external_branch() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // BNE target that is out of range
-        // Origin 1000. Data len 2. Range 1000..1002.
-        // 1000: D0 7F (BNE +$7F) -> Target: 1002 + 7F = 1081.
-        // 1081 is >= origin+len (1002), so it is external.
+        state.set_origin(Addr(0x1000));
 
         let data = vec![0xD0, 0x7F];
         state.raw_data = data;
@@ -1095,10 +1400,9 @@ mod tests {
 
         let result = analyze(&state);
         let labels = result.labels;
-        // Should be e1081 (ExternalJump type), NOT b1081 (Branch type).
         assert_eq!(
             labels
-                .get(&0x1081)
+                .get(&loc(&state, 0x1081))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_1081")
@@ -1108,12 +1412,9 @@ mod tests {
     #[test]
     fn test_absolute_addressing_on_zp_formatting() {
         let mut app_state = AppState::new();
-        // 8D A0 00 -> STA $00A0 (Answer to Life, Universe, and Everything)
-        // Absolute addressing mode targeting a ZP address.
         app_state.raw_data = vec![0x8D, 0xA0, 0x00];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.block_types = vec![BlockType::Code; 3];
-        // Fill opcodes
         app_state.disassembler.opcodes[0x8D] = Some(Opcode {
             mnemonic: "STA",
             mode: AddressingMode::Absolute,
@@ -1126,25 +1427,19 @@ mod tests {
         let result = analyze(&app_state);
         let labels_map = result.labels;
         let labels = labels_map
-            .get(&0x00A0)
+            .get(&loc(&app_state, 0x00A0))
             .expect("Should have a label at $00A0");
         let label = labels.first().expect("Label vector should not be empty");
 
-        // User wants "a_00A0" because it was forced absolute / accessed absolutely.
-        // Current bug: "aA0"
         assert_eq!(label.name, "a_00A0");
     }
 
     #[test]
     fn test_field_formatting_on_zp() {
         let mut app_state = AppState::new();
-        // 9D A0 00 -> STA $00A0, X (Absolute, X)
-        // Absolute indexed addressing mode targeting a ZP address.
-        // Should generate "f_00A0" (Field, 4 digits) NOT "fA0" (ZP Field, 2 digits).
         app_state.raw_data = vec![0x9D, 0xA0, 0x00];
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.block_types = vec![BlockType::Code; 3];
-        // Fill opcodes
         app_state.disassembler.opcodes[0x9D] = Some(Opcode {
             mnemonic: "STA",
             mode: AddressingMode::AbsoluteX,
@@ -1157,7 +1452,7 @@ mod tests {
         let result = analyze(&app_state);
         let labels_map = result.labels;
         let labels = labels_map
-            .get(&0x00A0)
+            .get(&loc(&app_state, 0x00A0))
             .expect("Should have a label at $00A0");
         let label = labels.first().expect("Label vector should not be empty");
 
@@ -1172,13 +1467,7 @@ mod tests {
     #[test]
     fn test_external_pointer_first_wins() {
         let mut app_state = AppState::new();
-        // Scenario: Two instructions using address $00FB.
-        // 1. JMP ($00FB) -> 6C FB 00  (Indirect) -> LabelType::Pointer
-        // 2. LDA ($FB), Y -> B1 FB    (IndirectY) -> LabelType::ZeroPagePointer
-        //
-        // First-wins: JMP comes first, so the label should be "p_00FB".
-
-        app_state.origin = Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         let data = vec![
             0x6C, 0xFB, 0x00, // JMP ($00FB)
             0xB1, 0xFB, // LDA ($FB), Y
@@ -1186,7 +1475,6 @@ mod tests {
         app_state.raw_data = data;
         app_state.block_types = vec![BlockType::Code; 5];
 
-        // JMP Indirect
         app_state.disassembler.opcodes[0x6C] = Some(Opcode {
             mnemonic: "JMP",
             mode: AddressingMode::Indirect,
@@ -1195,7 +1483,6 @@ mod tests {
             description: "Jump Indirect",
             illegal: false,
         });
-        // LDA IndirectY
         app_state.disassembler.opcodes[0xB1] = Some(Opcode {
             mnemonic: "LDA",
             mode: AddressingMode::IndirectY,
@@ -1208,7 +1495,7 @@ mod tests {
         let result = analyze(&app_state);
         let labels_map = result.labels;
         let label_vec = labels_map
-            .get(&0x00FB)
+            .get(&loc(&app_state, 0x00FB))
             .expect("Should have a label at $00FB");
 
         assert_eq!(label_vec.len(), 1, "Should have ONE label for $00FB");
@@ -1219,11 +1506,7 @@ mod tests {
     #[test]
     fn test_hilo_analysis() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // HiLo Block: 4 bytes
-        // Hi: $C0, $D0
-        // Lo: $00, $01
-        // Addresses: $C000, $D001 (External)
+        state.set_origin(Addr(0x1000));
         let data = vec![0xC0, 0xD0, 0x00, 0x01];
         state.raw_data = data;
         state.block_types = vec![BlockType::HiLoAddress; 4];
@@ -1231,19 +1514,17 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Check $C000 -> aC000 (AbsoluteAddress usage from HiLo)
         assert_eq!(
             labels
-                .get(&0xC000)
+                .get(&loc(&state, 0xC000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("a_C000")
         );
 
-        // Check $D001 -> aD001
         assert_eq!(
             labels
-                .get(&0xD001)
+                .get(&loc(&state, 0xD001))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("a_D001")
@@ -1253,10 +1534,7 @@ mod tests {
     #[test]
     fn test_analyze_lohi_address_with_splitter() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // Two blocks of LoHiAddress, 6 bytes each.
-        // Block 1: $1000-$1005 -> addresses $1954, $19A1, $19DA
-        // Block 2: $1006-$100B -> addresses $1951, $199E, $19D7
+        state.set_origin(Addr(0x1000));
         let data = vec![
             0x54, 0xA1, 0xDA, 0x19, 0x19, 0x19, // Block 1
             0x51, 0x9E, 0xD7, 0x19, 0x19, 0x19, // Block 2
@@ -1270,18 +1548,15 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Verify labels generated for Block 1 targets
-        assert!(labels.contains_key(&0x1954));
-        assert!(labels.contains_key(&0x19A1));
-        assert!(labels.contains_key(&0x19DA));
+        assert!(labels.contains_key(&loc(&state, 0x1954)));
+        assert!(labels.contains_key(&loc(&state, 0x19A1)));
+        assert!(labels.contains_key(&loc(&state, 0x19DA)));
 
-        // Verify labels generated for Block 2 targets
-        assert!(labels.contains_key(&0x1951));
-        assert!(labels.contains_key(&0x199E));
-        assert!(labels.contains_key(&0x19D7));
+        assert!(labels.contains_key(&loc(&state, 0x1951)));
+        assert!(labels.contains_key(&loc(&state, 0x199E)));
+        assert!(labels.contains_key(&loc(&state, 0x19D7)));
 
-        // Verify NO labels generated for the wrong pairings (e.g., $5154 from data[0]+data[6])
-        assert!(!labels.contains_key(&0x5154));
+        assert!(!labels.contains_key(&loc(&state, 0x5154)));
     }
 
     // -----------------------------------------------------------------------
@@ -1291,9 +1566,7 @@ mod tests {
     #[test]
     fn test_branch_to_rts_becomes_return_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: BEQ +0 (F0 00) → target $1002
-        // $1002: RTS (60)
+        state.set_origin(Addr(0x1000));
         let data = vec![0xF0, 0x00, 0x60];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 3];
@@ -1302,7 +1575,7 @@ mod tests {
         assert_eq!(
             result
                 .labels
-                .get(&0x1002)
+                .get(&loc(&state, 0x1002))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("r_1002"),
@@ -1313,9 +1586,7 @@ mod tests {
     #[test]
     fn test_jmp_to_rts_becomes_return_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: JMP $1003 (4C 03 10)
-        // $1003: RTS (60)
+        state.set_origin(Addr(0x1000));
         let data = vec![0x4C, 0x03, 0x10, 0x60];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 4];
@@ -1324,7 +1595,7 @@ mod tests {
         assert_eq!(
             result
                 .labels
-                .get(&0x1003)
+                .get(&loc(&state, 0x1003))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("r_1003"),
@@ -1335,9 +1606,7 @@ mod tests {
     #[test]
     fn test_jsr_to_rts_becomes_return_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: JSR $1003 (20 03 10)
-        // $1003: RTS (60)
+        state.set_origin(Addr(0x1000));
         let data = vec![0x20, 0x03, 0x10, 0x60];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 4];
@@ -1346,7 +1615,7 @@ mod tests {
         assert_eq!(
             result
                 .labels
-                .get(&0x1003)
+                .get(&loc(&state, 0x1003))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("r_1003"),
@@ -1357,9 +1626,7 @@ mod tests {
     #[test]
     fn test_branch_to_rti_becomes_return_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: BNE +0 (D0 00) → target $1002
-        // $1002: RTI (40)
+        state.set_origin(Addr(0x1000));
         let data = vec![0xD0, 0x00, 0x40];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 3];
@@ -1368,7 +1635,7 @@ mod tests {
         assert_eq!(
             result
                 .labels
-                .get(&0x1002)
+                .get(&loc(&state, 0x1002))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("r_1002"),
@@ -1379,9 +1646,7 @@ mod tests {
     #[test]
     fn test_branch_to_nop_keeps_branch_label() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: BEQ +0 (F0 00) → target $1002
-        // $1002: NOP (EA)
+        state.set_origin(Addr(0x1000));
         let data = vec![0xF0, 0x00, 0xEA];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 3];
@@ -1390,7 +1655,7 @@ mod tests {
         assert_eq!(
             result
                 .labels
-                .get(&0x1002)
+                .get(&loc(&state, 0x1002))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("b_1002"),
@@ -1401,18 +1666,16 @@ mod tests {
     #[test]
     fn test_external_rts_target_stays_external_jump() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // JMP $2000 (external)
+        state.set_origin(Addr(0x1000));
         let data = vec![0x4C, 0x00, 0x20];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; 3];
 
         let result = analyze(&state);
-        // External addresses cannot be inspected; must remain e_
         assert_eq!(
             result
                 .labels
-                .get(&0x2000)
+                .get(&loc(&state, 0x2000))
                 .and_then(|v| v.first())
                 .map(|l| l.name.as_str()),
             Some("e_2000"),
@@ -1437,15 +1700,7 @@ mod tests {
     #[test]
     fn test_analyze_typed_xrefs_read_write_rmw_call_jump() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: LDA $2000 (AD 00 20) -> Read
-        // $1003: STA $2000 (8D 00 20) -> Write
-        // $1006: INC $2000 (EE 00 20) -> ReadModifyWrite
-        // $1009: JSR $1012 (20 12 10) -> Call
-        // $100C: JMP $1012 (4C 12 10) -> Jump
-        // $100F: BNE $1012 (D0 01)    -> Jump
-        // $1011: NOP       (EA)
-        // $1012: RTS       (60)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![
             0xAD, 0x00, 0x20, // $1000
             0x8D, 0x00, 0x20, // $1003
@@ -1460,19 +1715,19 @@ mod tests {
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x2000)),
+            result.cross_refs.get(&loc(&state, 0x2000)),
             Some(&vec![
-                XRef::new(Addr(0x1000), XRefKind::Read),
-                XRef::new(Addr(0x1003), XRefKind::Write),
-                XRef::new(Addr(0x1006), XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Read),
+                XRef::new_with_offset(Addr(0x1003), 3, XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1006), 6, XRefKind::ReadModifyWrite),
             ])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x1012)),
+            result.cross_refs.get(&loc(&state, 0x1012)),
             Some(&vec![
-                XRef::new(Addr(0x1009), XRefKind::Call),
-                XRef::new(Addr(0x100C), XRefKind::Jump),
-                XRef::new(Addr(0x100F), XRefKind::Jump),
+                XRef::new_with_offset(Addr(0x1009), 9, XRefKind::Call),
+                XRef::new_with_offset(Addr(0x100C), 0x0C, XRefKind::Jump),
+                XRef::new_with_offset(Addr(0x100F), 0x0F, XRefKind::Jump),
             ])
         );
     }
@@ -1480,17 +1735,8 @@ mod tests {
     #[test]
     fn test_analyze_typed_xrefs_illegal_opcodes_and_indirect_zp() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         state.settings.use_illegal_opcodes = true;
-        // $1000: LAX ($FB),Y (B3 FB) -> Read
-        // $1002: STA ($FB),Y (91 FB) -> Write
-        // $1004: SAX $FB     (87 FB) -> Write
-        // $1006: SLO ($FB),Y (13 FB) -> ReadModifyWrite
-        // $1008: RLA $FB     (27 FB) -> ReadModifyWrite
-        // $100A: SRE $FB     (47 FB) -> ReadModifyWrite
-        // $100C: RRA $FB     (67 FB) -> ReadModifyWrite
-        // $100E: DCP $FB     (C7 FB) -> ReadModifyWrite
-        // $1010: ISC $FB     (E7 FB) -> ReadModifyWrite
         state.raw_data = vec![
             0xB3, 0xFB, // $1000
             0x91, 0xFB, // $1002
@@ -1506,17 +1752,17 @@ mod tests {
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x00FB)),
+            result.cross_refs.get(&loc(&state, 0x00FB)),
             Some(&vec![
-                XRef::new(Addr(0x1000), XRefKind::Read),
-                XRef::new(Addr(0x1002), XRefKind::Write),
-                XRef::new(Addr(0x1004), XRefKind::Write),
-                XRef::new(Addr(0x1006), XRefKind::ReadModifyWrite),
-                XRef::new(Addr(0x1008), XRefKind::ReadModifyWrite),
-                XRef::new(Addr(0x100A), XRefKind::ReadModifyWrite),
-                XRef::new(Addr(0x100C), XRefKind::ReadModifyWrite),
-                XRef::new(Addr(0x100E), XRefKind::ReadModifyWrite),
-                XRef::new(Addr(0x1010), XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x1000), 0x00, XRefKind::Read),
+                XRef::new_with_offset(Addr(0x1002), 0x02, XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1004), 0x04, XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1006), 0x06, XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x1008), 0x08, XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x100A), 0x0A, XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x100C), 0x0C, XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x100E), 0x0E, XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x1010), 0x10, XRefKind::ReadModifyWrite),
             ])
         );
     }
@@ -1524,24 +1770,22 @@ mod tests {
     #[test]
     fn test_analyze_typed_xrefs_immediate_low_high_byte_is_offset() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: LDA #$34 (A9 34) with LowByte($1234)
-        // $1002: LDY #$12 (A0 12) with HighByte($1234)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xA9, 0x34, 0xA0, 0x12];
         state.block_types = vec![BlockType::Code; 4];
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(loc(&state, 0x1000), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x1234)));
         });
-        state.annotations.update(Addr(0x1002), |e| {
+        state.annotations.update(loc(&state, 0x1002), |e| {
             e.immediate_format = Some(ImmediateFormat::HighByte(Addr(0x1234)));
         });
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x1234)),
+            result.cross_refs.get(&loc(&state, 0x1234)),
             Some(&vec![
-                XRef::new(Addr(0x1000), XRefKind::Offset),
-                XRef::new(Addr(0x1002), XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Offset),
             ])
         );
     }
@@ -1549,10 +1793,7 @@ mod tests {
     #[test]
     fn test_analyze_typed_xrefs_jmp_indirect_pointer_and_resolved_target() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: JMP ($1006) (6C 06 10)
-        // $1003..$1005: NOP (EA EA EA)
-        // $1006..=$1007: .word $2000 (00 20) as BlockType::Address
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x6C, 0x06, 0x10, 0xEA, 0xEA, 0xEA, 0x00, 0x20];
         state.block_types = vec![
             BlockType::Code,
@@ -1567,14 +1808,18 @@ mod tests {
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x1006)),
-            Some(&vec![XRef::new(Addr(0x1000), XRefKind::Jump)])
+            result.cross_refs.get(&loc(&state, 0x1006)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1000),
+                0,
+                XRefKind::Jump
+            )])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x2000)),
+            result.cross_refs.get(&loc(&state, 0x2000)),
             Some(&vec![
-                XRef::new(Addr(0x1000), XRefKind::Jump),
-                XRef::new(Addr(0x1006), XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Jump),
+                XRef::new_with_offset(Addr(0x1006), 6, XRefKind::Offset),
             ])
         );
     }
@@ -1582,10 +1827,7 @@ mod tests {
     #[test]
     fn test_analyze_typed_xrefs_data_blocks_address_lohi_hilo() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000..=$1001: BlockType::Address -> $3000 (00 30)
-        // $1002..=$1005: BlockType::LoHiAddress -> $3001 (lo 01 at $1002, hi 30 at $1004), $3002 (lo 02 at $1003, hi 30 at $1005)
-        // $1006..=$1009: BlockType::HiLoAddress -> $3003 (hi 30 at $1006, lo 03 at $1008), $3004 (hi 30 at $1007, lo 04 at $1009)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![
             0x00, 0x30, // Address $3000
             0x01, 0x02, 0x30, 0x30, // LoHiAddress $3001, $3002
@@ -1606,46 +1848,64 @@ mod tests {
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x3000)),
-            Some(&vec![XRef::new(Addr(0x1000), XRefKind::Offset)])
+            result.cross_refs.get(&loc(&state, 0x3000)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1000),
+                0,
+                XRefKind::Offset
+            )])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x3001)),
-            Some(&vec![XRef::new(Addr(0x1002), XRefKind::Offset)])
+            result.cross_refs.get(&loc(&state, 0x3001)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1002),
+                2,
+                XRefKind::Offset
+            )])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x3002)),
-            Some(&vec![XRef::new(Addr(0x1003), XRefKind::Offset)])
+            result.cross_refs.get(&loc(&state, 0x3002)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1003),
+                3,
+                XRefKind::Offset
+            )])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x3003)),
-            Some(&vec![XRef::new(Addr(0x1006), XRefKind::Offset)])
+            result.cross_refs.get(&loc(&state, 0x3003)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1006),
+                6,
+                XRefKind::Offset
+            )])
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x3004)),
-            Some(&vec![XRef::new(Addr(0x1007), XRefKind::Offset)])
+            result.cross_refs.get(&loc(&state, 0x3004)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1007),
+                7,
+                XRefKind::Offset
+            )])
         );
     }
 
     #[test]
     fn test_analyze_typed_xrefs_sorted_and_deduplicated() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: LDA $2000 (AD 00 20) -> Read from $1000 AND LowByte($2000) annotation at $1000 -> Offset from $1000
-        // $1003: STA $2000 (8D 00 20) -> Write from $1003
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xAD, 0x00, 0x20, 0x8D, 0x00, 0x20];
         state.block_types = vec![BlockType::Code; 6];
-        state.annotations.update(Addr(0x1000), |e| {
+        state.annotations.update(loc(&state, 0x1000), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x2000)));
         });
 
         let result = analyze(&state);
         assert_eq!(
-            result.cross_refs.get(&Addr(0x2000)),
+            result.cross_refs.get(&loc(&state, 0x2000)),
             Some(&vec![
-                XRef::new(Addr(0x1000), XRefKind::Read),
-                XRef::new(Addr(0x1000), XRefKind::Offset),
-                XRef::new(Addr(0x1003), XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Read),
+                XRef::new_with_offset(Addr(0x1000), 0, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1003), 3, XRefKind::Write),
             ])
         );
     }
@@ -1653,7 +1913,7 @@ mod tests {
     #[test]
     fn test_flow_analyze_traces_calls_branches_and_stops_at_rts_or_illegal() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         // $1000..$1003: JSR $100A (20 0A 10)
         // $1003..$1005: BNE $1008 (D0 03)
         // $1005..$1008: JMP $100C (4C 0C 10)
@@ -1690,9 +1950,7 @@ mod tests {
     #[test]
     fn test_analyze_two_byte_brk_and_partial_blocks() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000..$1002: BRK + signature $EA (00 EA)
-        // $1002: 1-byte Address block (0x34) followed by Code at $1003: LDA $2000 (AD 00 20)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x00, 0xEA, 0x34, 0xAD, 0x00, 0x20];
         state.block_types = vec![
             BlockType::Code,
@@ -1705,21 +1963,20 @@ mod tests {
         state.settings.brk_single_byte = false;
 
         let result = analyze(&state);
-        // The 1-byte partial Address block at $1002 must not consume $1003 (`0xAD`),
-        // so `LDA $2000` at $1003 is still analyzed cleanly.
         assert_eq!(
-            result.cross_refs.get(&Addr(0x2000)),
-            Some(&vec![XRef::new(Addr(0x1003), XRefKind::Read)])
+            result.cross_refs.get(&loc(&state, 0x2000)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x1003),
+                3,
+                XRefKind::Read
+            )])
         );
     }
 
     #[test]
     fn test_analyze_jmp_indirect_promotes_address_to_jump_without_duplicate() {
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000..$1002: Address word pointing to $1005 (05 10) -> processed first!
-        // $1002..$1005: JMP ($1000) (6C 00 10)
-        // $1005: NOP (EA)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0x05, 0x10, 0x6C, 0x00, 0x10, 0xEA];
         state.block_types = vec![
             BlockType::Address,
@@ -1733,7 +1990,7 @@ mod tests {
         let result = analyze(&state);
         let labels_at_1005 = result
             .labels
-            .get(&0x1005)
+            .get(&loc(&state, 0x1005))
             .expect("Target $1005 must have a label");
         assert_eq!(
             labels_at_1005.len(),
@@ -1746,74 +2003,51 @@ mod tests {
 
     #[test]
     fn test_analyze_symbolic_offset_zp_pointer_reclaims_orphan_and_routes_xrefs() {
-        use crate::state::{OffsetRadix, SymbolicOffset};
-
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // $1000: LDA #$00 (A9 00)
-        // $1002: STA $FB  (85 FB)
-        // $1004: STA $FC  (85 FC)
-        // $1006: LDA ($FB),Y (B1 FB)
-        // $1008: INC $FC  (E6 FC)
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![0xA9, 0x00, 0x85, 0xFB, 0x85, 0xFC, 0xB1, 0xFB, 0xE6, 0xFC];
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
 
+        let loc_fb = loc(&state, 0x00FB);
+        let loc_fc = loc(&state, 0x00FC);
+        let sym_fb = sym_loc(&state, 0x00FB, 1, OffsetRadix::Decimal);
         state.labels.insert(
-            Addr(0x00FB),
+            loc_fb,
             vec![Label {
                 name: "zp_ptr".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             }],
         );
-        state.annotations.update(Addr(0x00FC), |e| {
-            e.address_offset = Some(SymbolicOffset {
-                base: Addr(0x00FB),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
-            });
+        state.annotations.update(loc_fc, |e| {
+            e.address_offset = Some(sym_fb);
         });
 
         let result = analyze(&state);
 
         assert!(
-            !result.labels.contains_key(&Addr(0x00FC)),
+            !result.labels.contains_key(&loc_fc),
             "Orphan auto-label zpa_FC at $00FC must be reclaimed"
         );
         assert!(
-            !result.cross_refs.contains_key(&Addr(0x00FC)),
+            !result.cross_refs.contains_key(&loc_fc),
             "$00FC must not retain separate cross-references"
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x00FB)),
+            result.cross_refs.get(&loc_fb),
             Some(&vec![
-                XRef::new(Addr(0x1002), XRefKind::Write),
-                XRef::new(Addr(0x1004), XRefKind::Write),
-                XRef::new(Addr(0x1006), XRefKind::Read),
-                XRef::new(Addr(0x1008), XRefKind::ReadModifyWrite),
+                XRef::new_with_offset(Addr(0x1002), 2, XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1004), 4, XRefKind::Write),
+                XRef::new_with_offset(Addr(0x1006), 6, XRefKind::Read),
+                XRef::new_with_offset(Addr(0x1008), 8, XRefKind::ReadModifyWrite),
             ])
         );
     }
 
     #[test]
     fn test_analyze_symbolic_offset_all_four_sites_and_single_xref_per_split_pair() {
-        use crate::state::{OffsetRadix, SymbolicOffset};
-
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
-        // Layout:
-        // $1000..=$1001: BlockType::Address -> $1017 (17 10)
-        // $1002..=$1003: LDA #$17 (A9 17) -> LowByte($1017)
-        // $1004..=$1005: LDY #$10 (A0 10) -> HighByte($1017)
-        // $1006..=$1009: BlockType::LoHiAddress (2 pairs: $1017, $1017 -> 17 17 10 10)
-        // $100A..=$100B: BlockType::HiLoAddress (1 pair:  $1017 -> 10 17)
-        // $100C..=$100E: LDA $1017,X (BD 17 10)
-        // $100F..=$1011: JMP ($1012) (6C 12 10) with Tier 1 base: $1014, offset: -2
-        // $1012..=$1013: BlockType::Address vector -> $101A (1A 10)
-        // $1014..=$1016: NOP; NOP; NOP (EA EA EA)
-        // $1017:         RTS (60) — preceding routine's RTS!
-        // $1018..=$1019: NOP; RTS (EA 60) — target subroutine!
-        // $101A:         NOP (EA) — indirect jump destination!
+        state.set_origin(Addr(0x1000));
         state.raw_data = vec![
             0x17, 0x10, // $1000..=$1001
             0xA9, 0x17, // $1002..=$1003
@@ -1858,67 +2092,54 @@ mod tests {
             BlockType::Code, // $101A
         ];
 
-        let rts_sym = SymbolicOffset {
-            base: Addr(0x1018),
-            offset: -1,
-            radix: OffsetRadix::Decimal,
-        };
-        // Site 1: inline BlockType::Address at $1000
+        let rts_sym = sym_loc(&state, 0x1018, -1, OffsetRadix::Decimal);
+        let sym_1014 = sym_loc(&state, 0x1014, -2, OffsetRadix::Decimal);
         state
             .annotations
-            .update(Addr(0x1000), |e| e.operand_offset = Some(rts_sym));
-        // Site 2: LowByte and HighByte at $1002 and $1004
-        state.annotations.update(Addr(0x1002), |e| {
+            .update(loc(&state, 0x1000), |e| e.operand_offset = Some(rts_sym));
+        state.annotations.update(loc(&state, 0x1002), |e| {
             e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x1017)));
             e.operand_offset = Some(rts_sym);
         });
-        state.annotations.update(Addr(0x1004), |e| {
+        state.annotations.update(loc(&state, 0x1004), |e| {
             e.immediate_format = Some(ImmediateFormat::HighByte(Addr(0x1017)));
             e.operand_offset = Some(rts_sym);
         });
-        // Site 3: LoHiAddress pair 0 on first-half ($1006), pair 1 on second-half ($1009), HiLoAddress on $100A
         state
             .annotations
-            .update(Addr(0x1006), |e| e.operand_offset = Some(rts_sym));
+            .update(loc(&state, 0x1006), |e| e.operand_offset = Some(rts_sym));
         state
             .annotations
-            .update(Addr(0x1009), |e| e.operand_offset = Some(rts_sym));
+            .update(loc(&state, 0x1009), |e| e.operand_offset = Some(rts_sym));
         state
             .annotations
-            .update(Addr(0x100A), |e| e.operand_offset = Some(rts_sym));
-        // Site 4: LDA $1017,X at $100C + JMP ($1012) at $100F
+            .update(loc(&state, 0x100A), |e| e.operand_offset = Some(rts_sym));
         state
             .annotations
-            .update(Addr(0x100C), |e| e.operand_offset = Some(rts_sym));
-        state.annotations.update(Addr(0x100F), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x1014),
-                offset: -2,
-                radix: OffsetRadix::Decimal,
-            });
+            .update(loc(&state, 0x100C), |e| e.operand_offset = Some(rts_sym));
+        state.annotations.update(loc(&state, 0x100F), |e| {
+            e.operand_offset = Some(sym_1014);
         });
 
         let result = analyze(&state);
 
-        // 1. Zero auto-labels and zero cross-refs at preceding RTS $1017
-        assert!(!result.labels.contains_key(&Addr(0x1017)));
-        assert!(!result.cross_refs.contains_key(&Addr(0x1017)));
+        assert!(!result.labels.contains_key(&loc(&state, 0x1017)));
+        assert!(!result.cross_refs.contains_key(&loc(&state, 0x1017)));
 
-        // 2 & 3. All 7 routed XRefs on $1018, with strictly ONE XRef per split-table pair (Landmine 2)
         let refs_1018 = result
             .cross_refs
-            .get(&Addr(0x1018))
+            .get(&loc(&state, 0x1018))
             .expect("$1018 must receive routed XRefs");
         assert_eq!(
             refs_1018,
             &vec![
-                XRef::new(Addr(0x1000), XRefKind::Offset),
-                XRef::new(Addr(0x1002), XRefKind::Offset),
-                XRef::new(Addr(0x1004), XRefKind::Offset),
-                XRef::new(Addr(0x1006), XRefKind::Offset),
-                XRef::new(Addr(0x1007), XRefKind::Offset),
-                XRef::new(Addr(0x100A), XRefKind::Offset),
-                XRef::new(Addr(0x100C), XRefKind::Read),
+                XRef::new_with_offset(Addr(0x1000), 0x00, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1002), 0x02, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1004), 0x04, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1006), 0x06, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x1007), 0x07, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x100A), 0x0A, XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x100C), 0x0C, XRefKind::Read),
             ]
         );
         assert!(
@@ -1928,36 +2149,35 @@ mod tests {
             "Split tables must never emit duplicate second-half XRefs"
         );
 
-        // 4. JMP ($1012) routes Pointer XRef to $1014 while still dereferencing raw $1012 -> $101A
         assert_eq!(
-            result.cross_refs.get(&Addr(0x1014)),
-            Some(&vec![XRef::new(Addr(0x100F), XRefKind::Jump)])
+            result.cross_refs.get(&loc(&state, 0x1014)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x100F),
+                0x0F,
+                XRefKind::Jump
+            )])
         );
         assert_eq!(
             result
                 .labels
-                .get(&Addr(0x101A))
+                .get(&loc(&state, 0x101A))
                 .expect("jump label at $101A should exist")[0]
                 .name,
             "j_101A"
         );
         assert_eq!(
-            result.cross_refs.get(&Addr(0x101A)),
+            result.cross_refs.get(&loc(&state, 0x101A)),
             Some(&vec![
-                XRef::new(Addr(0x100F), XRefKind::Jump),
-                XRef::new(Addr(0x1012), XRefKind::Offset),
+                XRef::new_with_offset(Addr(0x100F), 0x0F, XRefKind::Jump),
+                XRef::new_with_offset(Addr(0x1012), 0x12, XRefKind::Offset),
             ])
         );
     }
 
     #[test]
     fn test_analyze_label_type_normalization_only_when_symbolic_offset_active() {
-        use crate::state::{OffsetRadix, SymbolicOffset};
-
-        // Case A (Landmine 1): No symbolic offset -> 3-byte ZP operands preserve a_00A0, f_00A1, p_00FB
         let mut state_no_offset = AppState::new();
-        state_no_offset.origin = Addr(0x1000);
-        // STA $00A0 (8D A0 00), STA $00A1,X (9D A1 00), JMP ($00FB) (6C FB 00)
+        state_no_offset.set_origin(Addr(0x1000));
         state_no_offset.raw_data = vec![0x8D, 0xA0, 0x00, 0x9D, 0xA1, 0x00, 0x6C, 0xFB, 0x00];
         state_no_offset.block_types = vec![BlockType::Code; 9];
 
@@ -1965,7 +2185,7 @@ mod tests {
         assert_eq!(
             res_a
                 .labels
-                .get(&Addr(0x00A0))
+                .get(&loc(&state_no_offset, 0x00A0))
                 .expect("label at $00A0 should exist")[0]
                 .name,
             "a_00A0"
@@ -1973,7 +2193,7 @@ mod tests {
         assert_eq!(
             res_a
                 .labels
-                .get(&Addr(0x00A1))
+                .get(&loc(&state_no_offset, 0x00A1))
                 .expect("label at $00A1 should exist")[0]
                 .name,
             "f_00A1"
@@ -1981,20 +2201,14 @@ mod tests {
         assert_eq!(
             res_a
                 .labels
-                .get(&Addr(0x00FB))
+                .get(&loc(&state_no_offset, 0x00FB))
                 .expect("label at $00FB should exist")[0]
                 .name,
             "p_00FB"
         );
 
-        // Case B: Active symbolic offsets on 3-byte and immediate sites normalize LabelType to base space.
         let mut state_with_offset = AppState::new();
-        state_with_offset.origin = Addr(0x1000);
-        // $1000: LDA $0100,X (BD 00 01) -> base $00FF (+1) produces zpf_FF.
-        // $1003: LDA #$00    (A9 00)    -> LowByte($0100) with base $00FE (+2) produces zpp_FE.
-        // $1005: LDA $00FF,X (BD FF 00) -> base $0100 (-1) produces f_0100.
-        // $1008: LDA $00FD   (AD FD 00) -> base $0101 (-4) produces a_0101.
-        // $100B: JMP ($00FC) (6C FC 00) -> base $0102 (-6) produces p_0102.
+        state_with_offset.set_origin(Addr(0x1000));
         state_with_offset.raw_data = vec![
             0xBD, 0x00, 0x01, // $1000
             0xA9, 0x00, // $1003
@@ -2004,48 +2218,43 @@ mod tests {
         ];
         state_with_offset.block_types = vec![BlockType::Code; 14];
 
-        state_with_offset.annotations.update(Addr(0x1000), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x00FF),
-                offset: 1,
-                radix: OffsetRadix::Decimal,
+        let sym_ff = sym_loc(&state_with_offset, 0x00FF, 1, OffsetRadix::Decimal);
+        let sym_fe = sym_loc(&state_with_offset, 0x00FE, 2, OffsetRadix::Decimal);
+        let sym_100 = sym_loc(&state_with_offset, 0x0100, -1, OffsetRadix::Decimal);
+        let sym_101 = sym_loc(&state_with_offset, 0x0101, -4, OffsetRadix::Decimal);
+        let sym_102 = sym_loc(&state_with_offset, 0x0102, -6, OffsetRadix::Decimal);
+        state_with_offset
+            .annotations
+            .update(loc(&state_with_offset, 0x1000), |e| {
+                e.operand_offset = Some(sym_ff);
             });
-        });
-        state_with_offset.annotations.update(Addr(0x1003), |e| {
-            e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x0100)));
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x00FE),
-                offset: 2,
-                radix: OffsetRadix::Decimal,
+        state_with_offset
+            .annotations
+            .update(loc(&state_with_offset, 0x1003), |e| {
+                e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x0100)));
+                e.operand_offset = Some(sym_fe);
             });
-        });
-        state_with_offset.annotations.update(Addr(0x1005), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0100),
-                offset: -1,
-                radix: OffsetRadix::Decimal,
+        state_with_offset
+            .annotations
+            .update(loc(&state_with_offset, 0x1005), |e| {
+                e.operand_offset = Some(sym_100);
             });
-        });
-        state_with_offset.annotations.update(Addr(0x1008), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0101),
-                offset: -4,
-                radix: OffsetRadix::Decimal,
+        state_with_offset
+            .annotations
+            .update(loc(&state_with_offset, 0x1008), |e| {
+                e.operand_offset = Some(sym_101);
             });
-        });
-        state_with_offset.annotations.update(Addr(0x100B), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0102),
-                offset: -6,
-                radix: OffsetRadix::Decimal,
+        state_with_offset
+            .annotations
+            .update(loc(&state_with_offset, 0x100B), |e| {
+                e.operand_offset = Some(sym_102);
             });
-        });
 
         let res_b = analyze(&state_with_offset);
         assert_eq!(
             res_b
                 .labels
-                .get(&Addr(0x00FF))
+                .get(&loc(&state_with_offset, 0x00FF))
                 .expect("label at $00FF should exist")[0]
                 .name,
             "zpf_FF"
@@ -2053,7 +2262,7 @@ mod tests {
         assert_eq!(
             res_b
                 .labels
-                .get(&Addr(0x00FE))
+                .get(&loc(&state_with_offset, 0x00FE))
                 .expect("label at $00FE should exist")[0]
                 .name,
             "zpp_FE"
@@ -2061,7 +2270,7 @@ mod tests {
         assert_eq!(
             res_b
                 .labels
-                .get(&Addr(0x0100))
+                .get(&loc(&state_with_offset, 0x0100))
                 .expect("label at $0100 should exist")[0]
                 .name,
             "f_0100"
@@ -2069,7 +2278,7 @@ mod tests {
         assert_eq!(
             res_b
                 .labels
-                .get(&Addr(0x0101))
+                .get(&loc(&state_with_offset, 0x0101))
                 .expect("label at $0101 should exist")[0]
                 .name,
             "a_0101"
@@ -2077,48 +2286,44 @@ mod tests {
         assert_eq!(
             res_b
                 .labels
-                .get(&Addr(0x0102))
+                .get(&loc(&state_with_offset, 0x0102))
                 .expect("label at $0102 should exist")[0]
                 .name,
             "p_0102"
         );
 
-        // Case C: 2-byte zero-page instructions ignore out-of-bounds base > $00FF offsets.
         let mut state_zp_oob = AppState::new();
-        state_zp_oob.origin = Addr(0x1000);
+        state_zp_oob.set_origin(Addr(0x1000));
         state_zp_oob.raw_data = vec![
             0xB5, 0xFF, // $1000: LDA $FF,X
             0xA5, 0xFD, // $1002: LDA $FD
             0xB1, 0xFC, // $1004: LDA ($FC),Y
         ];
         state_zp_oob.block_types = vec![BlockType::Code; 6];
-        state_zp_oob.annotations.update(Addr(0x1000), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0100),
-                offset: -1,
-                radix: OffsetRadix::Decimal,
+        let oob_100 = sym_loc(&state_zp_oob, 0x0100, -1, OffsetRadix::Decimal);
+        let oob_101 = sym_loc(&state_zp_oob, 0x0101, -4, OffsetRadix::Decimal);
+        let oob_102 = sym_loc(&state_zp_oob, 0x0102, -6, OffsetRadix::Decimal);
+        state_zp_oob
+            .annotations
+            .update(loc(&state_zp_oob, 0x1000), |e| {
+                e.operand_offset = Some(oob_100);
             });
-        });
-        state_zp_oob.annotations.update(Addr(0x1002), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0101),
-                offset: -4,
-                radix: OffsetRadix::Decimal,
+        state_zp_oob
+            .annotations
+            .update(loc(&state_zp_oob, 0x1002), |e| {
+                e.operand_offset = Some(oob_101);
             });
-        });
-        state_zp_oob.annotations.update(Addr(0x1004), |e| {
-            e.operand_offset = Some(SymbolicOffset {
-                base: Addr(0x0102),
-                offset: -6,
-                radix: OffsetRadix::Decimal,
+        state_zp_oob
+            .annotations
+            .update(loc(&state_zp_oob, 0x1004), |e| {
+                e.operand_offset = Some(oob_102);
             });
-        });
 
         let res_c = analyze(&state_zp_oob);
         assert_eq!(
             res_c
                 .labels
-                .get(&Addr(0x00FF))
+                .get(&loc(&state_zp_oob, 0x00FF))
                 .expect("label at $00FF should exist")[0]
                 .name,
             "zpf_FF"
@@ -2126,7 +2331,7 @@ mod tests {
         assert_eq!(
             res_c
                 .labels
-                .get(&Addr(0x00FD))
+                .get(&loc(&state_zp_oob, 0x00FD))
                 .expect("label at $00FD should exist")[0]
                 .name,
             "zpa_FD"
@@ -2134,33 +2339,21 @@ mod tests {
         assert_eq!(
             res_c
                 .labels
-                .get(&Addr(0x00FC))
+                .get(&loc(&state_zp_oob, 0x00FC))
                 .expect("label at $00FC should exist")[0]
                 .name,
             "zpp_FC"
         );
-        assert!(!res_c.labels.contains_key(&Addr(0x0100)));
-        assert!(!res_c.labels.contains_key(&Addr(0x0101)));
-        assert!(!res_c.labels.contains_key(&Addr(0x0102)));
+        assert!(!res_c.labels.contains_key(&loc(&state_zp_oob, 0x0100)));
+        assert!(!res_c.labels.contains_key(&loc(&state_zp_oob, 0x0101)));
+        assert!(!res_c.labels.contains_key(&loc(&state_zp_oob, 0x0102)));
     }
 
     #[test]
     fn test_analyze_adjacent_lohi_tables_partitioned_by_user_comment_route_xrefs_without_bogus_labels()
      {
-        use crate::state::{OffsetRadix, SymbolicOffset};
-
-        // Memory layout ($1000..=$1027, 40 bytes):
-        // $1000..=$1003: LoHiAddress Table 1 (2 pairs: $1017 = sub_a - 1, $101B = sub_b - 1)
-        //   lo bytes ($1000, $1001): 0x17, 0x1B
-        //   hi bytes ($1002, $1003): 0x10, 0x10
-        // $1004..=$1007: LoHiAddress Table 2 separated ONLY by `user_line_comment` at $1004
-        //   (2 pairs: $101F = sub_c - 1, $1023 = sub_d - 1)
-        //   lo bytes ($1004, $1005): 0x1F, 0x23
-        //   hi bytes ($1006, $1007): 0x10, 0x10
-        // Note: Without sub-block splitting at $1004, a merged 8-byte table would mis-pair
-        // ($1000, $1004) = $1F17, ($1001, $1005) = $231B, ($1002, $1006) = $1010, ($1003, $1007) = $1010!
         let mut state = AppState::new();
-        state.origin = Addr(0x1000);
+        state.set_origin(Addr(0x1000));
         let mut raw_data = vec![
             0x17, 0x1B, 0x10, 0x10, // $1000..=$1003 Table 1
             0x1F, 0x23, 0x10, 0x10, // $1004..=$1007 Table 2
@@ -2179,7 +2372,7 @@ mod tests {
         state.block_types = block_types;
 
         // Partition Table 1 and Table 2 SOLELY with a user line comment at $1004 (no splitter!).
-        state.annotations.update(Addr(0x1004), |e| {
+        state.annotations.update(loc(&state, 0x1004), |e| {
             e.user_line_comment = Some("Stage 2 RTS dispatch vectors".to_string());
         });
 
@@ -2189,30 +2382,32 @@ mod tests {
             (0x1004, 0x1020),
             (0x1005, 0x1024),
         ] {
-            state.annotations.update(Addr(site), |e| {
-                e.operand_offset = Some(SymbolicOffset {
-                    base: Addr(base),
-                    offset: -1,
-                    radix: OffsetRadix::Decimal,
-                });
+            let sym = sym_loc(&state, base, -1, OffsetRadix::Decimal);
+            state.annotations.update(loc(&state, site), |e| {
+                e.operand_offset = Some(sym);
             });
         }
 
         let res = analyze(&state);
 
-        for (site, expected_base) in [
-            (Addr(0x1000), Addr(0x1018)),
-            (Addr(0x1001), Addr(0x101C)),
-            (Addr(0x1004), Addr(0x1020)),
-            (Addr(0x1005), Addr(0x1024)),
+        for (site, site_off, expected_base) in [
+            (Addr(0x1000), 0usize, Addr(0x1018)),
+            (Addr(0x1001), 1usize, Addr(0x101C)),
+            (Addr(0x1004), 4usize, Addr(0x1020)),
+            (Addr(0x1005), 5usize, Addr(0x1024)),
         ] {
+            let expected_loc = loc(&state, expected_base.0);
             assert_eq!(
-                res.cross_refs.get(&expected_base),
-                Some(&vec![XRef::new(site, XRefKind::Offset)]),
+                res.cross_refs.get(&expected_loc),
+                Some(&vec![XRef::new_with_offset(
+                    site,
+                    site_off,
+                    XRefKind::Offset
+                )]),
                 "Expected exact XRef routing {site:?} -> {expected_base:?}"
             );
             assert!(
-                res.labels.contains_key(&expected_base),
+                res.labels.contains_key(&expected_loc),
                 "Expected auto-label generated at {expected_base:?}"
             );
         }
@@ -2231,5 +2426,475 @@ mod tests {
             "unexpected bogus cross-refs: {:?}",
             res.cross_refs
         );
+    }
+
+    #[test]
+    fn test_analyzer_breaks_at_region_boundaries_and_skips_non_addressable() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        // R1 [0, 4) @ $0334: NOP, NOP, partial JMP ($4C, $00) ending at R1.file_end - 1!
+        // R2 [4, 8) @ $0400: $08 (completes $4C $00 $08 if not broken!), NOP, RTS
+        // R3 [8, 12) NonAddressable: JSR $2000 (20 00 20), NOP -> must be skipped completely!
+        state.raw_data = vec![
+            0xEA, 0xEA, 0x4C, 0x00, // R1 [0, 4)
+            0x08, 0xEA, 0x60, 0xEA, // R2 [4, 8)
+            0x20, 0x00, 0x20, 0xEA, // R3 [8, 12) NonAddressable
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 0,
+                    file_end: 4,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 4,
+                    file_end: 8,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 8,
+                    file_end: 12,
+                    kind: RegionKind::NonAddressable,
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        let res = analyze(&state);
+        assert!(
+            !res.cross_refs
+                .contains_key(&Location::external_base(Addr(0x0800))),
+            "Partial JMP across R1/R2 boundary must not decode $0800"
+        );
+        assert!(
+            !res.cross_refs
+                .contains_key(&Location::external_base(Addr(0x2000))),
+            "NonAddressable R3 JSR $2000 must be skipped completely"
+        );
+
+        // flow_analyze_from_offset must halt at R1.file_end (4) without consuming R2
+        let flow = flow_analyze_from_offset(&state, 0);
+        assert_eq!(flow, vec![0..2]);
+        assert!(flow_analyze_from_offset(&state, 8).is_empty());
+    }
+
+    #[test]
+    fn test_analyzer_brk_and_indirect_jmp_boundary_checks() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        // R1 [0, 7) @ $0334:
+        //   0..3: JMP ($0339) -> pointer sits at offset 5..7 ($0339..=$033A)
+        //   3..5: RTS ($60), NOP ($EA) -> $0337, $0338
+        //   5..7: Address($0337) -> [0x37, 0x03]
+        // R2 [7, 12) @ $0400:
+        //   7..8: BRK ($00) at offset 7? Put BRK at R1? Let's put BRK at offset 6 of R1 in a second check,
+        //         or test BRK at R2.file_end - 1 = offset 10 followed by JSR $2000 at Base [11..14]!
+        //   7..10: NOP, NOP, NOP
+        //   10: BRK ($00) at R2.file_end - 1
+        // Base [11, 15):
+        //   11: $EA (if BRK consumed 2 bytes, JSR at 12 wouldn't start at 11; let's put 0x20, 0x00, 0x20 at 12..15 and 0xEA at 11!)
+        //   Wait: if BRK at 10 consumed 11, then JSR at 11 wouldn't decode! Put JSR $2000 starting at offset 11 (20 00 20):
+        //   If BRK at 10 stayed 1 byte -> offset 11 decodes JSR $2000!
+        //   If BRK at 10 consumed 2 bytes (10, 11) -> offset 12 is 0x00 (BRK), NOT JSR $2000!
+        state.raw_data = vec![
+            0x6C, 0x39, 0x03, // 0..3 ($0334): JMP ($0339)
+            0x60, 0xEA, // 3..5 ($0337): RTS, NOP
+            0x37, 0x03, // 5..7 ($0339): Address($0337)
+            0xEA, 0xEA, 0xEA, 0x00, // 7..11 ($0400): 3x NOP, BRK at R2.file_end - 1
+            0x20, 0x00, 0x20, // 11..14 (Base): JSR $2000
+        ];
+        state.block_types = vec![
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Address,
+            BlockType::Address,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+        ];
+        state.settings.brk_single_byte = false;
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 0,
+                    file_end: 7,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 7,
+                    file_end: 11,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        let res = analyze(&state);
+        // JMP ($0339) dereferenced inside R1 to $0337 (offset 3), promoting to Return (RTS) or Jump
+        assert!(
+            res.cross_refs.contains_key(&Location::Offset(5)),
+            "Pointer at $0339 (offset 5) must receive XRef from JMP ($0339)"
+        );
+        assert!(
+            res.cross_refs.contains_key(&Location::Offset(3)),
+            "Dereferenced JMP target $0337 (offset 3) must receive XRef"
+        );
+        // BRK at R2.file_end - 1 (offset 10) must NOT consume offset 11, so JSR $2000 at 11 must decode!
+        assert_eq!(
+            res.cross_refs.get(&Location::external_base(Addr(0x2000))),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x080C),
+                11,
+                XRefKind::Call
+            )])
+        );
+    }
+
+    #[test]
+    fn test_analyzer_pre_label_xref_separation_and_ambiguous_withholding() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind, TargetSpace};
+
+        let mut state = AppState::new();
+        // Base [0, 9) @ $0801:
+        //   0..3 ($0801): LDA $080A,X (BD 0A 08) -> physical PreLabel of R1 ("stub_src")
+        //   3..6 ($0804): JSR $0334 (20 34 03) -> ambiguous (R1 & R2) unless pinned
+        //   6..9 ($0807): JSR $0334 (20 34 03) -> pinned to R1
+        // R1 [9, 12) @ $0334: RTS, NOP, NOP
+        // R2 [12, 15) @ $0334: RTS, NOP, NOP
+        state.raw_data = vec![
+            0xBD, 0x0A, 0x08, // 0..3 ($0801): LDA $080A,X
+            0x20, 0x34, 0x03, // 3..6 ($0804): JSR $0334 (unpinned -> ambiguous)
+            0x20, 0x34, 0x03, // 6..9 ($0807): JSR $0334 (pinned -> R1)
+            0x60, 0xEA, 0xEA, // 9..12 ($0334): R1
+            0x60, 0xEA, 0xEA, // 12..15 ($0334): R2
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 9,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R1".to_string()),
+                    pre_label: Some("stub_src".to_string()),
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 12,
+                    file_end: 15,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        // Pin offset 6 to R1
+        state.annotations.update(Location::Offset(6), |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(1)));
+        });
+
+        let res = analyze(&state);
+
+        // PreLabel XRef recorded strictly in pre_label_xrefs[R1], never on Location::Offset(9)
+        assert_eq!(
+            res.pre_label_xrefs.get(&RegionId(1)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0801),
+                0,
+                XRefKind::Offset
+            )])
+        );
+        // Unpinned JSR at offset 3 produced zero XRefs; pinned JSR at offset 6 produced Call on R1
+        assert_eq!(
+            res.cross_refs.get(&Location::Offset(9)),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0807),
+                6,
+                XRefKind::Call
+            )])
+        );
+        assert!(
+            !res.labels.contains_key(&Location::Offset(12))
+                && !res.cross_refs.contains_key(&Location::Offset(12)),
+            "Ambiguous JSR must not label or xref R2"
+        );
+    }
+
+    #[test]
+    fn test_analyzer_1541_disallow_outward_blocks_host_excludes_and_xrefs() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        // Base [0, 3) @ $17FF (so offset 1 has physical addr $1800!)
+        // R3 [3, 9) @ $0500 (disallow_outward = true):
+        //   3..6: LDA $1800 (AD 00 18) -> 1541 VIA1, must NOT link to Base $1800!
+        //   6..9: JSR $FFD2 (20 D2 FF) -> isolated external, must bypass C64 excluded_addresses & system_labels!
+        state.raw_data = vec![
+            0xEA, 0xEA, 0xEA, // Base [0, 3) @ $17FF..=$1801
+            0xAD, 0x00, 0x18, // R3 [3, 6) @ $0500: LDA $1800
+            0x20, 0xD2, 0xFF, // R3 [6, 9) @ $0503: JSR $FFD2
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x17FF),
+            vec![AddressRegion {
+                id: RegionId(3),
+                file_start: 3,
+                file_end: 9,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0500),
+                },
+                name: Some("drive_1541".to_string()),
+                pre_label: None,
+                disallow_inward: true,
+                disallow_outward: true,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.excluded_addresses.insert(Addr(0xFFD2));
+        state.system_labels.insert(
+            Addr(0xFFD2),
+            vec![Label {
+                name: "CHROUT".to_string(),
+                kind: LabelKind::System,
+                label_type: LabelType::Predefined,
+            }],
+        );
+
+        let res = analyze(&state);
+
+        // Base offset 1 ($1800) must NOT receive XRefs from R3
+        assert!(!res.cross_refs.contains_key(&Location::Offset(1)));
+        // Isolated(R3) $1800 and $FFD2 receive isolated auto-labels and XRefs
+        let iso_1800 = Location::external_isolated(Addr(0x1800), RegionId(3));
+        let iso_ffd2 = Location::external_isolated(Addr(0xFFD2), RegionId(3));
+        assert_eq!(
+            res.cross_refs.get(&iso_1800),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0500),
+                3,
+                XRefKind::Read
+            )])
+        );
+        assert_eq!(
+            res.cross_refs.get(&iso_ffd2),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0503),
+                6,
+                XRefKind::Call
+            )])
+        );
+        assert!(
+            res.labels
+                .get(&iso_ffd2)
+                .is_some_and(|v| v[0].kind == LabelKind::Auto && v[0].name != "CHROUT"),
+            "Isolated $FFD2 must ignore host C64 system_labels & excluded_addresses"
+        );
+    }
+
+    #[test]
+    fn test_analyzer_global_auto_label_collision_disambiguation() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        // Base [0, 3) @ $0801: NOP, NOP, NOP with User label "s_0340_r1" at offset 0!
+        // R1 [3, 16) @ $0334: JSR $0340 (at offset 3, target offset 15 = $0340)
+        // R2 [16, 29) @ $0334: JSR $0340 (at offset 16, target offset 28 = $0340)
+        state.raw_data = vec![0xEA; 29];
+        // R1: offset 3..6 = JSR $0340 (20 40 03), offset 15 = NOP (EA)
+        state.raw_data[3] = 0x20;
+        state.raw_data[4] = 0x40;
+        state.raw_data[5] = 0x03;
+        // R2: offset 16..19 = JSR $0340 (20 40 03), offset 28 = NOP (EA)
+        state.raw_data[16] = 0x20;
+        state.raw_data[17] = 0x40;
+        state.raw_data[18] = 0x03;
+
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 3,
+                    file_end: 16,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R1".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 16,
+                    file_end: 29,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("R2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        // Pre-seed User label "s_0340_r1" in Base Space to force tie-breaker on R1!
+        state.labels.insert(
+            Location::Offset(0),
+            vec![Label {
+                name: "s_0340_r1".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+
+        let res = analyze(&state);
+        let r1_name = &res.labels.get(&Location::Offset(15)).expect("R1 target")[0].name;
+        let r2_name = &res.labels.get(&Location::Offset(28)).expect("R2 target")[0].name;
+
+        assert_ne!(r1_name, "s_0340_r1", "Must skip name taken by User label");
+        assert_eq!(
+            r1_name, "s_0340_r1_2",
+            "Expected tie-broken R1 auto-label, got {r1_name}"
+        );
+        assert_eq!(
+            r2_name, "s_0340_r2",
+            "Expected _r2 disambiguated auto-label, got {r2_name}"
+        );
+
+        // Verify 100% global uniqueness across all emitted label names
+        let mut all_names = HashSet::new();
+        for label in res.labels.values().flatten() {
+            assert!(
+                all_names.insert(label.name.clone()),
+                "Duplicate global label name emitted: {}",
+                label.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_flow_analyze_from_offset_halting_and_region_tracing() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind, TargetSpace};
+
+        let mut state = AppState::new();
+        // Base [0, 4) @ $0801: JSR $0334 (pinned to R1), NOP (falls into R1 boundary -> halts!)
+        // R1 [4, 10) @ $0334: BNE $0338 (D0 02), NOP, NOP, RTS (60), NOP
+        // R2 [10, 14) @ $0334: RTS, NOP, NOP, NOP
+        state.raw_data = vec![
+            0x20, 0x34, 0x03, 0xEA, // Base [0, 4)
+            0xD0, 0x02, 0xEA, 0xEA, 0x60, 0xEA, // R1 [4, 10)
+            0x60, 0xEA, 0xEA, 0xEA, // R2 [10, 14)
+        ];
+        state.block_types = vec![BlockType::DataByte; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 10,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 10,
+                    file_end: 14,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+        state.annotations.update(Location::Offset(0), |e| {
+            e.target_region = Some(TargetSpace::Region(RegionId(1)));
+        });
+
+        // Tracing from Base offset 0 follows JSR into R1 [4..9] and internal branch [8..9],
+        // halting Base linear fallthrough cleanly at offset 4!
+        let ranges = flow_analyze_from_offset(&state, 0);
+        assert_eq!(ranges, vec![0..4, 4..9]);
+
+        // flow_analyze(state, Addr(0x0334)) is ambiguous across R1/R2 and must return empty
+        assert!(flow_analyze(&state, Addr(0x0334)).is_empty());
     }
 }

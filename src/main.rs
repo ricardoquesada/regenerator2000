@@ -1202,7 +1202,7 @@ mod tests {
             Some((frogger_source, frogger_path)),
         );
 
-        assert_eq!(core.state.origin, Addr(0x8000));
+        assert_eq!(core.state.origin(), Addr(0x8000));
         assert_eq!(core.state.import_profile, ImportProfile::C64GenericCbm80);
         assert_eq!(core.state.entry_point, Some(Addr(0x8906)));
         assert_eq!(
@@ -1341,7 +1341,7 @@ mod tests {
 
         open_image_picker_dialog(&mut ui_state, &mut core, None, None, Some(cart_data));
 
-        assert_eq!(core.state.origin, Addr(0xA000));
+        assert_eq!(core.state.origin(), Addr(0xA000));
         assert_eq!(core.state.settings.system, System::Vic20);
         assert_eq!(core.state.import_profile, ImportProfile::Vic20A0Cbm);
         assert_eq!(core.state.entry_point, Some(Addr(0xA009)));

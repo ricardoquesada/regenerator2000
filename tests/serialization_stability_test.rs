@@ -3,8 +3,8 @@
 mod tests {
     use regenerator2000_core::parser::cartridge::ImportProfile;
     use regenerator2000_core::state::{
-        Addr, AppState, BlockType, GlobalConfigUpdate, HexdumpViewMode, Label, LabelKind,
-        LabelType, ProjectSaveContext,
+        Addr, AppState, BlockType, GlobalConfigUpdate, Label, LabelKind, LabelType, Location,
+        ProjectSaveContext,
     };
     use std::collections::BTreeMap;
 
@@ -19,14 +19,14 @@ mod tests {
         app_state.project_path = Some(temp_path.clone());
 
         // 1. Setup a complex state with multiple labels at same addresses and comments
-        app_state.origin = regenerator2000_core::state::Addr(0x1000);
+        app_state.set_origin(Addr(0x1000));
         app_state.raw_data = vec![0xEA; 100]; // 100 NOPs
         app_state.block_types = vec![BlockType::Code; 100];
 
         // Add labels at same address in NON-ALPHABETICAL order
         let mut labels = BTreeMap::new();
         labels.insert(
-            regenerator2000_core::state::Addr(0x1000),
+            Location::Offset(0),
             vec![
                 Label {
                     name: "Z_Label".to_string(),
@@ -41,7 +41,7 @@ mod tests {
             ],
         );
         labels.insert(
-            regenerator2000_core::state::Addr(0x1005),
+            Location::Offset(5),
             vec![Label {
                 name: "M_Label".to_string(),
                 label_type: LabelType::UserDefined,
@@ -51,45 +51,24 @@ mod tests {
         app_state.labels = labels;
 
         // Add comments in random order (BTreeMap will handle address order, but let's be sure)
-        app_state
-            .annotations
-            .update(regenerator2000_core::state::Addr(0x1005), |e| {
-                e.user_side_comment = Some("Comment 2".to_string())
-            });
-        app_state
-            .annotations
-            .update(regenerator2000_core::state::Addr(0x1000), |e| {
-                e.user_side_comment = Some("Comment 1".to_string())
-            });
+        app_state.annotations.update(Location::Offset(5), |e| {
+            e.user_side_comment = Some("Comment 2".to_string())
+        });
+        app_state.annotations.update(Location::Offset(0), |e| {
+            e.user_side_comment = Some("Comment 1".to_string())
+        });
 
-        app_state
-            .annotations
-            .update(regenerator2000_core::state::Addr(0x1005), |e| {
-                e.user_line_comment = Some("Line 2".to_string())
-            });
-        app_state
-            .annotations
-            .update(regenerator2000_core::state::Addr(0x1000), |e| {
-                e.user_line_comment = Some("Line 1".to_string())
-            });
+        app_state.annotations.update(Location::Offset(5), |e| {
+            e.user_line_comment = Some("Line 2".to_string())
+        });
+        app_state.annotations.update(Location::Offset(0), |e| {
+            e.user_line_comment = Some("Line 1".to_string())
+        });
 
         // 2. Save for the first time
         app_state
             .save_project(
-                ProjectSaveContext {
-                    cursor_address: None,
-                    hex_dump_cursor_address: None,
-                    sprites_cursor_address: None,
-                    right_pane_visible: None,
-                    charset_cursor_address: None,
-                    bitmap_cursor_address: None,
-                    sprite_multicolor_mode: false,
-                    charset_multicolor_mode: false,
-                    bitmap_multicolor_mode: false,
-                    hexdump_view_mode: regenerator2000_core::state::HexdumpViewMode::default(),
-                    splitters: std::collections::BTreeSet::new(),
-                    blocks_view_cursor: None,
-                },
+                ProjectSaveContext::default(),
                 regenerator2000_core::state::GlobalConfigUpdate::Skip,
             )
             .expect("First save failed");
@@ -105,20 +84,7 @@ mod tests {
         // 4. Save again
         app_state_2
             .save_project(
-                ProjectSaveContext {
-                    cursor_address: None,
-                    hex_dump_cursor_address: None,
-                    sprites_cursor_address: None,
-                    right_pane_visible: None,
-                    charset_cursor_address: None,
-                    bitmap_cursor_address: None,
-                    sprite_multicolor_mode: false,
-                    charset_multicolor_mode: false,
-                    bitmap_multicolor_mode: false,
-                    hexdump_view_mode: regenerator2000_core::state::HexdumpViewMode::default(),
-                    splitters: std::collections::BTreeSet::new(),
-                    blocks_view_cursor: None,
-                },
+                ProjectSaveContext::default(),
                 regenerator2000_core::state::GlobalConfigUpdate::Skip,
             )
             .expect("Second save failed");
@@ -147,7 +113,6 @@ mod tests {
 
     #[test]
     fn test_serialization_stability_with_cartridge_profile() {
-        use std::collections::BTreeSet;
         use std::env;
         use std::fs;
         use std::process;
@@ -166,25 +131,12 @@ mod tests {
                 process::id()
             ));
             app_state.project_path = Some(temp_path.clone());
-            app_state.origin = Addr(0xE000);
+            app_state.set_origin(Addr(0xE000));
             app_state.raw_data = vec![0xEA; 64];
             app_state.block_types = vec![BlockType::Code; 64];
             app_state.import_profile = profile;
 
-            let make_ctx = || ProjectSaveContext {
-                cursor_address: None,
-                hex_dump_cursor_address: None,
-                sprites_cursor_address: None,
-                right_pane_visible: None,
-                charset_cursor_address: None,
-                bitmap_cursor_address: None,
-                sprite_multicolor_mode: false,
-                charset_multicolor_mode: false,
-                bitmap_multicolor_mode: false,
-                hexdump_view_mode: HexdumpViewMode::default(),
-                splitters: BTreeSet::new(),
-                blocks_view_cursor: None,
-            };
+            let make_ctx = ProjectSaveContext::default;
 
             app_state
                 .save_project(make_ctx(), GlobalConfigUpdate::Skip)

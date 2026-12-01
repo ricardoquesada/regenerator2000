@@ -49,11 +49,15 @@ impl Widget for DebuggerView {
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
-                // Build status text with optional stop reason
-                let text = match &vs.stop_reason {
+                // Build status text with optional stop reason and ambiguous PC overlay diagnostic
+                let mut text = match &vs.stop_reason {
                     Some(reason) => format!("⏸ PAUSED ← {reason}"),
                     None => "⏸ PAUSED".to_string(),
                 };
+                if let Some(ref amb) = vs.ambiguous_pc_status {
+                    text.push_str(" | ");
+                    text.push_str(amb);
+                }
                 let style = if ui_state.debugger_flash_remaining > 0 {
                     // Attention-grabbing flash: red background (countdown is driven by AppEvent::Tick).
                     Style::default()

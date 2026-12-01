@@ -50,6 +50,15 @@ TOOL_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
         ),
     ),
     (
+        "Address Regions",
+        (
+            "r2000_list_regions",
+            "r2000_set_region",
+            "r2000_remove_region",
+            "r2000_set_target_region",
+        ),
+    ),
+    (
         "Navigation & Search",
         (
             "r2000_get_disassembly_cursor",

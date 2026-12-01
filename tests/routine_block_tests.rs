@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use regenerator2000_core::state::{Addr, AppState, Assembler, BlockType};
+use regenerator2000_core::state::{Addr, AppState, Assembler, BlockType, Location};
 
 #[test]
 fn test_routine_block_local_symbols_64tass() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     // 1000: s1000: lda #$00
     // 1002: b1002: bne b1002
     // 1004: b1004: bne b1004
@@ -27,8 +27,8 @@ fn test_routine_block_local_symbols_64tass() {
     // 1000-1006 are the first function.
     state
         .annotations
-        .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1006)));
-    state.splitters.insert(Addr(0x1007));
+        .update(Location::Offset(0), |e| e.scope = Some(6));
+    state.splitters.insert(Location::Offset(7));
 
     state.settings.assembler = Assembler::Tass64;
 
@@ -39,7 +39,7 @@ fn test_routine_block_local_symbols_64tass() {
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![regenerator2000_core::state::Label {
             name: "s_1000".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -47,7 +47,7 @@ fn test_routine_block_local_symbols_64tass() {
         }],
     );
     state.labels.insert(
-        Addr(0x1007),
+        Location::Offset(7),
         vec![regenerator2000_core::state::Label {
             name: "s_1007".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -89,7 +89,7 @@ fn test_routine_block_local_symbols_64tass() {
     assert_eq!(disasm[6].mnemonic, ".bend");
 
     // Check splitter
-    assert!(state.splitters.contains(&Addr(0x1007)));
+    assert!(state.splitters.contains(&Location::Offset(7)));
     assert_eq!(disasm[7].mnemonic, "{splitter}");
 
     // Check second function (not a routine)
@@ -100,7 +100,7 @@ fn test_routine_block_local_symbols_64tass() {
 #[test]
 fn test_routine_block_local_referenced_from_outside() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     // 1000: s1000: lda #$00
     // 1002: b1002: bne b1002
     // 1004: rts
@@ -117,8 +117,8 @@ fn test_routine_block_local_referenced_from_outside() {
     // Mark 1000-1004 as Scope
     state
         .annotations
-        .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1004)));
-    state.splitters.insert(Addr(0x1005));
+        .update(Location::Offset(0), |e| e.scope = Some(4));
+    state.splitters.insert(Location::Offset(5));
     state.settings.assembler = Assembler::Tass64;
 
     let result = regenerator2000_core::analyzer::analyze(&state);
@@ -126,7 +126,7 @@ fn test_routine_block_local_referenced_from_outside() {
     state.cross_refs = result.cross_refs;
 
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![regenerator2000_core::state::Label {
             name: "s_1000".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -160,7 +160,7 @@ fn test_routine_block_local_referenced_from_outside() {
 #[test]
 fn test_routine_split_by_bytes() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.settings.assembler = Assembler::Tass64;
 
     // Setup code:
@@ -190,11 +190,10 @@ fn test_routine_split_by_bytes() {
     state.disassemble();
 
     // Set range as Scope initially
-    let start_addr = Addr(0x1000);
-    let end_addr = Addr(0x1000 + state.raw_data.len() as u16 - 1);
+    let end_offset = state.raw_data.len() - 1;
     state
         .annotations
-        .update(start_addr, |e| e.scope = Some(end_addr));
+        .update(Location::Offset(0), |e| e.scope = Some(end_offset));
 
     // Split with Bytes at $1040-$104F (offset 0x40 to 0x4F)
     let byte_start_idx = state.line_index_containing_address(Addr(0x1040)).unwrap();
@@ -203,7 +202,7 @@ fn test_routine_split_by_bytes() {
 
     // Add an explicit label at $1000 that is a Subroutine to start the scope
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![regenerator2000_core::state::Label {
             name: "s_1000".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -274,7 +273,7 @@ fn test_routine_split_by_bytes() {
 #[test]
 fn test_routine_block_local_symbols_ca65() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     // 1000: s1000: lda #$00
     // 1002: b1002: bne b1002
     // 1004: b1004: bne b1004
@@ -297,8 +296,8 @@ fn test_routine_block_local_symbols_ca65() {
     // 1000-1006 are the first function.
     state
         .annotations
-        .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1006)));
-    state.splitters.insert(Addr(0x1007));
+        .update(Location::Offset(0), |e| e.scope = Some(6));
+    state.splitters.insert(Location::Offset(7));
 
     state.settings.assembler = Assembler::Ca65;
 
@@ -309,7 +308,7 @@ fn test_routine_block_local_symbols_ca65() {
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![regenerator2000_core::state::Label {
             name: "s_1000".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -317,7 +316,7 @@ fn test_routine_block_local_symbols_ca65() {
         }],
     );
     state.labels.insert(
-        Addr(0x1007),
+        Location::Offset(7),
         vec![regenerator2000_core::state::Label {
             name: "s_1007".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -349,7 +348,7 @@ fn test_routine_block_local_symbols_ca65() {
     assert_eq!(disasm[6].mnemonic, ".endproc");
 
     // Check splitter
-    assert!(state.splitters.contains(&Addr(0x1007)));
+    assert!(state.splitters.contains(&Location::Offset(7)));
     assert_eq!(disasm[7].mnemonic, "{splitter}");
 
     // Check second function (not a routine)
@@ -360,7 +359,7 @@ fn test_routine_block_local_symbols_ca65() {
 #[test]
 fn test_routine_block_local_symbols_kickasm() {
     let mut state = AppState::new();
-    state.origin = Addr(0x1000);
+    state.set_origin(Addr(0x1000));
     state.raw_data = vec![
         0xA9, 0x00, // 1000: LDA #$00
         0xD0, 0xFE, // 1002: BNE $1002
@@ -376,8 +375,8 @@ fn test_routine_block_local_symbols_kickasm() {
     // 1000-1006 are the first function.
     state
         .annotations
-        .update(Addr(0x1000), |e| e.scope = Some(Addr(0x1006)));
-    state.splitters.insert(Addr(0x1007));
+        .update(Location::Offset(0), |e| e.scope = Some(6));
+    state.splitters.insert(Location::Offset(7));
 
     state.settings.assembler = Assembler::Kick;
 
@@ -388,7 +387,7 @@ fn test_routine_block_local_symbols_kickasm() {
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
-        Addr(0x1000),
+        Location::Offset(0),
         vec![regenerator2000_core::state::Label {
             name: "s_1000".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -396,7 +395,7 @@ fn test_routine_block_local_symbols_kickasm() {
         }],
     );
     state.labels.insert(
-        Addr(0x1007),
+        Location::Offset(7),
         vec![regenerator2000_core::state::Label {
             name: "s_1007".to_string(),
             label_type: regenerator2000_core::state::LabelType::Subroutine,
@@ -427,7 +426,7 @@ fn test_routine_block_local_symbols_kickasm() {
     assert_eq!(disasm[6].mnemonic, "}");
 
     // Check splitter
-    assert!(state.splitters.contains(&Addr(0x1007)));
+    assert!(state.splitters.contains(&Location::Offset(7)));
     assert_eq!(disasm[7].mnemonic, "{splitter}");
 
     // Check second function (not a routine)

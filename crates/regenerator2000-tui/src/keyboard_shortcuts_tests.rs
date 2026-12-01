@@ -19,7 +19,10 @@ use crate::commands::UndoStack;
 use crate::events::process_key_event;
 use crate::state::actions::AppAction;
 use crate::state::types::{BlockType, HexdumpViewMode, ImmediateFormat};
-use crate::state::{Addr, BlockItem, Label, LabelKind, LabelType, OffsetRadix, SymbolicOffset};
+use crate::state::{
+    Addr, Assembler, BlockItem, EnumDefinition, Label, LabelKind, LabelType, Location, OffsetRadix,
+    RegionId, RegionKind, SymbolicOffset, SymbolicOffsetBase,
+};
 use crate::theme::Theme;
 use crate::ui;
 use crate::ui::dialog_keyboard_shortcut::{ShortcutEntry, ShortcutsDialog};
@@ -30,7 +33,10 @@ use crate::ui_state::{ActivePane, RightPane, ScreenRamMode, UIState};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Cell;
 use regenerator2000_core::Core;
+use regenerator2000_core::disassembler::DisassemblyLineKind;
+use std::collections::BTreeMap;
 use std::env;
 use std::sync::mpsc;
 
@@ -588,15 +594,14 @@ fn test_global_shortcuts_across_all_panes() {
         );
 
         // Seed a named bookmark at $0800 and verify Ctrl+b toggles it off cleanly
-        h.core
-            .state
-            .annotations
-            .update(Addr(0x0800), |e| e.bookmark = Some("Entry".to_string()));
+        h.core.state.annotations.update(Location::Offset(0), |e| {
+            e.bookmark = Some("Entry".to_string())
+        });
         assert!(
             h.core
                 .state
                 .annotations
-                .get(Addr(0x0800))
+                .get(Location::Offset(0))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_some()
         );
@@ -605,7 +610,7 @@ fn test_global_shortcuts_across_all_panes() {
             h.core
                 .state
                 .annotations
-                .get(Addr(0x0800))
+                .get(Location::Offset(0))
                 .and_then(|e| e.bookmark.as_ref())
                 .is_none(),
             "Ctrl+b failed to remove bookmark at $0800 in pane {pane:?}"
@@ -1321,7 +1326,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0800))
+            .get(Location::Offset(0))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::InvertedHex)
     );
@@ -1330,7 +1335,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0800))
+            .get(Location::Offset(0))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::Hex)
     );
@@ -1340,7 +1345,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0800))
+            .get(Location::Offset(0))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::Hex)
     );
@@ -1353,7 +1358,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0800))
+            .get(Location::Offset(0))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::LowByte(Addr(0x1042)))
     );
@@ -1361,7 +1366,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::HighByte(Addr(0x1042)))
     );
@@ -1375,7 +1380,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0800))
+            .get(Location::Offset(0))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::HighByte(Addr(0x4210)))
     );
@@ -1383,7 +1388,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.immediate_format),
         Some(ImmediateFormat::LowByte(Addr(0x4210)))
     );
@@ -1397,9 +1402,9 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.scope),
-        Some(Addr(0x0813)),
+        Some(0x13),
         "'r' at $0810 must create a scope ending at RTS ($0813)"
     );
 
@@ -1410,9 +1415,9 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.scope),
-        Some(Addr(0x0814)),
+        Some(0x14),
         "Alt+Down must expand scope boundary from $0813 to $0814"
     );
     h.press(KeyCode::Up, KeyModifiers::ALT);
@@ -1420,9 +1425,9 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.scope),
-        Some(Addr(0x0813)),
+        Some(0x13),
         "Alt+Up must shrink scope boundary from $0814 back to $0813"
     );
 
@@ -1444,7 +1449,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.scope),
         None,
         "Delete on scope boundary line must remove the scope"
@@ -1463,11 +1468,19 @@ fn test_disassembly_view_shortcuts() {
     h.ui_state.cursor_index = ext_line_idx;
     h.press(KeyCode::Delete, KeyModifiers::NONE);
     assert!(
-        h.core.state.user_excluded_addresses.contains(&Addr(0xFFD2)),
+        h.core
+            .state
+            .user_excluded_addresses
+            .contains(&Location::external_base(Addr(0xFFD2))),
         "Delete on external label line must exclude $FFD2"
     );
     h.press(KeyCode::Char('u'), KeyModifiers::NONE);
-    assert!(!h.core.state.user_excluded_addresses.contains(&Addr(0xFFD2)));
+    assert!(
+        !h.core
+            .state
+            .user_excluded_addresses
+            .contains(&Location::external_base(Addr(0xFFD2)))
+    );
     h.core.state.settings.all_labels = false;
     h.core.state.disassemble();
 
@@ -1475,10 +1488,10 @@ fn test_disassembly_view_shortcuts() {
     for mods in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
         h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0810));
         h.press(KeyCode::Char('|'), mods);
-        assert!(h.core.state.splitters.contains(&Addr(0x0810)));
+        assert!(h.core.state.splitters.contains(&Location::Offset(0x10)));
         h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0810));
         h.press(KeyCode::Char('|'), mods);
-        assert!(!h.core.state.splitters.contains(&Addr(0x0810)));
+        assert!(!h.core.state.splitters.contains(&Location::Offset(0x10)));
     }
 
     h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0800));
@@ -1507,7 +1520,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .labels
-            .get(&Addr(0x0810))
+            .get(&Location::Offset(0x10))
             .is_some_and(|v| v.iter().any(|l| l.name == "sub_0810"))
     );
 
@@ -1527,7 +1540,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.user_side_comment.as_deref()),
         Some("my side note")
     );
@@ -1548,7 +1561,7 @@ fn test_disassembly_view_shortcuts() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0810))
+            .get(Location::Offset(0x10))
             .and_then(|e| e.user_line_comment.as_deref()),
         Some("header note")
     );
@@ -1716,7 +1729,7 @@ fn test_symbolic_offset_workflow_end_to_end() {
     h.core.state.block_types[0..6].fill(BlockType::Code);
     h.core.state.block_types[6..10].fill(BlockType::LoHiAddress);
     h.core.state.labels.insert(
-        Addr(0x00FB),
+        Location::external_base(Addr(0x00FB)),
         vec![Label {
             name: "zp_ptr".to_string(),
             kind: LabelKind::User,
@@ -1724,7 +1737,7 @@ fn test_symbolic_offset_workflow_end_to_end() {
         }],
     );
     h.core.state.labels.insert(
-        Addr(0x0820),
+        Location::Offset(0x20),
         vec![Label {
             name: "table_0820".to_string(),
             kind: LabelKind::User,
@@ -1741,10 +1754,10 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x0820), -1))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x20)), -1))
     );
 
     // '+' with SHIFT brings offset back to 0 (None)
@@ -1754,7 +1767,7 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset),
         None
     );
@@ -1766,10 +1779,10 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x081E), 1))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x1E)), 1))
     );
     h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0802));
     h.press(KeyCode::Char('='), KeyModifiers::NONE);
@@ -1777,10 +1790,10 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x081D), 2))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x1D)), 2))
     );
 
     // Undo ('u') and Redo ('Ctrl+r')
@@ -1789,20 +1802,20 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x081E), 1))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x1E)), 1))
     );
     h.press(KeyCode::Char('r'), KeyModifiers::CONTROL);
     assert_eq!(
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x081D), 2))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x1D)), 2))
     );
 
     // 2. `o` opens SymbolicOffsetDialog: invalid Enter stays open, and valid Enter promotes dialog_queue.
@@ -1855,10 +1868,10 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0802))
+            .get(Location::Offset(2))
             .and_then(|e| e.operand_offset),
         Some(SymbolicOffset {
-            base: Addr(0x0820),
+            base: SymbolicOffsetBase::Location(Location::Offset(0x20)),
             offset: -1,
             radix: OffsetRadix::Hex,
         })
@@ -1886,10 +1899,10 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x00FC))
+            .get(Location::external_base(Addr(0x00FC)))
             .and_then(|e| e.address_offset),
         Some(SymbolicOffset {
-            base: Addr(0x00FB),
+            base: SymbolicOffsetBase::Location(Location::external_base(Addr(0x00FB))),
             offset: 1,
             radix: OffsetRadix::Decimal,
         })
@@ -1905,19 +1918,19 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0806))
+            .get(Location::Offset(6))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x0810), -1))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x10)), -1))
     );
     assert_eq!(
         h.core
             .state
             .annotations
-            .get(Addr(0x0807))
+            .get(Location::Offset(7))
             .and_then(|e| e.operand_offset)
             .map(|s| (s.base, s.offset)),
-        Some((Addr(0x0820), -1))
+        Some((SymbolicOffsetBase::Location(Location::Offset(0x20)), -1))
     );
     // Second `-` press without re-selecting advances to `-2`!
     h.press(KeyCode::Char('-'), KeyModifiers::NONE);
@@ -1925,7 +1938,7 @@ fn test_symbolic_offset_workflow_end_to_end() {
         h.core
             .state
             .annotations
-            .get(Addr(0x0806))
+            .get(Location::Offset(6))
             .and_then(|e| e.operand_offset)
             .map(|s| s.offset),
         Some(-2)
@@ -2827,9 +2840,9 @@ fn test_companion_panes_tab_roundtrip_and_edit_menu_parity() {
                 .core
                 .state
                 .annotations
-                .get(Addr(0x0840))
+                .get(Location::Offset(0x40))
                 .and_then(|entry| entry.scope),
-            Some(Addr(0x087F))
+            Some(0x7F)
         );
         assert!(!harness.ui_state.core.has_any_selection());
 
@@ -3093,8 +3106,8 @@ fn test_blocks_and_debugger_view_shortcuts() {
         panic!("Expected BlockItem::Block at index 2");
     };
     let expected_range = (
-        start.offset_from(h.core.state.origin),
-        end.offset_from(h.core.state.origin),
+        start.offset_from(h.core.state.origin()),
+        end.offset_from(h.core.state.origin()),
     );
 
     // Press Ctrl+k in BlocksView: must collapse block 2 (even though cursor_index is at block 0!)
@@ -3454,6 +3467,8 @@ fn test_shortcut_layers_synchronization() {
 
     // 4. Verify MenuState::new() completeness, External File / Apply Enum / Symbolic Offset shortcuts, and parity with ShortcutsDialog & docs
     let mut found_external_file = false;
+    let mut found_routine_scope = false;
+    let mut found_relocate_pseudo_pc = false;
     let mut found_apply_enum = false;
     let mut found_symbolic_offset_dialog = false;
     let mut found_inc_symbolic_offset = false;
@@ -3474,6 +3489,26 @@ fn test_shortcut_layers_synchronization() {
                 category.name,
                 item.name
             );
+
+            if item.name == "Routine (Scope)" {
+                found_routine_scope = true;
+                assert_eq!(
+                    item.shortcut.as_deref(),
+                    Some("R"),
+                    "Edit -> Routine (Scope) must have shortcut Some(\"R\")"
+                );
+                assert_eq!(item.action, Some(AppAction::Scope));
+            }
+
+            if item.name == "Relocate (Pseudo-PC)..." {
+                found_relocate_pseudo_pc = true;
+                assert_eq!(
+                    item.shortcut.as_deref(),
+                    Some("Shift+R"),
+                    "Edit -> Relocate (Pseudo-PC)... must have shortcut Some(\"Shift+R\")"
+                );
+                assert_eq!(item.action, Some(AppAction::OpenAddressRegionDialog));
+            }
 
             if item.name == "External File" {
                 found_external_file = true;
@@ -3553,6 +3588,14 @@ fn test_shortcut_layers_synchronization() {
         }
     }
     assert!(
+        found_routine_scope,
+        "MenuState::new() must contain 'Routine (Scope)'"
+    );
+    assert!(
+        found_relocate_pseudo_pc,
+        "MenuState::new() must contain 'Relocate (Pseudo-PC)...'"
+    );
+    assert!(
         found_external_file,
         "MenuState::new() must contain 'External File'"
     );
@@ -3621,4 +3664,344 @@ fn test_shortcut_layers_synchronization() {
             "docs/views.md Bitmap View section is missing shortcut token '{expected}'"
         );
     }
+}
+
+/// Pillar 2 Contract Test (§6.1 / §6.2): Exercises `r` vs `Shift+R` separation, Visual Mode
+/// range pre-fill, edit & delete region, `Delete` on `RegionEnd` `}` guard, `PreLabel`
+/// `SymbolicOffsetDialog` suggestion, and `ApplyEnumDialog` inside a relocated region.
+#[test]
+fn test_address_region_dialog_shortcuts() {
+    let mut core = Core::new();
+    // $0800: LDA $080F,X (BD 0F 08, copy loop indexing `stub_src - 1`); $0803..$080F: NOP; $0810..$0817: relocated LDA #$01 + NOPs
+    let mut raw = vec![0xEA; 0x18];
+    raw[0..3].copy_from_slice(&[0xBD, 0x0F, 0x08]);
+    raw[0x10..0x12].copy_from_slice(&[0xA9, 0x01]);
+    core.state
+        .load_binary(Addr(0x0800), raw)
+        .expect("load region shortcut fixture");
+    core.state.block_types = vec![BlockType::Code; 0x18];
+    core.state.settings.assembler = Assembler::Kick;
+    core.state.enums.insert(
+        "StatusBits".to_string(),
+        EnumDefinition {
+            name: "StatusBits".to_string(),
+            description: None,
+            variants: BTreeMap::from([(1u16, "ONE".to_string())]),
+            source_file: None,
+        },
+    );
+    core.state.disassemble();
+
+    let mut h = ShortcutTestHarness {
+        core,
+        ui_state: UIState::new(Theme::from_name("Solarized Dark")),
+    };
+    h.ui_state.file_dialog_current_dir = env::temp_dir();
+
+    // 1. Unshifted `'r'` triggers Scope, NOT AddressRegionDialog.
+    let nop_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.file_offset == Some(3))
+        .expect("offset 3 line");
+    h.ui_state.cursor_index = nop_idx;
+    h.press(KeyCode::Char('r'), KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "unshifted 'r' must create a Scope, not open AddressRegionDialog"
+    );
+    assert!(
+        h.core
+            .state
+            .annotations
+            .get(Location::Offset(3))
+            .and_then(|e| e.scope)
+            .is_some(),
+        "unshifted 'r' must create a scope at offset 3"
+    );
+    // Undo the scope so Base Space is clean.
+    h.press(KeyCode::Char('u'), KeyModifiers::NONE);
+    assert!(h.core.state.annotations.scopes().is_empty());
+
+    // 2. Visual Mode (Shift+V) + cursor movement -> Shift+R pre-fills `[0x10, 0x14)`.
+    let r_start_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.file_offset == Some(0x10))
+        .expect("offset 0x10 line");
+    h.ui_state.cursor_index = r_start_idx;
+    h.press(KeyCode::Char('V'), KeyModifiers::SHIFT);
+    assert!(h.ui_state.is_visual_mode);
+    // Advance 3 lines down (offsets 0x10..=0x13: `A9 01` is 2 bytes at 0x10, then 0x12, 0x13).
+    h.press(KeyCode::Down, KeyModifiers::NONE);
+    h.press(KeyCode::Down, KeyModifiers::NONE);
+    h.press(KeyCode::Char('R'), KeyModifiers::SHIFT);
+
+    let title = h
+        .active_dialog_title()
+        .expect("Shift+R must open Relocate Block (Pseudo-PC) dialog");
+    assert!(
+        title.contains("Relocate Block (Pseudo-PC)"),
+        "got title: {title}"
+    );
+    for ch in "0334".chars() {
+        h.press(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "valid AddAddressRegion Enter must close dialog"
+    );
+    assert_eq!(h.core.state.address_map.regions().len(), 1);
+    let r1 = &h.core.state.address_map.regions()[0];
+    assert_eq!(r1.file_start, 0x10);
+    assert_eq!(r1.file_end, 0x14);
+    assert_eq!(r1.pre_label, None);
+    assert_eq!(
+        r1.kind,
+        RegionKind::Relocated {
+            runtime_origin: Addr(0x0334)
+        }
+    );
+
+    // Undo / Redo removes and restores R1 cleanly.
+    h.press(KeyCode::Char('u'), KeyModifiers::NONE);
+    assert!(h.core.state.address_map.regions().is_empty());
+    h.press(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(h.core.state.address_map.regions().len(), 1);
+
+    // Press `l` on RegionStart(R1) to attach Pre-Label `"stub_src"` cleanly.
+    let r1_header_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.kind == DisassemblyLineKind::RegionStart(RegionId(1)))
+        .expect("RegionStart(R1) line");
+    h.ui_state.cursor_index = r1_header_idx;
+    h.press(KeyCode::Char('l'), KeyModifiers::NONE);
+    let pre_title = h
+        .active_dialog_title()
+        .expect("'l' on RegionStart must open Pre-Label dialog");
+    assert!(pre_title.contains("Pre-Label"), "got title: {pre_title}");
+    for ch in "stub_src".chars() {
+        h.press(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "valid Pre-Label Enter must close dialog"
+    );
+    assert_eq!(
+        h.core.state.address_map.regions()[0].pre_label.as_deref(),
+        Some("stub_src")
+    );
+
+    // 3. `o` on `LDA $0810,X` suggests PreLabel `"stub_src"` cleanly.
+    let copy_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.file_offset == Some(0))
+        .expect("copy loop at offset 0");
+    h.ui_state.cursor_index = copy_idx;
+    h.press(KeyCode::Char('o'), KeyModifiers::NONE);
+    let dialog = h
+        .ui_state
+        .active_dialog
+        .take()
+        .expect("SymbolicOffsetDialog");
+    let mut sym_term = Terminal::new(TestBackend::new(100, 30)).expect("create 100x30 terminal");
+    sym_term
+        .draw(|f| dialog.render(f, f.area(), &h.core.state, &mut h.ui_state))
+        .expect("draw SymbolicOffsetDialog");
+    h.ui_state.active_dialog = Some(dialog);
+    let rendered_sym: String = sym_term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(Cell::symbol)
+        .collect();
+    assert!(
+        rendered_sym.contains("stub_src - 1"),
+        "Expected SymbolicOffsetDialog to surface pre-label suggestion 'stub_src - 1', got:\n{rendered_sym}"
+    );
+    h.dismiss_dialog();
+
+    // 4. `e` (`ApplyEnumDialog`) works inside R1 (`$0334 < $0801`).
+    let r1_lda_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.file_offset == Some(0x10))
+        .expect("R1 LDA #$01 at offset 0x10");
+    h.ui_state.cursor_index = r1_lda_idx;
+    h.press(KeyCode::Char('e'), KeyModifiers::NONE);
+    assert!(
+        h.active_dialog_title()
+            .is_some_and(|t| t.contains("Apply Enum")),
+        "expected Apply Enum dialog inside R1 ($0334 < $0801)"
+    );
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        h.core
+            .state
+            .annotations
+            .get(Location::Offset(0x10))
+            .and_then(|e| e.enum_usage.as_deref()),
+        Some("StatusBits")
+    );
+
+    // 5. `Delete` on KickAssembler `RegionEnd` (`}`) must NEVER trigger RemoveScope (Landmine 1.5).
+    h.core.state.annotations.update(Location::Offset(3), |e| {
+        e.scope = Some(5);
+    });
+    h.core.state.disassemble();
+    let region_end_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.kind == DisassemblyLineKind::RegionEnd(RegionId(1)))
+        .expect("RegionEnd(R1) line");
+    assert_eq!(h.core.state.disassembly[region_end_idx].mnemonic, "}");
+    h.ui_state.cursor_index = region_end_idx;
+    h.press(KeyCode::Delete, KeyModifiers::NONE);
+    assert_eq!(
+        h.core.state.annotations.scopes().len(),
+        1,
+        "Delete on RegionEnd `}}` must not remove unrelated scopes"
+    );
+
+    // 6. Pressing `Shift+R` inside R1 opens Edit dialog and `< Delete Region >` removes R1.
+    let inside_r1_idx = h
+        .core
+        .state
+        .disassembly
+        .iter()
+        .position(|l| l.file_offset == Some(0x10))
+        .expect("R1 line");
+    h.ui_state.cursor_index = inside_r1_idx;
+    h.press(KeyCode::Char('R'), KeyModifiers::NONE);
+    let edit_title = h
+        .active_dialog_title()
+        .expect("Shift+R inside R1 must open Edit dialog");
+    assert!(
+        edit_title.contains("Edit Relocated Region (R1)"),
+        "got title: {edit_title}"
+    );
+    // RuntimeOrigin -> StartAddress -> EndAddress -> Name -> Isolate -> Confirm -> Delete (6 Tabs)
+    for _ in 0..6 {
+        h.press(KeyCode::Tab, KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        h.core.state.address_map.regions().is_empty(),
+        "Delete Region button must remove R1"
+    );
+}
+
+#[test]
+fn test_scope_hybrid_create_and_edit_dialog_end_to_end() {
+    let mut core = Core::new();
+    // $0800: NOP, NOP, RTS, NOP, NOP
+    core.state
+        .load_binary(Addr(0x0800), vec![0xEA, 0xEA, 0x60, 0xEA, 0xEA])
+        .expect("load fixture");
+    core.state.block_types = vec![BlockType::Code; 5];
+    core.state.disassemble();
+
+    let mut h = ShortcutTestHarness {
+        core,
+        ui_state: UIState::new(Theme::default()),
+    };
+    h.ui_state.file_dialog_current_dir = env::temp_dir();
+
+    // 1. Pressing `r` on an unscoped instruction creates a scope immediately without opening a dialog.
+    let start_idx = h.line_index_for_addr(Addr(0x0800));
+    h.ui_state.cursor_index = start_idx;
+    h.press(KeyCode::Char('r'), KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "creating a new scope with 'r' must not open a dialog"
+    );
+    assert_eq!(h.core.state.annotations.scopes().get(&0), Some(&2));
+    assert_eq!(
+        h.core.state.labels[&Location::Offset(0)][0].name,
+        "scope_0800"
+    );
+
+    // 2. Pressing `r` again inside the scope opens "Edit Routine (Scope)".
+    let inside_idx = h.line_index_for_addr(Addr(0x0801));
+    h.ui_state.cursor_index = inside_idx;
+    h.press(KeyCode::Char('r'), KeyModifiers::NONE);
+    let title = h
+        .active_dialog_title()
+        .expect("second 'r' inside scope must open Edit Routine (Scope) dialog");
+    assert!(
+        title.contains("Edit Routine (Scope)"),
+        "unexpected scope dialog title: {title}"
+    );
+
+    // 3. Ctrl+U clears the label, type `my_routine`, Tab to End Address, Ctrl+U + `0804`, Enter applies atomically.
+    h.press(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    for ch in "my_routine".chars() {
+        h.press(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Tab, KeyModifiers::NONE); // StartAddress
+    h.press(KeyCode::Tab, KeyModifiers::NONE); // EndAddress
+    h.press(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    for ch in "0804".chars() {
+        h.press(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "valid Enter in ScopeDialog must close dialog"
+    );
+    assert_eq!(h.core.state.annotations.scopes().get(&0), Some(&4));
+    assert_eq!(
+        h.core.state.labels[&Location::Offset(0)][0].name,
+        "my_routine"
+    );
+
+    // 4. Single Undo (`u`) reverts both label and boundary; Ctrl+R redoes both.
+    h.press(KeyCode::Char('u'), KeyModifiers::NONE);
+    assert_eq!(h.core.state.annotations.scopes().get(&0), Some(&2));
+    assert_eq!(
+        h.core.state.labels[&Location::Offset(0)][0].name,
+        "scope_0800"
+    );
+    h.press(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(h.core.state.annotations.scopes().get(&0), Some(&4));
+    assert_eq!(
+        h.core.state.labels[&Location::Offset(0)][0].name,
+        "my_routine"
+    );
+
+    // 5. Pressing `r` inside the scope and choosing `< Delete Scope >` deletes the scope and closes the dialog.
+    let updated_idx = h.line_index_for_addr(Addr(0x0802));
+    h.ui_state.cursor_index = updated_idx;
+    h.press(KeyCode::Char('r'), KeyModifiers::NONE);
+    assert!(h.active_dialog_title().is_some());
+    // Label -> StartAddress -> EndAddress -> Save -> Delete (4 Tabs)
+    for _ in 0..4 {
+        h.press(KeyCode::Tab, KeyModifiers::NONE);
+    }
+    h.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        h.ui_state.active_dialog.is_none(),
+        "Delete Scope button must close ScopeDialog"
+    );
+    assert!(
+        h.core.state.annotations.scopes().is_empty(),
+        "Delete Scope button must remove the scope"
+    );
 }

@@ -4,7 +4,7 @@ use super::engine::Disassembler;
 use super::formatter::Formatter;
 use super::symbols;
 use crate::cpu::Opcode;
-use crate::state::{Addr, AppState, Label, LabelType};
+use crate::state::{Addr, AppState, Label, LabelType, Location, RegionId, RegionKind};
 
 /// Column width (`20`) reserved for inline labels before the instruction mnemonic column.
 ///
@@ -38,9 +38,9 @@ pub const SPLITTER_MNEMONIC: &str = "{splitter}";
 
 /// High-level semantic classification of a [`DisassemblyLine`].
 ///
-/// Replaces ad-hoc string matching (`line.mnemonic == "{splitter}"`,
-/// `line.mnemonic == "{" || line.mnemonic == "}"`, and similar checks) across the exporter IR,
-/// search engine, action handlers, and TUI disassembly renderer.
+/// Stored explicitly on [`DisassemblyLine::kind`] at construction time, replacing ad-hoc string
+/// and `$0000` heuristics across the exporter IR, search engine, action handlers, and TUI
+/// disassembly renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisassemblyLineKind {
     /// Blank separator line (`bytes`, `mnemonic`, `label`, `comment`, and `line_comment` are all empty).
@@ -52,15 +52,17 @@ pub enum DisassemblyLineKind {
     /// External label equate definition (`external_label_address == Some(addr)`).
     ExternalEquate(Addr),
     /// Preamble enum definition line emitted when `settings.all_labels` is active.
-    ///
-    /// [`DisassemblyLine::classify_kind`] checks this variant before [`Self::ScopeDelimiter`] so
-    /// a closing `}` of a `KickAssembler` `.namespace` enum at [`Addr::ZERO`] classifies as
-    /// `EnumDefinition` rather than `ScopeDelimiter`.
     EnumDefinition,
-    /// Unindented lexical scope delimiter (`(mnemonic == "{" || mnemonic == "}") && !is_enum`).
+    /// Unindented lexical scope delimiter (`{` or `}` in `KickAssembler`).
     ScopeDelimiter,
     /// Full-line comment or assembler header directive stored inside `mnemonic`.
     HeaderComment,
+    /// Opening pseudo-PC directive for an explicit [`AddressRegion`](crate::state::AddressRegion).
+    RegionStart(RegionId),
+    /// Closing pseudo-PC directive for an explicit [`AddressRegion`](crate::state::AddressRegion).
+    RegionEnd(RegionId),
+    /// Physical storage `PreLabel` emitted immediately before a relocated region's pseudo-PC directive.
+    PreLabel(RegionId),
     /// Standard instruction or data directive row (including standalone `line_comment` carriers).
     Instruction,
 }
@@ -190,6 +192,14 @@ pub struct DisassemblyLine {
     pub external_label_address: Option<Addr>,
     /// Whether this row is a single-line summary of a collapsed memory range.
     pub is_collapsed: bool,
+    /// Explicit semantic classification of this line.
+    pub kind: DisassemblyLineKind,
+    /// Byte offset in `AppState::raw_data` for body lines backed by binary bytes (`None` for
+    /// preamble equates/enums and virtual region/scope/splitter delimiters).
+    pub file_offset: Option<usize>,
+    /// Enclosing [`RegionId`] when this line belongs to or opens/closes an
+    /// [`AddressRegion`](crate::state::AddressRegion).
+    pub region_id: Option<RegionId>,
 }
 
 /// Output produced by disassembling a single instruction or contiguous data block.
@@ -203,24 +213,41 @@ pub struct DisassembledChunk {
 
 impl DisassemblyLine {
     /// Iterates over resolved mid-instruction labels at intermediate byte offsets (`1..self.bytes.len()`),
-    /// suppressing intermediate addresses bound to an active Tier 2 `address_offset`.
-    fn iter_mid_instruction_labels<'a>(
-        &'a self,
-        state: &'a AppState,
-    ) -> impl Iterator<Item = (usize, Addr, &'a Label)> + 'a {
-        let max_offset = if self.external_label_address.is_some() {
+    /// resolving via `self.file_offset` and suppressing intermediate offsets bound to an active
+    /// Tier 2 `address_offset`.
+    fn iter_mid_instruction_labels<'app>(
+        &'app self,
+        state: &'app AppState,
+    ) -> impl Iterator<Item = (usize, Addr, &'app Label)> + 'app {
+        let is_non_addressable = self
+            .region_id
+            .and_then(|rid| state.address_map.region_by_id(rid))
+            .is_some_and(|r| matches!(r.kind, RegionKind::NonAddressable));
+        let max_offset = if self.external_label_address.is_some()
+            || self.file_offset.is_none()
+            || is_non_addressable
+            || !matches!(self.kind, DisassemblyLineKind::Instruction)
+        {
             0
         } else {
             self.bytes.len()
         };
         (1..max_offset).filter_map(move |offset| {
-            let mid_addr = self.address.wrapping_add(offset as u16);
+            let base_offset = self.file_offset?;
+            let mid_offset = base_offset + offset;
+            let mid_addr = state.address_map.offset_to_addr(mid_offset)?;
+            let mid_loc = Location::Offset(mid_offset);
             // Defense-in-depth when `auto_analyze == false`: never emit `label = * + offset`
             // for an intermediate byte whose label is suppressed by Tier 2 `address_offset`.
-            if symbols::has_active_address_offset(mid_addr, &state.labels, &state.annotations) {
+            if symbols::has_active_address_offset(
+                mid_loc,
+                &state.labels,
+                &state.annotations,
+                &state.address_map,
+            ) {
                 return None;
             }
-            let label_vec = state.labels.get(&mid_addr)?;
+            let label_vec = state.labels.get(&mid_loc)?;
             let label = symbols::resolve_label(label_vec, mid_addr.0, &state.settings)?;
             Some((offset, mid_addr, label))
         })
@@ -229,25 +256,21 @@ impl DisassemblyLine {
     /// Returns `true` if this line is a virtual `{splitter}` marker ([`SPLITTER_MNEMONIC`]).
     #[must_use]
     pub fn is_splitter(&self) -> bool {
-        self.mnemonic == SPLITTER_MNEMONIC
+        self.kind == DisassemblyLineKind::Splitter
     }
 
     /// Returns `true` if this line is a preamble enum definition line emitted when
     /// `settings.all_labels` is active.
     #[must_use]
-    pub fn is_enum_definition(&self, comment_prefix: &str) -> bool {
-        self.bytes.is_empty()
-            && self.address == Addr::ZERO
-            && self.external_label_address.is_none()
-            && !self.mnemonic.is_empty()
-            && !self.mnemonic.starts_with(comment_prefix)
+    pub fn is_enum_definition(&self, _comment_prefix: &str) -> bool {
+        self.kind == DisassemblyLineKind::EnumDefinition
     }
 
-    /// Returns `true` if this line is an unindented lexical scope brace (`{` or `}`),
-    /// excluding `KickAssembler` `.namespace` enum closing braces at [`Addr::ZERO`].
+    /// Returns `true` if this line is an unindented lexical scope delimiter (`{` or `}`),
+    /// excluding enum definitions and [`DisassemblyLineKind::RegionEnd`] closing braces.
     #[must_use]
-    pub fn is_unindented_scope(&self, comment_prefix: &str) -> bool {
-        (self.mnemonic == "{" || self.mnemonic == "}") && !self.is_enum_definition(comment_prefix)
+    pub fn is_unindented_scope(&self, _comment_prefix: &str) -> bool {
+        self.kind == DisassemblyLineKind::ScopeDelimiter
     }
 
     /// Returns `true` if the cursor can land on this line in the interactive disassembly view.
@@ -257,40 +280,18 @@ impl DisassemblyLine {
             || self.is_collapsed
             || self.label.is_some()
             || !self.mnemonic.is_empty()
+            || matches!(
+                self.kind,
+                DisassemblyLineKind::RegionStart(_)
+                    | DisassemblyLineKind::RegionEnd(_)
+                    | DisassemblyLineKind::PreLabel(_)
+            )
     }
 
-    /// Classifies the semantic role of this line given the active assembler's
-    /// comment prefix (from [`Formatter::comment_prefix`]).
+    /// Returns the explicit semantic [`DisassemblyLineKind`] of this line.
     #[must_use]
-    pub fn classify_kind(&self, comment_prefix: &str) -> DisassemblyLineKind {
-        if let Some(ext_addr) = self.external_label_address {
-            return DisassemblyLineKind::ExternalEquate(ext_addr);
-        }
-        if self.is_collapsed {
-            return DisassemblyLineKind::CollapsedBlock;
-        }
-        if self.is_splitter() {
-            return DisassemblyLineKind::Splitter;
-        }
-        // Check `is_enum_definition` before `is_unindented_scope` so a KickAssembler
-        // `.namespace` enum closing brace `}` at `Addr::ZERO` classifies as an enum line.
-        if self.is_enum_definition(comment_prefix) {
-            return DisassemblyLineKind::EnumDefinition;
-        }
-        if self.is_unindented_scope(comment_prefix) {
-            return DisassemblyLineKind::ScopeDelimiter;
-        }
-        if self.bytes.is_empty() && self.label.is_none() {
-            // Require `line_comment.is_none()` so standalone line-comment carriers classify
-            // as `Instruction` rows rather than `Blank`.
-            if self.mnemonic.is_empty() && self.comment.is_empty() && self.line_comment.is_none() {
-                return DisassemblyLineKind::Blank;
-            }
-            if self.mnemonic.starts_with(comment_prefix) {
-                return DisassemblyLineKind::HeaderComment;
-            }
-        }
-        DisassemblyLineKind::Instruction
+    pub fn classify_kind(&self, _comment_prefix: &str) -> DisassemblyLineKind {
+        self.kind
     }
 
     /// Returns the formatted label definition string (`formatter.format_label_definition`)
@@ -313,6 +314,9 @@ impl DisassemblyLine {
         let Some(formatted) = self.formatted_label(formatter) else {
             return LabelPlacement::None;
         };
+        if matches!(self.kind, DisassemblyLineKind::PreLabel(_)) {
+            return LabelPlacement::Inline;
+        }
         // Measure the formatted label (which includes `:` in `ca65` and `KickAssembler`)
         // and force `OwnLine` on unindented `{` / `}` scope delimiters.
         if formatted.len() >= LABEL_COLUMN_WIDTH
@@ -385,6 +389,23 @@ impl DisassemblyLine {
             .map_or(base_addr, |(_, mid_addr, _)| mid_addr)
     }
 
+    /// Maps a visual `sub_index` back to its canonical [`Location`].
+    ///
+    /// When `sub_index` points to a mid-instruction relative label row (`0..labels`), returns
+    /// `Location::Offset(line_offset + rel_offset)` when backed by binary storage.
+    #[must_use]
+    pub fn location_at_sub_index(&self, state: &AppState, sub_index: usize) -> Location {
+        if let Some((rel_offset, mid_addr, _)) =
+            self.iter_mid_instruction_labels(state).nth(sub_index)
+        {
+            if let Some(base_off) = self.file_offset {
+                return Location::Offset(base_off.saturating_add(rel_offset));
+            }
+            return state.addr_to_location_fallback(mid_addr);
+        }
+        state.line_location(self)
+    }
+
     /// Maps a target [`Addr`] within this line to its visual sub-line index.
     ///
     /// - If `target_addr` matches a resolved mid-instruction label (`self.address + offset`),
@@ -423,6 +444,9 @@ mod tests {
             target_address: None,
             external_label_address: None,
             is_collapsed: false,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
         }
     }
 
@@ -443,6 +467,8 @@ mod tests {
         ext_line.bytes.clear();
         ext_line.mnemonic = "border = $d020".to_string();
         ext_line.external_label_address = Some(Addr(0xD020));
+        ext_line.kind = DisassemblyLineKind::ExternalEquate(Addr(0xD020));
+        ext_line.file_offset = None;
         assert_eq!(
             ext_line.classify_kind(";"),
             DisassemblyLineKind::ExternalEquate(Addr(0xD020))
@@ -454,6 +480,7 @@ mod tests {
         collapsed_line.bytes.clear();
         collapsed_line.is_collapsed = true;
         collapsed_line.mnemonic = "; Collapsed [1000-1010]".to_string();
+        collapsed_line.kind = DisassemblyLineKind::CollapsedBlock;
         assert_eq!(
             collapsed_line.classify_kind(";"),
             DisassemblyLineKind::CollapsedBlock
@@ -464,6 +491,8 @@ mod tests {
         let mut splitter_line = make_base_line();
         splitter_line.bytes.clear();
         splitter_line.mnemonic = SPLITTER_MNEMONIC.to_string();
+        splitter_line.kind = DisassemblyLineKind::Splitter;
+        splitter_line.file_offset = None;
         assert!(splitter_line.is_splitter());
         assert_eq!(
             splitter_line.classify_kind(";"),
@@ -476,6 +505,8 @@ mod tests {
         kick_enum_close.address = Addr::ZERO;
         kick_enum_close.bytes.clear();
         kick_enum_close.mnemonic = "}".to_string();
+        kick_enum_close.kind = DisassemblyLineKind::EnumDefinition;
+        kick_enum_close.file_offset = None;
         assert!(kick_enum_close.is_enum_definition("//"));
         assert!(!kick_enum_close.is_unindented_scope("//"));
         assert_eq!(
@@ -487,6 +518,8 @@ mod tests {
         scope_open.address = Addr(0x1000);
         scope_open.bytes.clear();
         scope_open.mnemonic = "{".to_string();
+        scope_open.kind = DisassemblyLineKind::ScopeDelimiter;
+        scope_open.file_offset = None;
         assert!(!scope_open.is_enum_definition("//"));
         assert!(scope_open.is_unindented_scope("//"));
         assert_eq!(
@@ -507,6 +540,8 @@ mod tests {
         let mut header_comment = make_base_line();
         header_comment.bytes.clear();
         header_comment.mnemonic = "; Header".to_string();
+        header_comment.kind = DisassemblyLineKind::HeaderComment;
+        header_comment.file_offset = None;
         assert_eq!(
             header_comment.classify_kind(";"),
             DisassemblyLineKind::HeaderComment
@@ -521,10 +556,13 @@ mod tests {
         blank_line.comment.clear();
         blank_line.label = None;
         blank_line.line_comment = None;
+        blank_line.kind = DisassemblyLineKind::Blank;
+        blank_line.file_offset = None;
         assert_eq!(blank_line.classify_kind(";"), DisassemblyLineKind::Blank);
         assert!(!blank_line.is_navigable());
 
         let mut comment_only_line = blank_line.clone();
+        comment_only_line.kind = DisassemblyLineKind::Instruction;
         comment_only_line.line_comment = Some("standalone comment".to_string());
         assert_eq!(
             comment_only_line.classify_kind(";"),
@@ -593,6 +631,8 @@ mod tests {
         scope_line.bytes.clear();
         scope_line.mnemonic = "{".to_string();
         scope_line.label = Some("my_scope".to_string());
+        scope_line.kind = DisassemblyLineKind::ScopeDelimiter;
+        scope_line.file_offset = None;
         assert_eq!(scope_line.label_placement(kick), LabelPlacement::OwnLine);
     }
 
@@ -653,8 +693,11 @@ mod tests {
 
         // Priority resolution: 2 labels at $1001 (Auto + User) -> resolves to 1 winning User label
         let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0x4C, 0x00, 0x20];
+        let loc_1001 = Location::Offset(1);
         state.labels.insert(
-            Addr(0x1001),
+            loc_1001,
             vec![
                 Label {
                     name: "a1001".to_string(),
@@ -686,8 +729,11 @@ mod tests {
     #[test]
     fn test_visual_line_counts_and_sub_index_helpers() {
         let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0x4C, 0x00, 0x20];
+        let loc_1001 = Location::Offset(1);
         state.labels.insert(
-            Addr(0x1001),
+            loc_1001,
             vec![Label {
                 name: "mid1".to_string(),
                 kind: LabelKind::User,
@@ -740,6 +786,8 @@ mod tests {
         // ExternalEquate line with line_comment -> { labels: 0, comments: 0, instruction: 1 }
         let mut ext_line = line;
         ext_line.external_label_address = Some(Addr(0xD020));
+        ext_line.kind = DisassemblyLineKind::ExternalEquate(Addr(0xD020));
+        ext_line.file_offset = None;
         let ext_counts = ext_line.visual_line_counts(&state, ca65);
         assert_eq!(
             ext_counts,
@@ -755,9 +803,12 @@ mod tests {
     #[test]
     fn test_address_at_sub_index_and_get_sub_index_for_address_roundtrip() {
         let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        state.raw_data = vec![0x4C, 0x00, 0x20];
         state.settings.assembler = Assembler::Ca65;
+        let loc_1001 = Location::Offset(1);
         state.labels.insert(
-            Addr(0x1001),
+            loc_1001,
             vec![Label {
                 name: "mid_target".to_string(),
                 kind: LabelKind::User,
@@ -791,7 +842,210 @@ mod tests {
         ext_line.address = Addr::ZERO;
         ext_line.bytes.clear();
         ext_line.external_label_address = Some(Addr(0xD020));
+        ext_line.kind = DisassemblyLineKind::ExternalEquate(Addr(0xD020));
+        ext_line.file_offset = None;
         assert_eq!(ext_line.address_at_sub_index(&state, 0), Addr(0xD020));
         assert_eq!(ext_line.sub_index_for_address(&state, Addr(0xD020)), 0);
+    }
+
+    #[test]
+    fn test_disassembly_line_zero_page_region_not_enum_or_scope() {
+        use crate::state::{AddressMap, AddressRegion, BlockType, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        state.raw_data = vec![0xEA, 0x60];
+        state.block_types = vec![BlockType::Code; 2];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 2,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0000),
+                },
+                name: Some("zp_stub".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            2,
+        )
+        .expect("valid ZP relocated region");
+
+        for (assembler, expected_start_mnemonic, comment_prefix) in [
+            (Assembler::Acme, "!pseudopc", ";"),
+            (Assembler::Kick, ".pseudopc", "//"),
+        ] {
+            state.settings.assembler = assembler;
+            state.disassemble();
+
+            let start_line = state
+                .disassembly
+                .iter()
+                .find(|l| l.kind == DisassemblyLineKind::RegionStart(RegionId(1)))
+                .expect("RegionStart line must be emitted");
+            assert_eq!(start_line.address, Addr::ZERO);
+            assert_eq!(start_line.mnemonic, expected_start_mnemonic);
+            assert_eq!(start_line.operand, "$0000 {");
+            assert!(!start_line.is_enum_definition(comment_prefix));
+            assert!(!start_line.is_unindented_scope(comment_prefix));
+            assert_eq!(
+                start_line.classify_kind(comment_prefix),
+                DisassemblyLineKind::RegionStart(RegionId(1))
+            );
+
+            let end_line = state
+                .disassembly
+                .iter()
+                .find(|l| l.kind == DisassemblyLineKind::RegionEnd(RegionId(1)))
+                .expect("RegionEnd line must be emitted");
+            assert_eq!(end_line.mnemonic, "}");
+            assert!(!end_line.is_enum_definition(comment_prefix));
+            assert!(!end_line.is_unindented_scope(comment_prefix));
+            assert_eq!(
+                end_line.classify_kind(comment_prefix),
+                DisassemblyLineKind::RegionEnd(RegionId(1))
+            );
+        }
+    }
+
+    #[test]
+    fn test_mid_instruction_label_and_patch_brk_use_file_offset() {
+        use crate::state::{AddressMap, AddressRegion, BlockType, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // Two 6-byte overlays R1 ([0..6)) and R2 ([6..12)) both mapping runtime $0334..=$0339:
+        // offset 0..3: JMP $0337 (4C 37 03), offset 3: NOP (EA), offset 4..6: BRK #$42 (00 42)
+        let stub = [0x4C, 0x37, 0x03, 0xEA, 0x00, 0x42];
+        state.raw_data = [stub, stub].concat();
+        state.block_types = vec![BlockType::Code; 12];
+        state.settings.brk_single_byte = false;
+        state.settings.patch_brk = true;
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 0,
+                    file_end: 6,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 6,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            12,
+        )
+        .expect("valid overlapping regions");
+
+        for (offset, name) in [
+            (1, "r1_mid"),
+            (5, "r1_brk_arg"),
+            (7, "r2_mid"),
+            (11, "r2_brk_arg"),
+        ] {
+            state.labels.insert(
+                Location::Offset(offset),
+                vec![Label {
+                    name: name.to_string(),
+                    kind: LabelKind::User,
+                    label_type: LabelType::UserDefined,
+                }],
+            );
+        }
+
+        state.disassemble();
+
+        let r1_jmp = state
+            .disassembly
+            .iter()
+            .find(|l| l.file_offset == Some(0))
+            .expect("R1 JMP line at offset 0");
+        assert_eq!(
+            r1_jmp.mid_instruction_labels(&state),
+            vec![MidInstructionLabel {
+                address: Addr(0x0335),
+                name: "r1_mid".to_string(),
+                label_type: LabelType::UserDefined,
+                offset: 1,
+            }]
+        );
+
+        let r2_jmp = state
+            .disassembly
+            .iter()
+            .find(|l| l.file_offset == Some(6))
+            .expect("R2 JMP line at offset 6");
+        assert_eq!(
+            r2_jmp.mid_instruction_labels(&state),
+            vec![MidInstructionLabel {
+                address: Addr(0x0335),
+                name: "r2_mid".to_string(),
+                label_type: LabelType::UserDefined,
+                offset: 1,
+            }]
+        );
+
+        let r1_brk_arg = state
+            .disassembly
+            .iter()
+            .find(|l| l.file_offset == Some(5))
+            .expect("R1 BRK patch byte at offset 5");
+        assert_eq!(r1_brk_arg.label.as_deref(), Some("r1_brk_arg"));
+
+        let r2_brk_arg = state
+            .disassembly
+            .iter()
+            .find(|l| l.file_offset == Some(11))
+            .expect("R2 BRK patch byte at offset 11");
+        assert_eq!(r2_brk_arg.label.as_deref(), Some("r2_brk_arg"));
+    }
+
+    #[test]
+    fn test_long_pre_label_stays_inline_without_blank_row() {
+        let line = DisassemblyLine {
+            address: Addr(0x0808),
+            bytes: Vec::new(),
+            mnemonic: String::new(),
+            operand: String::new(),
+            comment: "x-ref: $0800".to_string(),
+            line_comment: None,
+            label: Some("very_long_prelabel_stub_24".to_string()),
+            opcode: None,
+            show_bytes: false,
+            target_address: None,
+            external_label_address: None,
+            is_collapsed: false,
+            kind: DisassemblyLineKind::PreLabel(RegionId(1)),
+            file_offset: None,
+            region_id: Some(RegionId(1)),
+        };
+
+        for assembler in [Assembler::Tass64, Assembler::Ca65] {
+            let fmt = Disassembler::formatter(assembler);
+            assert_eq!(
+                line.label_placement(fmt),
+                LabelPlacement::Inline,
+                "Long PreLabel must stay Inline for {assembler:?}"
+            );
+        }
     }
 }

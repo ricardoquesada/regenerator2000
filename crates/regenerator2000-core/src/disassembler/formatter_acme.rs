@@ -1,6 +1,8 @@
 //! `ACME` cross-assembler syntax formatter.
 
-use super::formatter::{FormatContext, Formatter, TextFragment};
+use super::formatter::{
+    FormatContext, FormattedDirective, Formatter, RegionSuccessor, TextFragment,
+};
 use crate::cpu::AddressingMode;
 use crate::state::{Addr, EnumDefinition};
 use std::fmt::Write;
@@ -171,8 +173,29 @@ impl Formatter for AcmeFormatter {
         if ctx.should_force_absolute() {
             return (format!("{mnemonic}+2"), operand);
         }
+        // ACME taints a zero-page symbol's pass-1 width flag to 16-bit if it appears earlier
+        // as a forward reference or in `<zp_lbl`, causing even backward ZP instructions to emit
+        // 3-byte absolute opcodes. Force `+1` on all internal ZP symbolic references.
+        if ctx.targets_internal_zero_page_symbol() {
+            return (format!("{mnemonic}+1"), operand);
+        }
 
         (mnemonic, operand)
+    }
+
+    fn format_region_start(&self, runtime_origin: Addr) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new(
+            "!pseudopc",
+            format!("{} {{", self.format_address(runtime_origin)),
+        )]
+    }
+
+    fn format_region_end(
+        &self,
+        _resume_physical_addr: Addr,
+        _successor: RegionSuccessor,
+    ) -> Vec<FormattedDirective> {
+        vec![FormattedDirective::new("}", "")]
     }
 
     fn format_binary_include(&self, filename: &str) -> (String, String) {

@@ -3,12 +3,15 @@
 //! This module defines schemas and execution handlers that read the active disassembly
 //! cursor address and jump the cursor to a target address.
 
-use crate::mcp::tools::common::{make_mcp_error, parse_address_arg};
+use crate::disassembler::DisassemblyLineKind;
+use crate::mcp::tools::common::{
+    ExternalPolicy, OffsetKeyName, make_mcp_error, resolve_mcp_location,
+};
 use crate::mcp::types::McpError;
 use crate::navigation;
-use crate::state::AppState;
 #[cfg(test)]
-use crate::state::{BlockType, Label, LabelKind, LabelType};
+use crate::state::{AddressRegion, BlockType, Label, LabelKind, LabelType, RegionId};
+use crate::state::{AppState, ExternalSpace, Location, RegionKind};
 use crate::view_state::CoreViewState;
 use serde_json::{Value, json};
 
@@ -18,18 +21,19 @@ pub fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "r2000_get_disassembly_cursor",
-            "description": "Return the memory address of the current cursor position in the disassembly view.",
+            "description": "Return the memory address (and offset/region when inside an address region) of the current cursor position in the disassembly view.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "r2000_jump_to_address",
-            "description": "Move the disassembly cursor to a specific memory address, scroll the view to make it visible, and record the previous position in the navigation history.",
+            "description": "Move the disassembly cursor to a specific memory address or byte offset, scroll the view to make it visible, and record the previous position in the navigation history. Provide 'address' (with optional 'region_id') or 'offset'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "address": { "type": "integer", "description": "The target address to jump to (decimal)." }
-                },
-                "required": ["address"]
+                    "address": { "type": "integer", "description": "The target 6502 address to jump to (decimal)." },
+                    "offset": { "type": "integer", "description": "Optional 0-based byte offset in raw_data to disambiguate overlays or jump into non-addressable regions." },
+                    "region_id": { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." }
+                }
             }
         }),
     ]
@@ -52,7 +56,8 @@ pub fn handle_call(
     }
 }
 
-/// Returns the 6502 address at the active disassembly cursor and sub-cursor indices.
+/// Returns the 6502 address (plus offset/region when inside an explicit region) at the active
+/// disassembly cursor and sub-cursor indices.
 fn get_disassembly_cursor_impl(
     app_state: &AppState,
     view_state: &CoreViewState,
@@ -63,37 +68,91 @@ fn get_disassembly_cursor_impl(
         .get(idx)
         .ok_or_else(|| make_mcp_error(-32602, "Cursor out of bounds"))?;
     let address = line.address_at_sub_index(app_state, view_state.sub_cursor_index);
+    let is_pre_label = matches!(line.kind, DisassemblyLineKind::PreLabel(_));
+    let is_non_addr_region = !is_pre_label
+        && line.region_id.is_some_and(|rid| {
+            matches!(
+                app_state.address_map.region_by_id(rid),
+                Some(r) if r.kind == RegionKind::NonAddressable
+            )
+        });
+    let text = if (!is_pre_label && app_state.is_line_non_addressable(line)) || is_non_addr_region {
+        let rid = line.region_id.map_or(0, |r| r.0);
+        match line.file_offset {
+            Some(off) => format!("NonAddressable (offset +${off:04X}, R{rid})"),
+            None => format!("NonAddressable (R{rid})"),
+        }
+    } else if let Some(rid) = line.region_id {
+        if let Some(base_off) = line.file_offset {
+            let delta = usize::from(address.0.wrapping_sub(line.address.0));
+            let byte_off = if !line.bytes.is_empty() && delta < line.bytes.len() {
+                base_off + delta
+            } else {
+                base_off
+            };
+            format!("${address:04X} (offset +${byte_off:04X}, R{})", rid.0)
+        } else {
+            format!("${address:04X} (R{})", rid.0)
+        }
+    } else {
+        format!("${address:04X}")
+    };
 
     Ok(json!({
         "content": [{
             "type": "text",
-            "text": format!("${address:04X}")
+            "text": text
         }]
     }))
 }
 
-/// Moves the disassembly cursor to the target `address` in `args`.
+/// Moves the disassembly cursor to the target address or byte offset in `args`.
 fn jump_to_address_impl(
     app_state: &mut AppState,
     view_state: &mut CoreViewState,
     args: &Value,
 ) -> Result<Value, McpError> {
-    let address = parse_address_arg(args, "address")?;
+    let resolved = resolve_mcp_location(
+        app_state,
+        args,
+        OffsetKeyName::Offset,
+        ExternalPolicy::Allow,
+    )?;
 
-    let line_exists = navigation::resolve_jump_content_line_index(app_state, address).is_some();
+    if let Location::External {
+        addr,
+        space: ExternalSpace::Base,
+    } = resolved.location
+        && let Some(region) = app_state.address_map.find_pre_label_region(addr)
+    {
+        let rid = region.id;
+        if navigation::resolve_jump_content_line_index_for_pre_label(app_state, rid).is_some() {
+            navigation::perform_jump_to_pre_label(app_state, view_state, rid);
+            return Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("Jumped to ${addr:04X} (PreLabel R{})", rid.0)
+                }]
+            }));
+        }
+    }
 
-    if !line_exists {
+    if navigation::resolve_jump_content_line_index_at_location(app_state, resolved.location)
+        .is_none()
+    {
+        let target_desc = resolved.display_label();
         return Err(make_mcp_error(
             -32602,
-            format!("Address ${address:04X} not found in disassembly (might be hidden or invalid)"),
+            format!("Address {target_desc} not found in disassembly (might be hidden or invalid)"),
         ));
     }
 
-    navigation::perform_jump_to_address(app_state, view_state, address);
+    navigation::perform_jump_to_location(app_state, view_state, resolved.location);
+    let msg = format!("Jumped to {}", resolved.display_label());
     Ok(json!({
         "content": [{
             "type": "text",
-            "text": format!("Jumped to ${address:04X}")
+            "text": msg
         }]
     }))
 }
@@ -101,6 +160,7 @@ fn jump_to_address_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disassembler::DisassemblyLineKind;
     use crate::mcp::tools::common::{make_app_state, make_view_state};
     use crate::state::Addr;
 
@@ -154,7 +214,7 @@ mod tests {
         app_state.raw_data[0..3].copy_from_slice(&[0x20, 0xD2, 0xFF]);
         app_state.block_types[0..3].fill(BlockType::Code);
         app_state.labels.insert(
-            Addr(0x1001),
+            Location::Offset(1),
             vec![Label {
                 name: "mid_label".to_string(),
                 kind: LabelKind::User,
@@ -280,7 +340,7 @@ mod tests {
         );
         app_state.raw_data[0..2].copy_from_slice(&[0xA9, 0x00]);
         app_state.block_types[0..2].fill(BlockType::Code);
-        app_state.annotations.update(Addr(0x1000), |e| {
+        app_state.annotations.update(Location::Offset(0), |e| {
             e.enum_usage = Some("Colors".to_string());
         });
         app_state.settings.all_labels = true;
@@ -299,5 +359,66 @@ mod tests {
         assert_eq!(zero_err.code, -32602);
         assert_eq!(view_state.cursor_index, 5);
         assert!(view_state.navigation_history.is_empty());
+    }
+
+    #[test]
+    fn test_get_disassembly_cursor_formats_non_addressable_banner_without_bogus_offset() {
+        let mut app_state = make_app_state(0x0800, 16);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 8,
+                file_end: 16,
+                kind: RegionKind::NonAddressable,
+                name: Some("blob".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add NonAddressable R1")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let banner_idx = app_state
+            .disassembly
+            .iter()
+            .position(|l| {
+                l.region_id == Some(RegionId(1))
+                    && matches!(l.kind, DisassemblyLineKind::HeaderComment)
+            })
+            .expect("NonAddressable banner");
+        let mut view_state = make_view_state();
+        view_state.cursor_index = banner_idx;
+        let res = get_disassembly_cursor_impl(&app_state, &view_state)
+            .expect("get_disassembly_cursor should succeed");
+        assert_eq!(res["content"][0]["text"], "NonAddressable (R1)");
+    }
+
+    #[test]
+    fn test_get_disassembly_cursor_preserves_physical_address_on_non_addressable_pre_label() {
+        let mut app_state = make_app_state(0x0800, 16);
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 8,
+                file_end: 16,
+                kind: RegionKind::NonAddressable,
+                name: Some("blob".to_string()),
+                pre_label: Some("na_hdr".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add NonAddressable R1 with PreLabel")
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        let pre_idx = app_state
+            .line_index_for_pre_label(RegionId(1))
+            .expect("NonAddressable PreLabel");
+        let mut view_state = make_view_state();
+        view_state.cursor_index = pre_idx;
+        let res = get_disassembly_cursor_impl(&app_state, &view_state)
+            .expect("get_disassembly_cursor should succeed on PreLabel");
+        assert_eq!(res["content"][0]["text"], "$0808 (R1)");
     }
 }
