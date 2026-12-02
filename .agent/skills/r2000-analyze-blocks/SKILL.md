@@ -41,17 +41,18 @@ Use `r2000_set_data_type` with the `data_type` value in the table below (except 
 
 ### 1. Determine Scope (Strict Address Range Isolation)
 
-*   **Strict Address Range Isolation:** When an explicit address range `[start_address, end_address]` is passed in the prompt by the user or orchestrator (`r2000-analyze-program`), you must **only** inspect and classify `Undefined` blocks (or slices of `Undefined` blocks) within `[start_address, end_address]`. **Never** inspect, disassemble, or modify any blocks outside your assigned `[start_address, end_address]` range, as sibling subagents may be classifying adjacent ranges concurrently.
-*   Only default to the entire binary when no address range is specified in the prompt.
+*   **Strict Address Range Isolation:** When an explicit range is passed in the prompt by the user or orchestrator (`r2000-analyze-program`)—either as inclusive byte offsets `[start_offset, end_offset]` or as `[start_address, end_address]` (with optional `region_id`)—you must **only** inspect and classify `Undefined` blocks (or slices of `Undefined` blocks) within that assigned range. **Never** inspect, disassemble, or modify any blocks outside your assigned range, as sibling subagents may be classifying adjacent ranges concurrently.
+*   Only default to the entire binary when no address or byte-offset range is specified in the prompt.
 *   If binary metadata is not already provided in your prompt, call `r2000_get_binary_info` to read the origin address, size, `system`, `filename`, `description`, and `may_contain_undocumented_opcodes` hint.
-*   Call `r2000_get_blocks` to list blocks and locate the **Undefined** regions within your assigned `[start_address, end_address]` scope.
+*   Call `r2000_list_regions` alongside `r2000_get_blocks` to inspect existing Address Regions (`relocated` overlays and `non_addressable` spans) and locate the **Undefined** regions within your assigned scope.
+*   When Address Regions exist, prefer `start_offset`/`end_offset` (or `region_id` / `offset`, and `file_offset` on single-site `r2000_set_symbolic_offset`) on `r2000_read_region`, `r2000_set_data_type`, `r2000_disassemble`, `r2000_set_label_name`, `r2000_set_comment`, `r2000_toggle_splitter`, and `r2000_set_symbolic_offset` so overlay addresses do not fail with `-32602`.
 *   Process large Undefined regions in chunks of 256 to 512 bytes.
 
 ### 2. Plan the Analysis Order
 
-Process the **Undefined** blocks within your assigned `[start_address, end_address]` scope in four passes:
+Process the **Undefined** blocks within your assigned `[start_offset, end_offset]` / `[start_address, end_address]` scope in four passes:
 
-1.  **Pass 1 — Identify Reachable Code:** Call `r2000_disassemble` at a code entry point **only** when you have concrete proof that the CPU executes that address. Follow the rules in [Recognizing Code](#recognizing-code). Never disassemble a region only because the bytes look like valid 6502 instructions.
+1.  **Pass 1 — Identify Reachable Code & Relocated Overlays:** Call `r2000_disassemble` at a code entry point **only** when you have concrete proof that the CPU executes that address. Follow the rules in [Recognizing Code](#recognizing-code) and [Recognizing Relocated Code and Pseudo-PC Overlays](#recognizing-relocated-code-and-pseudo-pc-overlays). Never disassemble a region only because the bytes look like valid 6502 instructions. Before marking an unreferenced byte span as raw `byte` data or attempting disassembly at its physical load address, check whether analyzed code copies that span to a different runtime address (or uploads it to a 1541 drive); if so, create an Address Region with `r2000_set_region` first and then call `r2000_disassemble` at `runtime_origin` with `region_id`.
 2.  **Pass 2 — Identify Text Strings:** Locate PETSCII and screencode strings in Undefined regions.
 3.  **Pass 3 — Identify Data Tables:** Locate byte tables, word tables, address tables, and split (`Lo/Hi` or `Hi/Lo`) tables (including `PHA / PHA / RTS` `target - 1` dispatch tables).
 4.  **Pass 4 — Classify Remaining Undefined Regions:** Convert remaining regions to data types (`byte`, `word`, `external_file`) or leave them as Undefined for manual review. Do not run speculative disassembly in Pass 4.
@@ -64,9 +65,15 @@ For each chunk within your assigned `[start_address, end_address]` scope:
 *   Call `r2000_read_region` with `"view": "hexdump"` to inspect raw byte values and ASCII/PETSCII text.
 *   Apply the identification rules below to select the block type.
 
-### 4. Apply Conversions and Symbolic Offsets
+### 4. Apply Conversions, Regions, and Symbolic Offsets
 
-*   **For Code:** Call `r2000_disassemble` at the entry point address. Then call `r2000_get_blocks` immediately to refresh the block list.
+*   **For Code:** Call `r2000_disassemble` at the entry point address (passing `region_id` or `offset` when inside an overlay). Then call `r2000_get_blocks` immediately to refresh the block list.
+*   **For Relocated Code & Address Regions (`r2000_set_region` / `r2000_set_target_region` / `r2000_remove_region`):**
+    1.  Compute 0-based inclusive `start_offset` and **exclusive** `end_offset = start_offset + byte_length` (`start_offset < end_offset <= size`).
+    2.  Call `r2000_set_region` with `start_offset`, `end_offset`, `runtime_origin`, descriptive `name`, and physical `pre_label` (plus `disallow_inward: true` and `disallow_outward: true` for isolated secondary-CPU code such as 1541 drive payloads; or `kind: "non_addressable"` for raw unaddressed headers or padding).
+    3.  Call `r2000_disassemble` at `runtime_origin` with the returned `region_id` (or `offset: start_offset`) for executable relocated spans, then call `r2000_get_blocks` to refresh boundaries.
+    4.  If multiple regions (or Base Space) share the same runtime address, call `r2000_set_target_region` on callers or pointer sites (`address` + optional `region_id`, or `offset`, plus `target_region: <region_id>` or `"base"`) to pin deterministic cross-references.
+    5.  Use `r2000_set_region` with `region_id` to update bounds or metadata, or `r2000_remove_region` (`region_id`) to remove an erroneous region.
 *   **For Data:** When you have `>= 5` independent `r2000_set_data_type` operations, call `r2000_batch_execute` to group them into one call (if fewer than 5 operations, call `r2000_set_data_type` directly).
 *   **For `RTS` Dispatch Tables (`target_address - 1`) and Displaced Address Tables:**
     1.  Add `1` to each stored table entry to resolve the true subroutine entry point (`handler = entry + 1`). For every target inside your assigned `[start_address, end_address]` scope that lies in an `Undefined` block, call `r2000_disassemble` first (if a target lies outside your assigned scope, list it in your report without modifying blocks outside your scope).
@@ -95,7 +102,17 @@ After classifying blocks within your assigned `[start_address, end_address]` sco
 *   **`JSR` or `JMP` Target:** Analyzed code contains a `JSR $addr` or `JMP $addr` instruction targeting this address (verify with `r2000_get_cross_references`).
 *   **Branch Target:** An analyzed branch instruction (`BNE`, `BEQ`, `BCC`, `BCS`, `BPL`, `BMI`, `BVC`, `BVS`) targets this address.
 *   **Vector or Jump Table Target:** The address is stored in a hardware vector (`$FFFA–$FFFF`), software vector (`$0314–$0319` on C64/C128/VIC-20/Plus/4, or `$0090–$0095` on PET), pointer load (`LDA #<addr` / `LDA #>addr`), or jump table (`JMP ($addr)` or `PHA/PHA/RTS` table entry + 1).
+*   **Relocated Copy Target:** Analyzed code copies a contiguous byte span to another runtime address (such as Zero Page, `$0334–$03FF`, RAM under I/O or ROM, or 1541 drive RAM) and transfers execution there. Wrap the physical span in `r2000_set_region` first, then call `r2000_disassemble` at `runtime_origin` with `region_id`.
 *   **Explicit User Instruction:** The user identifies the address as code.
+
+### Recognizing Relocated Code and Pseudo-PC Overlays
+
+Create an Address Region via `r2000_set_region` instead of disassembling at the physical storage address or leaving bytes as plain `byte` data when:
+
+*   A copy loop (`LDA src,X : STA dst,X`, `LDA ($FB),Y : STA ($FD),Y`, or an IEC `M-W` upload loop) copies embedded bytes from a physical span in the binary to a different runtime address (`dst`), and execution jumps to `dst` (`JMP dst`, `JSR dst`, or `$0314`/`$FFFE` IRQ vector write).
+*   Assign a physical `pre_label` (such as `irq_stub_src` or `drive_code_src`) so copy loops reference the storage location cleanly outside the pseudo-PC directive.
+*   Set `disallow_inward: true` and `disallow_outward: true` when the payload executes on an isolated secondary CPU (such as 1541 disk-drive code at `$0300–$07FF` accessing VIA `$1800`/`$1C00`) so host labels and registers do not collide.
+*   Use `"kind": "non_addressable"` for raw unaddressed headers or binary padding bytes that must emit `.byte` without 16-bit addresses or cross-references.
 
 ### Recognizing Data Bytes
 
@@ -176,6 +193,8 @@ When you have `>= 5` independent data-type changes, group them in `r2000_batch_e
 6.  **PETSCII vs. Screencode:** Bytes sent to `$FFD2` are `petscii`; bytes written to the active system's Screen RAM (`$0400` on C64/C128, `$1E00`/`$1000` on VIC-20, `$8000` on PET, `$0C00` on Plus/4) are `screencode`.
 7.  **Undocumented Opcodes:** Check `may_contain_undocumented_opcodes` from `r2000_get_binary_info`. Do not misclassify valid undocumented opcodes (`LAX`, `SAX`, `DCP`, `ISC`, `SLO`, `RLA`, `SRE`, `RRA`) as raw data.
 8.  **Using `*_word` Types or Omitting `r2000_set_symbolic_offset` on `RTS` Dispatch Tables:** Never classify `PHA / PHA / RTS` (`target - 1`) tables as `lo_hi_word`, `hi_lo_word`, or `word`—word blocks do not create target cross-references and reject `scope: "operand"` symbolic offsets (while `scope: "auto"` falls back to Tier 2 and overwrites the table's own labels). Always use `lo_hi_address`, `hi_lo_address`, or `address` paired with `r2000_set_symbolic_offset(..., offset: -1, scope: "operand")`.
+9.  **Disassembling Relocated Code at Its Physical Address:** When bytes are copied to run at a different runtime address (such as `$0334`, Zero Page, RAM under I/O, or 1541 drive RAM), always call `r2000_set_region` first and then call `r2000_disassemble` at `runtime_origin` with `region_id`—never disassemble the physical storage address directly.
+10. **Half-Open vs. Inclusive Offsets & Overlay Ambiguity:** `r2000_set_region` takes **exclusive** `end_offset`, whereas `r2000_read_region`, `r2000_set_data_type`, and `r2000_set_symbolic_offset` take **inclusive** `end_offset`. When overlays exist, always pass `region_id` or `offset`/`start_offset`+`end_offset` (`file_offset` for single-site `r2000_set_symbolic_offset`) so bare addresses do not fail with `-32602`.
 
 ---
 
@@ -183,6 +202,7 @@ When you have `>= 5` independent data-type changes, group them in `r2000_batch_e
 
 After completing block analysis, report:
 
-*   Assigned address range `[start_address, end_address]` (or full binary) and total blocks classified, grouped by type.
+*   Assigned offset/address range `[start_offset, end_offset]` / `[start_address, end_address]` (or full binary) and total blocks classified, grouped by type.
+*   Created or updated Address Regions (`region_id`, physical offset span, `runtime_origin`, `pre_label`, and isolation flags) plus any out-of-scope relocation copy spans discovered.
 *   Key discoveries (code entry points, text strings, jump tables, sprite/charset buffers).
 *   Any ambiguous regions left for manual review.

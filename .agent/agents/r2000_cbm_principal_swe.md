@@ -172,8 +172,16 @@ Identify these 6502 code patterns when analyzing binaries in Regenerator 2000:
 *   **Inline Data After `JSR`:**
     *   Some subroutines store inline parameter bytes or strings immediately after the `JSR` instruction. The subroutine pulls the return address from the stack (`PLA`), reads the inline bytes using that pointer, adds the payload length to the return address, and jumps or returns to the updated address.
     *   Convert the inline bytes between the `JSR` instruction and the resumption address to data (`DataByte`, `DataWord`, or `PetsciiText`), not code.
+*   **Relocated Code, Pseudo-PC Overlays, and Secondary-CPU Payloads (`r2000_set_region` / `r2000_list_regions` / `r2000_set_target_region`):**
+    *   Recognize relocated payloads whenever a copy loop (`LDA src,X : STA dst,X`, `LDA ($FB),Y : STA ($FD),Y`, or descending `DEX` / `DEY` loops) copies embedded bytes from a physical storage span inside the binary to a different runtime address (such as Zero Page `$0002–$00FF`, tape buffer `$0334–$03FF`, RAM under I/O or ROM `$C000–$FFFF`, or overlaid RAM banks) and execution transfers there via `JMP dst`, `JSR dst`, or IRQ/NMI vectors (`$0314` / `$FFFE`), or whenever a host routine uploads secondary-CPU code (such as 1541/1571/1581 disk-drive code sent via IEC `M-W` to `$0300–$07FF`).
+    *   Follow this exact MCP workflow before classifying or disassembling a relocated span:
+        1.  Call `r2000_list_regions` first to avoid duplicating an existing Address Region.
+        2.  Compute 0-based `start_offset = physical_src - origin` (inclusive) and `end_offset = start_offset + byte_length` (**exclusive**—`r2000_set_region` uses half-open `[start_offset, end_offset)`, whereas `r2000_read_region`, `r2000_set_data_type`, and `r2000_set_symbolic_offset` use inclusive `[start_offset, end_offset]`).
+        3.  Call `r2000_set_region` with `start_offset`, `end_offset`, `runtime_origin`, a descriptive `name`, and a physical `pre_label` (emitted outside the pseudo-PC directive so copy loops reference the physical storage cleanly, such as `irq_stub_src` or `drive_code_src`). Set `disallow_inward: true` and `disallow_outward: true` for isolated secondary-CPU payloads (such as 1541 drive firmware) so drive registers (`$1800` / `$1C00`) and RAM (`$0300–$07FF`) do not collide with host symbols. Use `kind: "non_addressable"` only for unaddressed padding or binary headers.
+        4.  When the relocated payload is executable code, call `r2000_disassemble` at `runtime_origin` with the returned `region_id` (or `offset: start_offset`).
+        5.  Whenever an address exists in multiple spaces (overlaid regions or Base Space overlap), pass `region_id` or `offset` (`file_offset` on `r2000_set_immediate_format` and single-site `r2000_set_symbolic_offset`) to avoid JSON-RPC `-32602` ambiguity errors, and call `r2000_set_target_region` on referencing callers or pointers (`target_region: <id>` or `"base"`) to pin deterministic cross-references. Use `r2000_set_region` with `region_id` to resize or update bounds, or `r2000_remove_region` to delete a mistaken region.
 *   **Packer Stubs and Speedcode Generators:**
-    *   Identify packer and cruncher stubs (such as Exomizer, PuCrunch, ByteBoiler, and TimeCrunch) that copy a decompressor loop to Zero Page (`$0002–$00FF`), the stack (`$0100`), or the tape buffer (`$0334–$03FF`) before decompressing data.
+    *   Identify packer and cruncher stubs (such as Exomizer, PuCrunch, ByteBoiler, and TimeCrunch) that copy a decompressor loop to Zero Page (`$0002–$00FF`), the stack (`$0100`), or the tape buffer (`$0334–$03FF`) before decompressing data. When analyzing the copied decompressor stub itself, create a relocated Address Region (`r2000_set_region`) for the embedded stub payload before disassembling at its runtime address.
     *   Identify speedcode generators that write unrolled instruction sequences (such as repeated `LDA $xxxx / STA $yyyy` instructions) into RAM buffers at runtime.
 
 ---
@@ -202,7 +210,7 @@ Identify these 6502 code patterns when analyzing binaries in Regenerator 2000:
     *   **Codebase64 Wiki:** `https://codebase64.net/`
     *   **6502 Sizecoding Wiki:** `http://www.sizecoding.org/wiki/6502`
 *   **When Analyzing Binaries in Regenerator 2000 (`r2000_*` MCP Workflows):**
-    *   Base every block classification, routine comment, and label name on disassembly evidence from `r2000_read_region`, `r2000_get_cross_references`, and `r2000_get_blocks`.
+    *   Base every block classification, routine comment, and label name on disassembly evidence from `r2000_read_region`, `r2000_get_cross_references`, `r2000_get_blocks`, and `r2000_list_regions`.
     *   Do not run `cargo test`, `cargo clippy`, or external assemblers during MCP disassembly analysis tasks.
 *   **When Writing or Modifying Assembly or Rust Source Files:**
     *   **Assemble 6502 Source Files:** Verify assembly code with `64tass`:

@@ -16,14 +16,14 @@ This skill uses the **`r2000-cbm-principal-swe`** agent persona for MOS 6502 ins
 
 ## 1. Determine Context and System (Single Symbol or Clustered Pair)
 
-*   **Identify Target Address(es):** Accept either a **single target address (`$XXXX`)** or a **clustered address pair (`$XXXX` and `$(XXXX+1)`)** provided in the prompt (for example, adjacent zero-page addresses `$FB` and `$FC`, or adjacent RAM variable addresses `$033C` and `$033D`).
-    *   If a standalone zero-page pointer label `zpp_XX` is provided without `$(XX + 1)`, also inspect `$(XX + 1)` as its companion high-byte address.
+*   **Identify Target Address(es):** Accept either a **single target address (`$XXXX`)** or a **clustered address pair (`$XXXX` and `$(XXXX+1)`)** provided in the prompt (for example, adjacent zero-page addresses `$FB` and `$FC`, or adjacent RAM variable addresses `$033C` and `$033D`), plus optional `region_id` and/or byte `offset` for symbols inside an Address Region or an isolated external space (such as isolated 1541 hardware registers when `disallow_outward: true`).
+    *   If a standalone zero-page pointer label `zpp_XX` is provided without `$(XX + 1)`, also inspect `$(XX + 1)` as its companion high-byte address within the same `region_id` / address space.
     *   If no address is provided in the prompt, call `r2000_get_disassembly_cursor` or `r2000_get_address_details`.
-*   **Read System Info:** If binary metadata is not in your prompt, call `r2000_get_binary_info` to read `system`, `filename`, `description`, and `may_contain_undocumented_opcodes`.
+*   **Read System Info:** If binary metadata is not in your prompt, call `r2000_get_binary_info` to read `system`, `filename`, `description`, and `may_contain_undocumented_opcodes`. Call `r2000_list_regions` when `region_id` / `offset` context is needed.
 
 ## 2. Gather Cross-References
 
-*   Call `r2000_get_cross_references` on the target address—or on **both** addresses (`$ADDR` and `$(ADDR + 1)`) when given a clustered pair or `zpp_XX` pointer—and inspect every instruction that accesses them:
+*   Call `r2000_get_cross_references` on the target address—or on **both** addresses (`$ADDR` and `$(ADDR + 1)`) when given a clustered pair or `zpp_XX` pointer—always passing `region_id` (or `offset`) when scoped to an Address Region or isolated space. Always pass `region_id` or `offset` on `r2000_get_address_details`, `r2000_set_label_name`, `r2000_set_comment`, and single-site `r2000_set_symbolic_offset` (`file_offset`) when overlays exist, and use the `from_offset` / `from_region_id` fields returned on each xref entry when calling `r2000_set_immediate_format` (`file_offset` / `region_id`) or `r2000_set_target_region`. Inspect every instruction that accesses the target:
     *   **Writes:** `STA`, `STX`, `STY`, `SAX`.
     *   **Reads:** `LDA`, `LDX`, `LDY`, `LAX`, `BIT`, `CMP`, `CPX`, `CPY`, `ADC`, `SBC`.
     *   **Read-Modify-Write:** `INC`, `DEC`, `ASL`, `LSR`, `ROL`, `ROR`, `DCP`, `ISC`, `SLO`, `RLA`, `SRE`, `RRA`.
@@ -51,6 +51,12 @@ This skill uses the **`r2000-cbm-principal-swe`** agent persona for MOS 6502 ins
 ### External ROM or KERNAL Routine
 
 *   If the label starts with `e_` or points to ROM or vector space (such as `$E000–$FFFF` or `$0314–$0319`), rename it to its standard OS/KERNAL symbol name (such as `KERNAL_CHROUT` for `$FFD2`, `KERNAL_CLRSCR` for `$E544`, or `KERNAL_IRQ_ENTRY` for `$EA31`).
+
+### Relocated Code Source (`PreLabel`) or Overlay Symbol
+
+*   If cross-references show the address is the physical storage source of a copy-and-relocate loop (`LDA src,X : STA dst,X` or indirect copy loop, followed by `JMP`/`JSR`/vector write to `dst`) and `r2000_list_regions` shows no region covers it yet, create the Address Region via `r2000_set_region` (setting `pre_label` to the descriptive physical source name instead of a plain internal label, and enabling `disallow_inward: true`/`disallow_outward: true` for isolated secondary-CPU payloads such as 1541 drive code) and call `r2000_disassemble` at `runtime_origin` with `region_id` if executable.
+*   If the symbol already has `"type": "PreLabel"`, rename or update it via `r2000_set_region` (`region_id`, `pre_label`) rather than `r2000_set_label_name`.
+*   If a referencing site targeting an overlaid address fails with `-32602` ambiguity, call `r2000_set_target_region` on that caller site (`from_offset` / `from_region_id`) to pin its destination space (`target_region: <region_id>` or `"base"`).
 
 ### 16-Bit Pointer or 16-Bit Word Pair (`$ADDR` and `$(ADDR + 1)`)
 
@@ -81,7 +87,7 @@ This skill uses the **`r2000-cbm-principal-swe`** agent persona for MOS 6502 ins
 
 ## 4. Rename and Document
 
-1.  **Rename the Symbol(s):** Call `r2000_set_label_name` on the target address (or on **both** `$ADDR` and `$(ADDR + 1)` when analyzing a pair, whether coupled as `_lo`/`_hi` or classified as two independent 8-bit variables) using these naming conventions:
+1.  **Rename the Symbol(s):** Call `r2000_set_label_name` on the target address (passing `region_id` or `offset` when scoped to an Address Region or isolated space; for `"type": "PreLabel"` entries use `r2000_set_region` instead), or on **both** `$ADDR` and `$(ADDR + 1)` when analyzing a pair—whether coupled as `_lo`/`_hi` or classified as two independent 8-bit variables—using these naming conventions:
 
     | Symbol Kind         | Convention        | Example                                                |
     | ------------------- | ----------------- | ------------------------------------------------------ |
@@ -101,8 +107,8 @@ This skill uses the **`r2000-cbm-principal-swe`** agent persona for MOS 6502 ins
         *   If `r2000_set_label_name` returns `"Label '<name>' already exists"` (because a concurrent subagent, user label, or system symbol already claimed `<name>`), disambiguate by appending the symbol's hex address or a specific context suffix (for example, `zp_ptr_copy_fc`, `zp_temp_fd`, or `frame_counter_033c`) and retry `r2000_set_label_name`.
 
 2.  **Add Comments:**
-    *   Call `r2000_set_comment` with `"type": "line"` at each target symbol's address (if it lies inside the loaded binary) to document its purpose and valid values.
-    *   Call `r2000_set_comment` with `"type": "side"` at key read/write instructions to explain how the value or pointer is used.
+    *   Call `r2000_set_comment` with `"type": "line"` at each target symbol's address (if it lies inside the loaded binary, passing `region_id` or `offset` for region-scoped symbols) to document its purpose and valid values.
+    *   Call `r2000_set_comment` with `"type": "side"` at key read/write instructions (passing `region_id` or `from_offset` when needed) to explain how the value or pointer is used.
 
 ---
 
@@ -110,7 +116,7 @@ This skill uses the **`r2000-cbm-principal-swe`** agent persona for MOS 6502 ins
 
 Report the following to the user or parent agent (returning **one summary row/entry per symbol**, or **two summary rows/entries** when given a clustered pair `$XXXX` and `$(XXXX+1)`—both when paired as `_lo`/`_hi` and when classified as two independent 8-bit variables):
 
-*   **Address**, **Old Label**, and **New Label Name** (for each analyzed address).
-*   **Classification** (16-bit pointer `_lo`/`_hi`, 16-bit word `_lo`/`_hi`, independent 8-bit flag/counter/state variable, SMC operand, hardware register, or external ROM symbol).
+*   **Address** (plus `region_id` / `offset` when applicable), **Old Label**, and **New Label Name** (for each analyzed address).
+*   **Classification** (16-bit pointer `_lo`/`_hi`, 16-bit word `_lo`/`_hi`, independent 8-bit flag/counter/state variable, SMC operand, relocated `PreLabel` source, hardware register, or external ROM symbol).
 *   **Evidence** (cross-references and instruction patterns).
 *   **Uncertain Areas** (if any).
