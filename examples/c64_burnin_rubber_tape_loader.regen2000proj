@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "origin": 804,
   "raw_data_base64": "H4sIAAAAAAAA/wHcACP/V/HsA+32PvEv82b+N/g3+AAAAAAAAAAAWFMgpfSlkCm/0AFg6urqzgSATOL8qfGNJwOpyo0mA6kBqqAAIAD+hLeEnYTDogiGxJggPgN4qb+FZKmPhWKgAIRhhGOxYTjtPANNPQORY8jQ8sZkxmKlZMl/0OipV4VkqU+FYrFhOO3GA03HA5FjyNDyxmTGYqVkyQ/Q6KlTjRUDqZiNFANYTPQDUk/q6uqpAIWyqZCFs6mAjZECqeWNKAOpA40pA0xRA6n/hZFM7fat/wPQ2UzK8aWQKb/QA0wAGExLAzq3Cm3cAAAA",
   "blocks": [
@@ -23,280 +23,280 @@
     }
   ],
   "labels": {
-    "97": [
-      {
-        "name": "ptr_src_lo",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "98": [
-      {
-        "name": "ptr_src_hi",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "99": [
-      {
-        "name": "ptr_dst_lo",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "100": [
-      {
-        "name": "ptr_dst_hi",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "144": [
-      {
-        "name": "status_word",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "145": [
-      {
-        "name": "stop_key_flag",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "157": [
-      {
-        "name": "msg_flag",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "178": [
-      {
-        "name": "ptr_tape_buffer_lo",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "179": [
-      {
-        "name": "ptr_tape_buffer_hi",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "183": [
-      {
-        "name": "filename_len",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "195": [
-      {
-        "name": "ptr_load_addr_lo",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "196": [
-      {
-        "name": "ptr_load_addr_hi",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "657": [
-      {
-        "name": "keyboard_switch_disable",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "788": [
-      {
-        "name": "irq_vector_lo",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "789": [
-      {
-        "name": "irq_vector_hi",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "806": [
+    "@0002": [
       {
         "name": "chrout_vector_lo",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "807": [
+    "@0003": [
       {
         "name": "chrout_vector_hi",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "808": [
+    "@0004": [
       {
         "name": "stop_vector_lo",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "809": [
+    "@0005": [
       {
         "name": "stop_vector_hi",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "828": [
+    "@0018": [
       {
         "name": "decrypt_key1_sbc",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "829": [
+    "@0019": [
       {
         "name": "decrypt_key1_eor",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "830": [
+    "@001a": [
       {
         "name": "call_tape_read",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "843": [
+    "@0027": [
       {
         "name": "error_reset",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "849": [
+    "@002d": [
       {
         "name": "load_and_decrypt",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "896": [
+    "@005c": [
       {
         "name": "decrypt_loop1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "928": [
+    "@007c": [
       {
         "name": "decrypt_loop2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "966": [
+    "@00a2": [
       {
         "name": "decrypt_key2_sbc",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "967": [
+    "@00a3": [
       {
         "name": "decrypt_key2_eor",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "970": [
+    "@00a6": [
       {
         "name": "init_loader",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "1004": [
+    "@00c8": [
       {
         "name": "chrout_hook",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "1012": [
+    "@00d0": [
       {
         "name": "start_game",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "1023": [
+    "@00db": [
       {
         "name": "loader_trigger_flag",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "6144": [
+    "$0061": [
+      {
+        "name": "ptr_src_lo",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0062": [
+      {
+        "name": "ptr_src_hi",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0063": [
+      {
+        "name": "ptr_dst_lo",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0064": [
+      {
+        "name": "ptr_dst_hi",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0090": [
+      {
+        "name": "status_word",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0091": [
+      {
+        "name": "stop_key_flag",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$009d": [
+      {
+        "name": "msg_flag",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00b2": [
+      {
+        "name": "ptr_tape_buffer_lo",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00b3": [
+      {
+        "name": "ptr_tape_buffer_hi",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00b7": [
+      {
+        "name": "filename_len",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00c3": [
+      {
+        "name": "ptr_load_addr_lo",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00c4": [
+      {
+        "name": "ptr_load_addr_hi",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0291": [
+      {
+        "name": "keyboard_switch_disable",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0314": [
+      {
+        "name": "irq_vector_lo",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0315": [
+      {
+        "name": "irq_vector_hi",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$1800": [
       {
         "name": "game_entry_point",
         "label_type": "ExternalJump",
         "kind": "User"
       }
     ],
-    "20224": [
+    "$4f00": [
       {
         "name": "pass2_src_start",
         "label_type": "Pointer",
         "kind": "User"
       }
     ],
-    "22272": [
+    "$5700": [
       {
         "name": "pass2_dst_start",
         "label_type": "Pointer",
         "kind": "User"
       }
     ],
-    "32772": [
+    "$8004": [
       {
         "name": "cartridge_magic_byte",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "36608": [
+    "$8f00": [
       {
         "name": "pass1_src_start",
         "label_type": "Pointer",
         "kind": "User"
       }
     ],
-    "48896": [
+    "$bf00": [
       {
         "name": "pass1_dst_start",
         "label_type": "Pointer",
         "kind": "User"
       }
     ],
-    "62629": [
+    "$f4a5": [
       {
         "name": "KERNAL_TAPE_READ_BLOCK",
         "label_type": "ExternalJump",
         "kind": "User"
       }
     ],
-    "63543": [
+    "$f837": [
       {
         "name": "KERNAL_TAPE_DEFAULT",
         "label_type": "AbsoluteAddress",
@@ -304,106 +304,296 @@
       }
     ]
   },
-  "user_side_comments": {
-    "830": "Call KERNAL tape block read routine",
-    "833": "Load KERNAL I/O status byte",
-    "835": "Mask out bit 6 (verify/EOF/timeout)",
-    "837": "Branch if any other error bit is set",
-    "839": "Return on successful read",
-    "843": "Invalidate C64 cartridge magic byte (\"CBM80\" at $8004)",
-    "846": "Perform system hard reset via KERNAL vector",
-    "849": "Restore KERNAL CHROUT vector (high byte)",
-    "851": "Store in vector high byte",
-    "854": "Restore KERNAL CHROUT vector (low byte)",
-    "856": "Store in vector low byte",
-    "859": "Set logical file number to 1",
-    "861": "Set device number to 1 (cassette)",
-    "862": "Set secondary address to 0 (load)",
-    "864": "Call KERNAL SETLFS",
-    "867": "Set filename length to 0 (load next block)",
-    "869": "Set MSGFLG to 0 (suppress loading messages)",
-    "871": "Set loading address low byte ($00)",
-    "873": "Set loading address high byte ($08)",
-    "875": "Set KERNAL tape load address to $0800",
-    "877": "Clear accumulator",
-    "878": "Trigger tape read block",
-    "881": "Disable interrupts during decryption",
-    "882": "Set Pass 1 destination high byte ($BF)",
-    "884": "Store in destination pointer high byte",
-    "886": "Set Pass 1 source high byte ($8F)",
-    "888": "Store in source pointer high byte",
-    "890": "Initialize index Y",
-    "892": "Clear source pointer low byte",
-    "894": "Clear destination pointer low byte",
-    "896": "Load encrypted byte from source",
-    "898": "Prepare carry for subtraction",
-    "899": "Subtract key 1 constant ($58)",
-    "902": "EOR with key 1 constant ($53)",
-    "905": "Store decrypted byte in destination",
-    "907": "Increment index Y",
-    "908": "Loop for 256 bytes per page",
-    "910": "Decrement destination page",
-    "912": "Decrement source page",
-    "914": "Load current destination page",
-    "916": "Check if Pass 1 is complete ($7F)",
-    "918": "Loop if not done",
-    "920": "Set Pass 2 destination high byte ($57)",
-    "922": "Store in destination pointer high byte",
-    "924": "Set Pass 2 source high byte ($4F)",
-    "926": "Store in source pointer high byte",
-    "928": "Load encrypted byte from source",
-    "930": "Prepare carry for subtraction",
-    "931": "Subtract key 2 constant ($52)",
-    "934": "EOR with key 2 constant ($4F)",
-    "937": "Store decrypted byte in destination",
-    "939": "Increment index Y",
-    "940": "Loop for 256 bytes per page",
-    "942": "Decrement destination page",
-    "944": "Decrement source page",
-    "946": "Load current destination page",
-    "948": "Check if Pass 2 is complete ($0F)",
-    "950": "Loop if not done",
-    "952": "Set game IRQ handler low byte ($53)",
-    "954": "Store in hardware IRQ vector high byte ($0315)",
-    "957": "Set game IRQ handler high byte ($98)",
-    "959": "Store in hardware IRQ vector low byte ($0314)",
-    "962": "Re-enable interrupts",
-    "963": "Jump to game startup routine",
-    "970": "No-op entry point",
-    "971": "Load new tape buffer address low byte ($00)",
-    "973": "Set tape buffer low byte ($B2)",
-    "975": "Load new tape buffer address high byte ($90)",
-    "977": "Set tape buffer high byte ($B3 to point to $9000)",
-    "979": "Disable C64 Shift/C= key switches ($80)",
-    "981": "Store in KERNAL keyboard switch flag ($0291)",
-    "984": "Set low byte of custom STOP vector ($E5)",
-    "986": "Store in ISTOP vector low byte ($0328)",
-    "989": "Set high byte of custom STOP vector ($03)",
-    "991": "Store in ISTOP vector high byte ($0329)",
-    "994": "Jump to loader routine",
-    "997": "Force STOP key pressed state ($FF)",
-    "999": "Store in STOP flag ($91)",
-    "1001": "Forward to KERNAL STOP handler",
-    "1004": "Load loader trigger flag",
-    "1007": "If set, trigger loader initialization",
-    "1009": "Otherwise, forward to KERNAL CHROUT",
-    "1012": "Load KERNAL I/O status byte",
-    "1014": "Mask out bit 6",
-    "1016": "Branch to error handler on read error",
-    "1018": "No errors! Start game at $1800",
-    "1021": "Jump to error handler"
-  },
-  "user_line_comments": {
-    "830": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nPerforms the tape load operation by calling the Kernal tape read block routine\n($F4A5). After reading, it checks the Kernal I/O status word ($90). If any\nerror status bits (excluding bit 6) are set, it branches to the error handler.\n\nInputs:  ptr_load_addr_lo/ptr_load_addr_hi ($C3/$C4) - Tape load address\nOutputs: None\nSide Effects: Reads tape block into memory. If read fails, triggers error_reset.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "843": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nHandles tape loading/verification errors.\nDecrements the cartridge magic byte ($8004) to invalidate any cartridge\nautostart, then triggers a standard Kernal system reset to safely reboot the C64.\n\nInputs:  None\nOutputs: None (does not return)\nSide Effects: Cartridge magic byte at $8004 is decremented; system reboots.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "849": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRestores the CHROUT vector, loads the game from tape, then decrypts and\nrelocates it in two passes:\n  Pass 1: $5000-$8FFF → $8000-$BFFF  (64 pages, key: SBC $58 / EOR $53)\n  Pass 2: $0800-$4FFF → $1000-$57FF  (72 pages, key: SBC $52 / EOR $4F)\nAfter decryption, sets the IRQ vector to $9853 and jumps to start_game.\nDoes not return (no RTS).\n\nInputs:       None\nOutputs:      None (no RTS — jumps to start_game)\nSide Effects: Tape loaded into $0800-$8FFF; game decrypted into $1000-$BFFF;\n              IRQ vector ($0314/$0315) set to $9853; interrupts re-enabled.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "881": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\ndecrypt 1",
-    "896": "First decryption loop: decrypts $5000-$8FFF → $8000-$BFFF (64 pages, downwards)",
-    "920": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\ndecrypt 2",
-    "928": "Second decryption loop: decrypts $0800-$4FFF → $1000-$57FF (72 pages, downwards)",
-    "970": "Initialize loader:\nDisable screen display and normal function keys.\nMap $0328 (STOP vector) to custom handler.",
-    "1004": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nIntercepts the standard KERNAL CHROUT character output routine. If the trigger\nflag at $03FF is non-zero, it routes execution to initialize and run the tape loader.\nOtherwise, it forwards the call to the original KERNAL CHROUT routine.\n\nInputs:  loader_trigger_flag ($03FF) - Trigger flag\nOutputs: None\nSide Effects: Starts the loader if trigger is set; otherwise prints character.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "1012": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nVerifies that the loading and decryption completed without any Kernal status\nerrors. If no errors are present, it jumps to the decrypted game's entry point\nat $1800. Otherwise, it jumps to the error reset handler.\n\nInputs:  status_word ($90) - Kernal I/O status word\nOutputs: None (does not return)\nSide Effects: Jumps to game entry point at $1800 on success, or reboots on error.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+  "annotations": {
+    "@001a": {
+      "user_side_comment": "Call KERNAL tape block read routine",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nPerforms the tape load operation by calling the Kernal tape read block routine\n($F4A5). After reading, it checks the Kernal I/O status word ($90). If any\nerror status bits (excluding bit 6) are set, it branches to the error handler.\n\nInputs:  ptr_load_addr_lo/ptr_load_addr_hi ($C3/$C4) - Tape load address\nOutputs: None\nSide Effects: Reads tape block into memory. If read fails, triggers error_reset.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@001d": {
+      "user_side_comment": "Load KERNAL I/O status byte"
+    },
+    "@001f": {
+      "user_side_comment": "Mask out bit 6 (verify/EOF/timeout)"
+    },
+    "@0021": {
+      "user_side_comment": "Branch if any other error bit is set"
+    },
+    "@0023": {
+      "user_side_comment": "Return on successful read"
+    },
+    "@0027": {
+      "user_side_comment": "Invalidate C64 cartridge magic byte (\"CBM80\" at $8004)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nHandles tape loading/verification errors.\nDecrements the cartridge magic byte ($8004) to invalidate any cartridge\nautostart, then triggers a standard Kernal system reset to safely reboot the C64.\n\nInputs:  None\nOutputs: None (does not return)\nSide Effects: Cartridge magic byte at $8004 is decremented; system reboots.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@002a": {
+      "user_side_comment": "Perform system hard reset via KERNAL vector"
+    },
+    "@002d": {
+      "user_side_comment": "Restore KERNAL CHROUT vector (high byte)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRestores the CHROUT vector, loads the game from tape, then decrypts and\nrelocates it in two passes:\n  Pass 1: $5000-$8FFF → $8000-$BFFF  (64 pages, key: SBC $58 / EOR $53)\n  Pass 2: $0800-$4FFF → $1000-$57FF  (72 pages, key: SBC $52 / EOR $4F)\nAfter decryption, sets the IRQ vector to $9853 and jumps to start_game.\nDoes not return (no RTS).\n\nInputs:       None\nOutputs:      None (no RTS — jumps to start_game)\nSide Effects: Tape loaded into $0800-$8FFF; game decrypted into $1000-$BFFF;\n              IRQ vector ($0314/$0315) set to $9853; interrupts re-enabled.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
+      "immediate_format": {
+        "HighByte": 61898
+      }
+    },
+    "@002f": {
+      "user_side_comment": "Store in vector high byte"
+    },
+    "@0032": {
+      "user_side_comment": "Restore KERNAL CHROUT vector (low byte)",
+      "immediate_format": {
+        "LowByte": 61898
+      }
+    },
+    "@0034": {
+      "user_side_comment": "Store in vector low byte"
+    },
+    "@0037": {
+      "user_side_comment": "Set logical file number to 1"
+    },
+    "@0039": {
+      "user_side_comment": "Set device number to 1 (cassette)"
+    },
+    "@003a": {
+      "user_side_comment": "Set secondary address to 0 (load)"
+    },
+    "@003c": {
+      "user_side_comment": "Call KERNAL SETLFS"
+    },
+    "@003f": {
+      "user_side_comment": "Set filename length to 0 (load next block)"
+    },
+    "@0041": {
+      "user_side_comment": "Set MSGFLG to 0 (suppress loading messages)"
+    },
+    "@0043": {
+      "user_side_comment": "Set loading address low byte ($00)"
+    },
+    "@0045": {
+      "user_side_comment": "Set loading address high byte ($08)"
+    },
+    "@0047": {
+      "user_side_comment": "Set KERNAL tape load address to $0800"
+    },
+    "@0049": {
+      "user_side_comment": "Clear accumulator"
+    },
+    "@004a": {
+      "user_side_comment": "Trigger tape read block"
+    },
+    "@004d": {
+      "user_side_comment": "Disable interrupts during decryption",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\ndecrypt 1"
+    },
+    "@004e": {
+      "user_side_comment": "Set Pass 1 destination high byte ($BF)",
+      "immediate_format": {
+        "HighByte": 48896
+      }
+    },
+    "@0050": {
+      "user_side_comment": "Store in destination pointer high byte"
+    },
+    "@0052": {
+      "user_side_comment": "Set Pass 1 source high byte ($8F)",
+      "immediate_format": {
+        "HighByte": 36608
+      }
+    },
+    "@0054": {
+      "user_side_comment": "Store in source pointer high byte"
+    },
+    "@0056": {
+      "user_side_comment": "Initialize index Y"
+    },
+    "@0058": {
+      "user_side_comment": "Clear source pointer low byte"
+    },
+    "@005a": {
+      "user_side_comment": "Clear destination pointer low byte"
+    },
+    "@005c": {
+      "user_side_comment": "Load encrypted byte from source",
+      "user_line_comment": "First decryption loop: decrypts $5000-$8FFF → $8000-$BFFF (64 pages, downwards)"
+    },
+    "@005e": {
+      "user_side_comment": "Prepare carry for subtraction"
+    },
+    "@005f": {
+      "user_side_comment": "Subtract key 1 constant ($58)"
+    },
+    "@0062": {
+      "user_side_comment": "EOR with key 1 constant ($53)"
+    },
+    "@0065": {
+      "user_side_comment": "Store decrypted byte in destination"
+    },
+    "@0067": {
+      "user_side_comment": "Increment index Y"
+    },
+    "@0068": {
+      "user_side_comment": "Loop for 256 bytes per page"
+    },
+    "@006a": {
+      "user_side_comment": "Decrement destination page"
+    },
+    "@006c": {
+      "user_side_comment": "Decrement source page"
+    },
+    "@006e": {
+      "user_side_comment": "Load current destination page"
+    },
+    "@0070": {
+      "user_side_comment": "Check if Pass 1 is complete ($7F)"
+    },
+    "@0072": {
+      "user_side_comment": "Loop if not done"
+    },
+    "@0074": {
+      "user_side_comment": "Set Pass 2 destination high byte ($57)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\ndecrypt 2",
+      "immediate_format": {
+        "HighByte": 22272
+      }
+    },
+    "@0076": {
+      "user_side_comment": "Store in destination pointer high byte"
+    },
+    "@0078": {
+      "user_side_comment": "Set Pass 2 source high byte ($4F)",
+      "immediate_format": {
+        "HighByte": 20224
+      }
+    },
+    "@007a": {
+      "user_side_comment": "Store in source pointer high byte"
+    },
+    "@007c": {
+      "user_side_comment": "Load encrypted byte from source",
+      "user_line_comment": "Second decryption loop: decrypts $0800-$4FFF → $1000-$57FF (72 pages, downwards)"
+    },
+    "@007e": {
+      "user_side_comment": "Prepare carry for subtraction"
+    },
+    "@007f": {
+      "user_side_comment": "Subtract key 2 constant ($52)"
+    },
+    "@0082": {
+      "user_side_comment": "EOR with key 2 constant ($4F)"
+    },
+    "@0085": {
+      "user_side_comment": "Store decrypted byte in destination"
+    },
+    "@0087": {
+      "user_side_comment": "Increment index Y"
+    },
+    "@0088": {
+      "user_side_comment": "Loop for 256 bytes per page"
+    },
+    "@008a": {
+      "user_side_comment": "Decrement destination page"
+    },
+    "@008c": {
+      "user_side_comment": "Decrement source page"
+    },
+    "@008e": {
+      "user_side_comment": "Load current destination page"
+    },
+    "@0090": {
+      "user_side_comment": "Check if Pass 2 is complete ($0F)"
+    },
+    "@0092": {
+      "user_side_comment": "Loop if not done"
+    },
+    "@0094": {
+      "user_side_comment": "Set game IRQ handler low byte ($53)"
+    },
+    "@0096": {
+      "user_side_comment": "Store in hardware IRQ vector high byte ($0315)"
+    },
+    "@0099": {
+      "user_side_comment": "Set game IRQ handler high byte ($98)"
+    },
+    "@009b": {
+      "user_side_comment": "Store in hardware IRQ vector low byte ($0314)"
+    },
+    "@009e": {
+      "user_side_comment": "Re-enable interrupts"
+    },
+    "@009f": {
+      "user_side_comment": "Jump to game startup routine"
+    },
+    "@00a6": {
+      "user_side_comment": "No-op entry point",
+      "user_line_comment": "Initialize loader:\nDisable screen display and normal function keys.\nMap $0328 (STOP vector) to custom handler."
+    },
+    "@00a7": {
+      "user_side_comment": "Load new tape buffer address low byte ($00)"
+    },
+    "@00a9": {
+      "user_side_comment": "Set tape buffer low byte ($B2)"
+    },
+    "@00ab": {
+      "user_side_comment": "Load new tape buffer address high byte ($90)"
+    },
+    "@00ad": {
+      "user_side_comment": "Set tape buffer high byte ($B3 to point to $9000)"
+    },
+    "@00af": {
+      "user_side_comment": "Disable C64 Shift/C= key switches ($80)"
+    },
+    "@00b1": {
+      "user_side_comment": "Store in KERNAL keyboard switch flag ($0291)"
+    },
+    "@00b4": {
+      "user_side_comment": "Set low byte of custom STOP vector ($E5)"
+    },
+    "@00b6": {
+      "user_side_comment": "Store in ISTOP vector low byte ($0328)"
+    },
+    "@00b9": {
+      "user_side_comment": "Set high byte of custom STOP vector ($03)"
+    },
+    "@00bb": {
+      "user_side_comment": "Store in ISTOP vector high byte ($0329)"
+    },
+    "@00be": {
+      "user_side_comment": "Jump to loader routine"
+    },
+    "@00c1": {
+      "user_side_comment": "Force STOP key pressed state ($FF)"
+    },
+    "@00c3": {
+      "user_side_comment": "Store in STOP flag ($91)"
+    },
+    "@00c5": {
+      "user_side_comment": "Forward to KERNAL STOP handler"
+    },
+    "@00c8": {
+      "user_side_comment": "Load loader trigger flag",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nIntercepts the standard KERNAL CHROUT character output routine. If the trigger\nflag at $03FF is non-zero, it routes execution to initialize and run the tape loader.\nOtherwise, it forwards the call to the original KERNAL CHROUT routine.\n\nInputs:  loader_trigger_flag ($03FF) - Trigger flag\nOutputs: None\nSide Effects: Starts the loader if trigger is set; otherwise prints character.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@00cb": {
+      "user_side_comment": "If set, trigger loader initialization"
+    },
+    "@00cd": {
+      "user_side_comment": "Otherwise, forward to KERNAL CHROUT"
+    },
+    "@00d0": {
+      "user_side_comment": "Load KERNAL I/O status byte",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nVerifies that the loading and decryption completed without any Kernal status\nerrors. If no errors are present, it jumps to the decrypted game's entry point\nat $1800. Otherwise, it jumps to the error reset handler.\n\nInputs:  status_word ($90) - Kernal I/O status word\nOutputs: None (does not return)\nSide Effects: Jumps to game entry point at $1800 on success, or reboots on error.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@00d2": {
+      "user_side_comment": "Mask out bit 6"
+    },
+    "@00d4": {
+      "user_side_comment": "Branch to error handler on read error"
+    },
+    "@00d6": {
+      "user_side_comment": "No errors! Start game at $1800"
+    },
+    "@00d9": {
+      "user_side_comment": "Jump to error handler"
+    }
   },
   "settings": {
     "all_labels": true,
@@ -425,41 +615,21 @@
     "fill_run_threshold": 8,
     "exclude_well_known_labels": true
   },
-  "immediate_value_formats": {
-    "849": {
-      "HighByte": 61898
-    },
-    "854": {
-      "LowByte": 61898
-    },
-    "882": {
-      "HighByte": 48896
-    },
-    "886": {
-      "HighByte": 36608
-    },
-    "920": {
-      "HighByte": 22272
-    },
-    "924": {
-      "HighByte": 20224
-    }
-  },
-  "bookmarks": {},
-  "cursor_address": 997,
-  "hex_dump_cursor_address": 992,
-  "sprites_cursor_address": 1152,
+  "cursor_address": 859,
+  "cursor_offset": 55,
+  "hex_dump_cursor_address": 856,
+  "hex_dump_cursor_offset": 52,
+  "sprites_cursor_address": 768,
+  "right_pane_visible": "HexDump8",
   "charset_cursor_address": 0,
-  "right_pane_visible": "HexDump16",
+  "bitmap_cursor_address": 0,
   "sprite_multicolor_mode": false,
   "charset_multicolor_mode": false,
-  "bitmap_cursor_address": 49152,
   "bitmap_multicolor_mode": false,
   "hexdump_view_mode": "ScreencodeShifted",
   "splitters": [],
-  "blocks_view_cursor": 0,
-  "scopes": {},
+  "blocks_view_cursor": 2,
   "enums": {},
-  "enum_usages": {},
-  "user_excluded_addresses": []
+  "user_excluded_addresses": [],
+  "import_profile": "Standard"
 }

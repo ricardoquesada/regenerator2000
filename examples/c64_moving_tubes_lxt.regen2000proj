@@ -1,6 +1,20 @@
 {
-  "version": 1,
+  "version": 2,
   "origin": 2048,
+  "address_regions": [
+    {
+      "id": 1,
+      "file_start": 6624,
+      "file_end": 6651,
+      "kind": {
+        "Relocated": {
+          "runtime_origin": 832
+        }
+      },
+      "disallow_inward": false,
+      "disallow_outward": false
+    }
+  ],
   "raw_data_base64": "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",
   "blocks": [
     {
@@ -137,2107 +151,2107 @@
     }
   ],
   "labels": {
-    "1": [
-      {
-        "name": "CPU_PORT",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "198": [
-      {
-        "name": "KEY_BUF_COUNT",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "251": [
-      {
-        "name": "music_ptr_lo",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "252": [
-      {
-        "name": "music_ptr_hi",
-        "label_type": "ZeroPageAbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "646": [
-      {
-        "name": "CHAR_COLOR",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "788": [
-      {
-        "name": "IRQ_VECTOR_LO",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "789": [
-      {
-        "name": "IRQ_VECTOR_HI",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "792": [
-      {
-        "name": "NMI_VECTOR_LO",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "832": [
-      {
-        "name": "exit_stub_buffer",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "836": [
-      {
-        "name": "exit_stub_source_hi",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "839": [
-      {
-        "name": "exit_stub_dest_hi",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "1024": [
-      {
-        "name": "SCREEN_RAM",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1064": [
-      {
-        "name": "SCREEN_RAM_R1C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1104": [
-      {
-        "name": "SCREEN_RAM_R2C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1143": [
-      {
-        "name": "SCREEN_RAM_R2C39",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1303": [
-      {
-        "name": "SCREEN_RAM_R6C39",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1464": [
-      {
-        "name": "SCREEN_RAM_R11C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1504": [
-      {
-        "name": "SCREEN_RAM_R12C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1544": [
-      {
-        "name": "SCREEN_RAM_R13C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1567": [
-      {
-        "name": "SCREEN_RAM_R13C23",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1568": [
-      {
-        "name": "SCREEN_RAM_R13C24",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1583": [
-      {
-        "name": "SCREEN_RAM_R13C39",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1584": [
-      {
-        "name": "SCREEN_RAM_R14C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1624": [
-      {
-        "name": "SCREEN_RAM_R15C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1703": [
-      {
-        "name": "SCREEN_RAM_R16C39",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "1743": [
-      {
-        "name": "SCREEN_RAM_R17C39",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "1783": [
-      {
-        "name": "SCREEN_RAM_R18C39",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "1823": [
-      {
-        "name": "SCREEN_RAM_R19C39",
-        "label_type": "AbsoluteAddress",
-        "kind": "User"
-      }
-    ],
-    "1824": [
-      {
-        "name": "SCREEN_RAM_R20C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1864": [
-      {
-        "name": "SCREEN_RAM_R21C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1904": [
-      {
-        "name": "SCREEN_RAM_R22C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "1944": [
-      {
-        "name": "SCREEN_RAM_R23C0",
-        "label_type": "Field",
-        "kind": "User"
-      }
-    ],
-    "2048": [
+    "@0000": [
       {
         "name": "charset_data",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "2049": [
+    "@0001": [
       {
         "name": "BASIC_START",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "3271": [
+    "@04c7": [
       {
         "name": "logo_rows_0_3",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "3431": [
+    "@0567": [
       {
         "name": "logo_rows_4_7",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "3592": [
+    "@0608": [
       {
         "name": "update_scroller_and_tubes",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3593": [
+    "@0609": [
       {
         "name": "top_tube_sine_phase",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3605": [
+    "@0615": [
       {
         "name": "fill_top_tube_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3625": [
+    "@0629": [
       {
         "name": "mid_tube_sine_phase",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3637": [
+    "@0635": [
       {
         "name": "fill_mid_tube_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3657": [
+    "@0649": [
       {
         "name": "bot_tube_sine_phase",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3669": [
+    "@0655": [
       {
         "name": "fill_bot_tube_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3690": [
+    "@066a": [
       {
         "name": "rotate_scroller_star_0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3725": [
+    "@068d": [
       {
         "name": "scroll_text_left",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3738": [
+    "@069a": [
       {
         "name": "scroller_char_width_ctr",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3745": [
+    "@06a1": [
       {
         "name": "scroller_font_idx",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3749": [
+    "@06a5": [
       {
         "name": "fetch_next_char",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3750": [
+    "@06a6": [
       {
         "name": "scroller_text_ptr_lo",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3751": [
+    "@06a7": [
       {
         "name": "scroller_text_ptr_hi",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "3766": [
+    "@06b6": [
       {
         "name": "decode_char",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3794": [
+    "@06d2": [
       {
         "name": "render_char_column",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3819": [
+    "@06eb": [
       {
         "name": "rotate_scroller_star_1_x2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3822": [
+    "@06ee": [
       {
         "name": "rotate_scroller_star_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "3904": [
+    "@0740": [
       {
         "name": "sine_table",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4080": [
+    "@07f0": [
       {
         "name": "scroller_star_char_0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4088": [
+    "@07f8": [
       {
         "name": "scroller_star_char_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4096": [
+    "@0800": [
       {
         "name": "sid_init",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4099": [
+    "@0803": [
       {
         "name": "sid_play",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4102": [
+    "@0806": [
       {
         "name": "voice_active",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4105": [
+    "@0809": [
       {
         "name": "sid_volume",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4106": [
+    "@080a": [
       {
         "name": "sid_filter_route",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4107": [
+    "@080b": [
       {
         "name": "temp_byte",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4108": [
+    "@080c": [
       {
         "name": "voice_freq_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4111": [
+    "@080f": [
       {
         "name": "voice_freq_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4116": [
+    "@0814": [
       {
         "name": "voice_note",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4119": [
+    "@0817": [
       {
         "name": "voice_transpose",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4122": [
+    "@081a": [
       {
         "name": "voice_gate_mask",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4125": [
+    "@081d": [
       {
         "name": "voice_instr_idx",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4128": [
+    "@0820": [
       {
         "name": "txt_sid_credits",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4160": [
+    "@0840": [
       {
         "name": "sid_init_voices",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4316": [
+    "@08dc": [
       {
         "name": "sid_player_main",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4324": [
+    "@08e4": [
       {
         "name": "voice_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4332": [
+    "@08ec": [
       {
         "name": "check_tempo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4356": [
+    "@0904": [
       {
         "name": "dec_speed_ctr",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4362": [
+    "@090a": [
       {
         "name": "advance_pattern",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4403": [
+    "@0933": [
       {
         "name": "lookup_pattern_ptr",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4414": [
+    "@093e": [
       {
         "name": "parse_pattern_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4449": [
+    "@0961": [
       {
         "name": "cmd_tie",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4452": [
+    "@0964": [
       {
         "name": "set_gate_on",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4460": [
+    "@096c": [
       {
         "name": "cmd_rest",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4489": [
+    "@0989": [
       {
         "name": "advance_and_done",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4492": [
+    "@098c": [
       {
         "name": "cmd_control",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4524": [
+    "@09ac": [
       {
         "name": "ctrl_instrument",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4535": [
+    "@09b7": [
       {
         "name": "next_pattern_byte",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4540": [
+    "@09bc": [
       {
         "name": "ctrl_effect",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4596": [
+    "@09f4": [
       {
         "name": "effect_portamento",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4662": [
+    "@0a36": [
       {
         "name": "effect_release",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4681": [
+    "@0a49": [
       {
         "name": "effect_arpeggio",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4706": [
+    "@0a62": [
       {
         "name": "advance_pat_pos",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4763": [
+    "@0a9b": [
       {
         "name": "check_pat_marker",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4781": [
+    "@0aad": [
       {
         "name": "check_tie_flag",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4814": [
+    "@0ace": [
       {
         "name": "trigger_note",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4832": [
+    "@0ae0": [
       {
         "name": "load_instrument",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4877": [
+    "@0b0d": [
       {
         "name": "setup_filter_route",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "4971": [
+    "@0b6b": [
       {
         "name": "write_adsr_gate",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5003": [
+    "@0b8b": [
       {
         "name": "process_effects",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5014": [
+    "@0b96": [
       {
         "name": "update_pwm_params",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5088": [
+    "@0be0": [
       {
         "name": "apply_pwm",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5118": [
+    "@0bfe": [
       {
         "name": "pwm_subtract",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5141": [
+    "@0c15": [
       {
         "name": "pwm_flip_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5160": [
+    "@0c28": [
       {
         "name": "update_filter",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5238": [
+    "@0c76": [
       {
         "name": "apply_filter",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5260": [
+    "@0c8c": [
       {
         "name": "filter_subtract",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5275": [
+    "@0c9b": [
       {
         "name": "filter_flip_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5283": [
+    "@0ca3": [
       {
         "name": "process_arpeggio",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5322": [
+    "@0cca": [
       {
         "name": "arpeggio_relative",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5352": [
+    "@0ce8": [
       {
         "name": "calc_note_freq",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5363": [
+    "@0cf3": [
       {
         "name": "lookup_freq",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5385": [
+    "@0d09": [
       {
         "name": "process_vibrato",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5429": [
+    "@0d35": [
       {
         "name": "vib_subtract",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5448": [
+    "@0d48": [
       {
         "name": "apply_vib_to_freq",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5475": [
+    "@0d63": [
       {
         "name": "calc_portamento",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5511": [
+    "@0d87": [
       {
         "name": "divide_interval",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5523": [
+    "@0d93": [
       {
         "name": "update_vib_period",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5542": [
+    "@0da6": [
       {
         "name": "apply_vibrato",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5569": [
+    "@0dc1": [
       {
         "name": "vibrato_sub",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5588": [
+    "@0dd4": [
       {
         "name": "add_vib_to_freq",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5617": [
+    "@0df1": [
       {
         "name": "write_sid_regs",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5659": [
+    "@0e1b": [
       {
         "name": "next_voice",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5665": [
+    "@0e21": [
       {
         "name": "player_exit",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5672": [
+    "@0e28": [
       {
         "name": "sid_freq_table",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5673": [
+    "@0e29": [
       {
         "name": "sid_freq_table_hi",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "5674": [
+    "@0e2a": [
       {
         "name": "sid_freq_table_hi_plus_1",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "5675": [
+    "@0e2b": [
       {
         "name": "sid_freq_table_hi_plus_2",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "5864": [
+    "@0ee8": [
       {
         "name": "temp_interval",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5865": [
+    "@0ee9": [
       {
         "name": "voice_pat_ptr_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5868": [
+    "@0eec": [
       {
         "name": "voice_pat_ptr_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5871": [
+    "@0eef": [
       {
         "name": "voice_loop_ptr_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5874": [
+    "@0ef2": [
       {
         "name": "voice_loop_ptr_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5877": [
+    "@0ef5": [
       {
         "name": "voice_filter_bit",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5880": [
+    "@0ef8": [
       {
         "name": "voice_filter_mask",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5883": [
+    "@0efb": [
       {
         "name": "voice_sid_offset",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5886": [
+    "@0efe": [
       {
         "name": "voice_tie_flag",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5889": [
+    "@0f01": [
       {
         "name": "voice_porta_mode",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5892": [
+    "@0f04": [
       {
         "name": "voice_vibrato_en",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5895": [
+    "@0f07": [
       {
         "name": "voice_release_tick",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5898": [
+    "@0f0a": [
       {
         "name": "voice_waveform_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5899": [
+    "@0f0b": [
       {
         "name": "voice_waveform_2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5900": [
+    "@0f0c": [
       {
         "name": "voice_waveform_3",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5901": [
+    "@0f0d": [
       {
         "name": "voice_pat_pos",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5904": [
+    "@0f10": [
       {
         "name": "voice_rel_adsr",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5907": [
+    "@0f13": [
       {
         "name": "voice_speed_val",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5910": [
+    "@0f16": [
       {
         "name": "voice_speed_ctr",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5911": [
+    "@0f17": [
       {
         "name": "sid_unused_1717",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "5912": [
+    "@0f18": [
       {
         "name": "sid_unused_1718",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "5913": [
+    "@0f19": [
       {
         "name": "voice_vib_period_ctr",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5916": [
+    "@0f1c": [
       {
         "name": "voice_vib_period",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5919": [
+    "@0f1f": [
       {
         "name": "voice_vib_depth_inc",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5922": [
+    "@0f22": [
       {
         "name": "voice_vib_accum",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5925": [
+    "@0f25": [
       {
         "name": "voice_vib_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5928": [
+    "@0f28": [
       {
         "name": "voice_vib_offset_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5931": [
+    "@0f2b": [
       {
         "name": "voice_vib_offset_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5934": [
+    "@0f2e": [
       {
         "name": "voice_vib_rate_div",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5937": [
+    "@0f31": [
       {
         "name": "voice_pwm_min_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5940": [
+    "@0f34": [
       {
         "name": "voice_pwm_max_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5943": [
+    "@0f37": [
       {
         "name": "voice_pwm_step",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5946": [
+    "@0f3a": [
       {
         "name": "voice_pwm_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5949": [
+    "@0f3d": [
       {
         "name": "voice_pwm_tbl_idx",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5952": [
+    "@0f40": [
       {
         "name": "voice_pwm_delay",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5955": [
+    "@0f43": [
       {
         "name": "voice_pulse_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5958": [
+    "@0f46": [
       {
         "name": "voice_pulse_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5961": [
+    "@0f49": [
       {
         "name": "filter_min",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5962": [
+    "@0f4a": [
       {
         "name": "filter_max",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5963": [
+    "@0f4b": [
       {
         "name": "filter_step",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5964": [
+    "@0f4c": [
       {
         "name": "filter_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5965": [
+    "@0f4d": [
       {
         "name": "filter_tbl_idx",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5966": [
+    "@0f4e": [
       {
         "name": "filter_delay",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5967": [
+    "@0f4f": [
       {
         "name": "filter_cutoff",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5968": [
+    "@0f50": [
       {
         "name": "voice_arp_pos",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5971": [
+    "@0f53": [
       {
         "name": "voice_vib_delta_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5974": [
+    "@0f56": [
       {
         "name": "voice_vib_delta_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5977": [
+    "@0f59": [
       {
         "name": "voice_vib_sub_dir",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5980": [
+    "@0f5c": [
       {
         "name": "voice_vib_sub_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5983": [
+    "@0f5f": [
       {
         "name": "voice_vib_sub_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5986": [
+    "@0f62": [
       {
         "name": "voice_finetune",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "5989": [
+    "@0f65": [
       {
         "name": "speed_lookup",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6011": [
+    "@0f7b": [
       {
         "name": "song_pattern_ptr_table",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "6012": [
+    "@0f7c": [
       {
         "name": "song_pattern_ptr_table_hi",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "6013": [
+    "@0f7d": [
       {
         "name": "song_loop_ptr_table_lo",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "6014": [
+    "@0f7e": [
       {
         "name": "song_loop_ptr_table_hi",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "6027": [
+    "@0f8b": [
       {
         "name": "arp_sequence",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6127": [
+    "@0fef": [
       {
         "name": "waveform_data",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6227": [
+    "@1053": [
       {
         "name": "instr_filter_minmax",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6228": [
+    "@1054": [
       {
         "name": "instr_filter_step",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6229": [
+    "@1055": [
       {
         "name": "instr_filter_ctrl",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6230": [
+    "@1056": [
       {
         "name": "instr_filter_cutoff",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6262": [
+    "@1076": [
       {
         "name": "instr_pwm_minmax",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6263": [
+    "@1077": [
       {
         "name": "instr_pwm_step",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6264": [
+    "@1078": [
       {
         "name": "instr_pwm_ctrl",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6265": [
+    "@1079": [
       {
         "name": "instr_pwm_pulse_init",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6297": [
+    "@1099": [
       {
         "name": "instr_adsr_atk_dec",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6298": [
+    "@109a": [
       {
         "name": "instr_adsr_sus_rel",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6299": [
+    "@109b": [
       {
         "name": "instr_arp_enable",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6300": [
+    "@109c": [
       {
         "name": "instr_filter_route",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6301": [
+    "@109d": [
       {
         "name": "instr_filter_tbl_start",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6302": [
+    "@109e": [
       {
         "name": "instr_pwm_tbl_start",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6303": [
+    "@109f": [
       {
         "name": "instr_arp_loop_pos",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6304": [
+    "@10a0": [
       {
         "name": "instr_arp_restart_pos",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6465": [
+    "@1141": [
       {
         "name": "effect_cmd_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6466": [
+    "@1142": [
       {
         "name": "effect_cmd_2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6481": [
+    "@1151": [
       {
         "name": "song_order_loop_v0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6484": [
+    "@1154": [
       {
         "name": "song_order_v0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6558": [
+    "@119e": [
       {
         "name": "song_order_loop_v1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6561": [
+    "@11a1": [
       {
         "name": "song_order_v1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6615": [
+    "@11d7": [
       {
         "name": "song_order_loop_v2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6618": [
+    "@11da": [
       {
         "name": "song_order_v2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6678": [
+    "@1216": [
       {
         "name": "song_ptr_lo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6714": [
+    "@123a": [
       {
         "name": "song_ptr_hi",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6750": [
+    "@125e": [
       {
         "name": "pat_00",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6756": [
+    "@1264": [
       {
         "name": "pat_01",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6820": [
+    "@12a4": [
       {
         "name": "pat_02",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6906": [
+    "@12fa": [
       {
         "name": "pat_03",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "6979": [
+    "@1343": [
       {
         "name": "pat_04",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7039": [
+    "@137f": [
       {
         "name": "pat_05",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7123": [
+    "@13d3": [
       {
         "name": "pat_06",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7196": [
+    "@141c": [
       {
         "name": "pat_07",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7259": [
+    "@145b": [
       {
         "name": "pat_08",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7324": [
+    "@149c": [
       {
         "name": "pat_09",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7349": [
+    "@14b5": [
       {
         "name": "pat_10",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7360": [
+    "@14c0": [
       {
         "name": "pat_11",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7374": [
+    "@14ce": [
       {
         "name": "pat_12",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7458": [
+    "@1522": [
       {
         "name": "pat_13",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7541": [
+    "@1575": [
       {
         "name": "pat_14",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7624": [
+    "@15c8": [
       {
         "name": "pat_15",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7675": [
+    "@15fb": [
       {
         "name": "pat_16",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7698": [
+    "@1612": [
       {
         "name": "pat_17",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7726": [
+    "@162e": [
       {
         "name": "pat_18",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7760": [
+    "@1650": [
       {
         "name": "pat_19",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7824": [
+    "@1690": [
       {
         "name": "pat_20",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "7911": [
+    "@16e7": [
       {
         "name": "pat_21",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8000": [
+    "@1740": [
       {
         "name": "pat_22",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8073": [
+    "@1789": [
       {
         "name": "pat_23",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8126": [
+    "@17be": [
       {
         "name": "pat_24",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8179": [
+    "@17f3": [
       {
         "name": "pat_25",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8249": [
+    "@1839": [
       {
         "name": "pat_26",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8283": [
+    "@185b": [
       {
         "name": "pat_27",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8319": [
+    "@187f": [
       {
         "name": "pat_28",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8353": [
+    "@18a1": [
       {
         "name": "pat_29",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8389": [
+    "@18c5": [
       {
         "name": "pat_30",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8411": [
+    "@18db": [
       {
         "name": "pat_31",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8440": [
+    "@18f8": [
       {
         "name": "pat_32",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8487": [
+    "@1927": [
       {
         "name": "pat_33",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8550": [
+    "@1966": [
       {
         "name": "pat_34",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8556": [
+    "@196c": [
       {
         "name": "pat_35",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8632": [
+    "@19b8": [
       {
         "name": "txt_credits_exit",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8672": [
+    "@19e0": [
       {
         "name": "cleanup_reloc_0340",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8704": [
+    "@1a00": [
       {
         "name": "sine_scroller_update",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8729": [
+    "@1a19": [
       {
         "name": "raster_irq_frame_start",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8750": [
+    "@1a2e": [
       {
         "name": "patch_irq_fb_scroll",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8797": [
+    "@1a5d": [
       {
         "name": "raster_irq_top_tube",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8815": [
+    "@1a6f": [
       {
         "name": "logo_shimmer_index",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8818": [
+    "@1a72": [
       {
         "name": "logo_shimmer_enable_gate",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8870": [
+    "@1aa6": [
       {
         "name": "raster_irq_upper_logo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8873": [
+    "@1aa9": [
       {
         "name": "logo_bg0_color_upper",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8875": [
+    "@1aab": [
       {
         "name": "logo_bg1_color_upper",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8877": [
+    "@1aad": [
       {
         "name": "logo_bg2_color_upper",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8901": [
+    "@1ac5": [
       {
         "name": "raster_irq_lower_logo",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8904": [
+    "@1ac8": [
       {
         "name": "logo_bg0_color_lower",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8906": [
+    "@1aca": [
       {
         "name": "logo_bg1_color_lower",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8908": [
+    "@1acc": [
       {
         "name": "logo_bg2_color_lower",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8927": [
+    "@1adf": [
       {
         "name": "raster_irq_mid_tube",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8948": [
+    "@1af4": [
       {
         "name": "patch_irq_96_scroll",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "8961": [
+    "@1b01": [
       {
         "name": "raster_irq_mid_tube_ext",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "8987": [
+    "@1b1b": [
       {
         "name": "raster_irq_tube_scroller_gap",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9009": [
+    "@1b31": [
       {
         "name": "raster_irq_upper_scroller",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9012": [
+    "@1b34": [
       {
         "name": "smooth_scroll_phase",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9047": [
+    "@1b57": [
       {
         "name": "raster_irq_lower_scroller",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9076": [
+    "@1b74": [
       {
         "name": "raster_irq_scroller_tube_gap",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9106": [
+    "@1b92": [
       {
         "name": "raster_irq_bottom_tube",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9107": [
+    "@1b93": [
       {
         "name": "patch_irq_e6_scroll",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "9140": [
+    "@1bb4": [
       {
         "name": "raster_irq_frame_end",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9157": [
+    "@1bc5": [
       {
         "name": "irq_hanlder_f8",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9172": [
+    "@1bd4": [
       {
         "name": "tbl_background_color_46_0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9178": [
+    "@1bda": [
       {
         "name": "tbl_background_color_46_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9184": [
+    "@1be0": [
       {
         "name": "tbl_background_color_46_2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9190": [
+    "@1be6": [
       {
         "name": "tbl_background_color_6e_0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9196": [
+    "@1bec": [
       {
         "name": "tbl_background_color_6e_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9202": [
+    "@1bf2": [
       {
         "name": "tbl_background_color_6e_2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9216": [
+    "@1c00": [
       {
         "name": "font_row_0",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9418": [
+    "@1cca": [
       {
         "name": "font_row_1",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9620": [
+    "@1d94": [
       {
         "name": "font_row_2",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "9822": [
+    "@1e5e": [
       {
         "name": "font_row_3",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "10112": [
+    "@1f80": [
       {
         "name": "char_to_font_idx",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "10176": [
+    "@1fc0": [
       {
         "name": "char_col_width",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "11776": [
+    "@2600": [
       {
         "name": "start",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "11921": [
+    "@2691": [
       {
         "name": "main_loop",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "11930": [
+    "@269a": [
       {
         "name": "set_next_irq_state",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "11940": [
+    "@26a4": [
       {
         "name": "wait_frame_or_exit",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "11941": [
+    "@26a5": [
       {
         "name": "frame_sync_tick_ctr",
         "label_type": "AbsoluteAddress",
         "kind": "User"
       }
     ],
-    "11958": [
+    "@26b6": [
       {
         "name": "handle_exit",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "12032": [
+    "@2700": [
       {
         "name": "scroller_txt",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "12315": [
+    "@281b": [
       {
         "name": "padding_zeros",
         "label_type": "UserDefined",
         "kind": "User"
       }
     ],
-    "12800": [
+    "$0001": [
+      {
+        "name": "CPU_PORT",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00c6": [
+      {
+        "name": "KEY_BUF_COUNT",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00fb": [
+      {
+        "name": "music_ptr_lo",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$00fc": [
+      {
+        "name": "music_ptr_hi",
+        "label_type": "ZeroPageAbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0286": [
+      {
+        "name": "CHAR_COLOR",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0314": [
+      {
+        "name": "IRQ_VECTOR_LO",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0315": [
+      {
+        "name": "IRQ_VECTOR_HI",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0318": [
+      {
+        "name": "NMI_VECTOR_LO",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0340": [
+      {
+        "name": "exit_stub_buffer",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0344": [
+      {
+        "name": "exit_stub_source_hi",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0347": [
+      {
+        "name": "exit_stub_dest_hi",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0400": [
+      {
+        "name": "SCREEN_RAM",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0428": [
+      {
+        "name": "SCREEN_RAM_R1C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0450": [
+      {
+        "name": "SCREEN_RAM_R2C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0477": [
+      {
+        "name": "SCREEN_RAM_R2C39",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0517": [
+      {
+        "name": "SCREEN_RAM_R6C39",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$05b8": [
+      {
+        "name": "SCREEN_RAM_R11C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$05e0": [
+      {
+        "name": "SCREEN_RAM_R12C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0608": [
+      {
+        "name": "SCREEN_RAM_R13C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$061f": [
+      {
+        "name": "SCREEN_RAM_R13C23",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0620": [
+      {
+        "name": "SCREEN_RAM_R13C24",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$062f": [
+      {
+        "name": "SCREEN_RAM_R13C39",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0630": [
+      {
+        "name": "SCREEN_RAM_R14C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0658": [
+      {
+        "name": "SCREEN_RAM_R15C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$06a7": [
+      {
+        "name": "SCREEN_RAM_R16C39",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$06cf": [
+      {
+        "name": "SCREEN_RAM_R17C39",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$06f7": [
+      {
+        "name": "SCREEN_RAM_R18C39",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$071f": [
+      {
+        "name": "SCREEN_RAM_R19C39",
+        "label_type": "AbsoluteAddress",
+        "kind": "User"
+      }
+    ],
+    "$0720": [
+      {
+        "name": "SCREEN_RAM_R20C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0748": [
+      {
+        "name": "SCREEN_RAM_R21C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0770": [
+      {
+        "name": "SCREEN_RAM_R22C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$0798": [
+      {
+        "name": "SCREEN_RAM_R23C0",
+        "label_type": "Field",
+        "kind": "User"
+      }
+    ],
+    "$3200": [
       {
         "name": "exit_backup_basic_area",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "55776": [
+    "$d9e0": [
       {
         "name": "COLOR_RAM_R12C0",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "55856": [
+    "$da30": [
       {
         "name": "COLOR_RAM_R14C0",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "55896": [
+    "$da58": [
       {
         "name": "COLOR_RAM_R15C0",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "56096": [
+    "$db20": [
       {
         "name": "COLOR_RAM_R20C0",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "56136": [
+    "$db48": [
       {
         "name": "COLOR_RAM_R21C0",
         "label_type": "Field",
         "kind": "User"
       }
     ],
-    "59953": [
+    "$ea31": [
       {
         "name": "KERNAL_IRQ_HANDLER",
         "label_type": "Pointer",
         "kind": "User"
       }
     ],
-    "65217": [
+    "$fec1": [
       {
         "name": "KERNAL_NMI_HANDLER",
         "label_type": "Pointer",
@@ -2245,370 +2259,1280 @@
       }
     ]
   },
-  "user_side_comments": {
-    "3592": "Sine phase for top tube (self-mod at $0E09)",
-    "3594": "Returns A=fine scroll, Y=coarse offset",
-    "3597": "Save updated sine phase (self-mod)",
-    "3600": "Patch $D016 scroll in irq_handler_fb",
-    "3606": "4-char repeating tile pattern",
-    "3610": "Top row of tube band (screen row 0)",
-    "3615": "Bottom row of tube band (screen row 1)",
-    "3620": "39 columns",
-    "3624": "Sine phase for middle tube (self-mod)",
-    "3632": "Patch $D016 scroll in irq_handler_96",
-    "3642": "Screen row 12",
-    "3647": "Screen row 13",
-    "3656": "Sine phase for bottom tube (self-mod)",
-    "3664": "Patch $D016 scroll in irq_handler_e6",
-    "3674": "Screen row 23",
-    "3679": "Screen row 24",
-    "3690": "clear carry (default: bit 7 = 0)",
-    "3691": "load byte from charset char 254 bitmap",
-    "3694": "bit 7 = 0: carry stays clear; skip sec",
-    "3696": "bit 7 = 1: set carry (mirrors bit shifting out)",
-    "3697": "circular ROL: bits 6..0 → 7..1; old bit 7 (carry) → bit 0",
-    "3698": "write rotated byte back to charset",
-    "3702": "loop until all 8 bytes done",
-    "3711": "Subtract 3 pixels per frame",
-    "3716": "No underflow = skip char fetch",
-    "3718": "Wrap to 0-7 range",
-    "3723": "256-97 = 159  ~ 4 * 40",
-    "3725": "Shift screen row left by 1 char",
-    "3749": "Read next char from scroller_txt",
-    "3752": "Zero = end of message",
-    "3754": "Reset pointer to start of message",
-    "3766": "Mask to 6-bit screen code index",
-    "3777": "Look up column width for this char",
-    "3783": "Look up font bitmap start index",
-    "3789": "$FF = end-of-string marker",
-    "3795": "Font row 0 → screen $06A7",
-    "3800": "Font row 1 → screen $06CF",
-    "3806": "Font row 2 → screen $06F7",
-    "3812": "Font row 3 → screen $071F",
-    "3819": "JSR fall-through: $0EED pushed as return → re-enters rotate_scroller_star_1 below",
-    "3822": "process 8 bytes, X = 7..0",
-    "3824": "carry = 0 by default",
-    "3825": "load byte from charset char 255 bitmap",
-    "3828": "bit 7 = 0: carry stays clear; skip sec",
-    "3830": "bit 7 = 1: carry = 1 (mirrors bit about to shift out)",
-    "3831": "circular ROL: bits 6..0 → 7..1; old bit 7 (carry) → bit 0",
-    "3832": "write rotated byte back to charset",
-    "3836": "loop until all 8 bytes done",
-    "4316": "start with voice 2, count down to 0",
-    "4318": "save ZP pointers used for pattern data",
-    "4324": "check if voice X is active",
-    "4329": "voice inactive, skip",
-    "4332": "speed countdown still running?",
-    "4337": "zero = time for next pattern row",
-    "4339": "reached release tick?",
-    "4342": "not yet, just dec counter",
-    "4344": "clear release tick marker",
-    "4349": "write sustain/release ADSR",
-    "4362": "reload speed into countdown",
-    "4368": "load pattern ptr into $FB/$FC",
-    "4380": "clear tie flag",
-    "4384": "read pattern byte",
-    "4386": "bit7 clear = note index",
-    "4388": "bit7 set = transpose value",
-    "4403": "use as index into song ptr table",
-    "4404": "pattern addr lo",
-    "4409": "pattern addr hi",
-    "4419": "bit7 set = control cmd",
-    "4421": "zero = rest",
-    "4423": "$7E = tie (sustain)",
-    "4427": "store note number",
-    "4449": "inc tie flag, don't retrigger",
-    "4452": "gate mask = $FF (all bits on)",
-    "4460": "inc tie flag (marks rest)",
-    "4466": "gate mask = $FE (gate off)",
-    "4495": "check bits 7-5",
-    "4497": "$80 = speed command",
-    "4507": "bits 0-3 = speed value",
-    "4509": "set speed + repeat counter",
-    "4524": "$A0 = instrument select",
-    "4529": "extract instrument idx (bits 0-4) * 8",
-    "4600": "porta mode = 2 (slide)",
-    "4666": "bits 0-3 = release tick",
-    "4672": "param 2 = sustain/release ADSR",
-    "4714": "$7F = end of pattern",
-    "4747": "$FF = end of song, loop",
-    "4763": "$FE = stop voice",
-    "4817": "ADSR = $00/$0F (instant release)",
-    "4829": "control = $08 (noise, gate off)",
-    "4997": "control = $09 (gate on)",
-    "5003": "PWM delay counter",
-    "5141": "flip PWM direction at bounds",
-    "5275": "flip filter direction at bounds",
-    "5283": "arpeggio enabled for this instr?",
-    "5352": "add base note number",
-    "5356": "* 2 (word index)",
-    "5358": "add transpose offset",
-    "5367": "freq lo from table",
-    "5370": "add finetune offset",
-    "5385": "read waveform ctrl byte from table",
-    "5395": "vibrato enabled?",
-    "5398": "no vibrato, check portamento",
-    "5475": "portamento mode active?",
-    "5480": "note * 2 = word offset",
-    "5485": "freq[note+1] - freq[note]",
-    "5511": "right-shift loop (divide by 2^rate)",
-    "5523": "dec period counter",
-    "5530": "flip vibrato direction",
-    "5542": "direction flag: 0=add, 1=sub",
-    "5588": "freq += vibrato offset",
-    "5659": "next voice (2->1->0)",
-    "5660": "all done when X < 0",
-    "5665": "restore ZP pointers and return",
-    "5672": "C-0 (ref for slide calc)",
-    "5674": "C#0 - start of indexed table (note*2)",
-    "5696": "Octave 1: C-1 to B-1",
-    "5720": "Octave 2: C-2 to B-2",
-    "5744": "Octave 3: C-3 to B-3",
-    "5768": "Octave 4: C-4 to B-4",
-    "5792": "Octave 5: C-5 to B-5",
-    "5816": "Octave 6: C-6 to B-6",
-    "5840": "Octave 7: C-7 to B-7",
-    "8672": "inner loop: copy 256 bytes from current source page to dest page",
-    "8674": "SMC target: hi byte of source address (initially $32 for $3200)",
-    "8677": "SMC target: hi byte of dest address (initially $08 for $0801)",
-    "8680": "256-byte block done; advance source page",
-    "8683": "advance dest page",
-    "8689": "copy next page; loop until source hi wraps $FF→$00",
-    "8691": "restore standard C64 banking: BASIC+KERNAL+I/O visible",
-    "8695": "re-enable interrupts",
-    "8696": "cold-start back to BASIC",
-    "8704": "Advance sine phase",
-    "8705": "Table has 160 entries",
-    "8709": "Wrap to 0 at end of table",
-    "8711": "Read 8-bit sine value (0-255)",
-    "8714": "Save full value for fine scroll extraction",
-    "8715": "Keep bits 7-3 (coarse part)",
-    "8716": "Divide by 8 → coarse offset (0-31)",
-    "8720": "Y = coarse character offset",
-    "8721": "Restore full sine value",
-    "8722": "Keep bits 2-0 (fine scroll 0-7)",
-    "8724": "Invert: VIC scrolls opposite direction",
-    "8726": "Set bit 4 = multicolor mode for $D016",
-    "8729": "restore tube charset ($0800) and screen ($0400) for top of next frame",
-    "8734": "orange/brown tube palette for the top of the next frame",
-    "8749": "self-modified operand: multicolor+38-col; bits 0-2 may carry scroll offset",
-    "8754": "enable display + clear raster bit 8 (lines 0-255 visible)",
-    "8759": "advance SID music driver one frame tick",
-    "8762": "driver-internal SID ctrl byte for voice 0; written to $D404 by sid_play",
-    "8765": "$80 = noise waveform + gate-off; this driver uses it as the note-release sentinel",
-    "8769": "driver-internal SID ctrl byte for voice 1; written to $D40B by sid_play",
-    "8772": "same sentinel check",
-    "8776": "driver-internal SID ctrl byte for voice 2; written to $D412 by sid_play",
-    "8779": "same sentinel check; if none triggered, animation continues its countdown",
-    "8783": "at least one voice is releasing: snap shimmer back to step $02 (mid-fade, not full-bright)",
-    "8785": "self-modifies the LDX #$xx operand at $226E — resets the per-frame countdown for next frame",
-    "8814": "color animation index (0..5); counts down each active frame",
-    "8816": "skips color table update until self-modified to JMP",
-    "8818": "self-modified: file contains $4C (JMP, skips DEX -> frozen). Init writes $2C (BIT, falls through -> active).",
-    "8821": "advance shimmer: step 5→4→3→2→1→0, one per frame (~50Hz)",
-    "8822": "persist: self-modifies the LDX #$xx operand at $226E for the next frame",
-    "8825": "upper logo bg0 color for current animation step",
-    "8831": "upper logo bg1 color for current animation step",
-    "8837": "upper logo bg2 color for current animation step",
-    "8843": "lower logo bg0 color for current animation step",
-    "8849": "lower logo bg1 color for current animation step",
-    "8855": "lower logo bg2 color for current animation step",
-    "8870": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
-    "8872": "self-modified operand (a22A9): bg0 color written by raster_irq_upper_tube from tbl_background_color_46_0",
-    "8874": "self-modified operand (a22AB): bg1 color written by raster_irq_upper_tube from tbl_background_color_46_1",
-    "8876": "self-modified operand (a22AD): bg2 color written by raster_irq_upper_tube from tbl_background_color_46_2",
-    "8887": "multicolor mode on, 38-column (hides left/right border artifacts during color switch)",
-    "8901": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
-    "8903": "self-modified operand (a22C8): bg0 color written by raster_irq_upper_tube from tbl_background_color_6e_0",
-    "8905": "self-modified operand (a22CA): bg1 color written by raster_irq_upper_tube from tbl_background_color_6e_1",
-    "8907": "self-modified operand (a22CC): bg2 color written by raster_irq_upper_tube from tbl_background_color_6e_2",
-    "8909": "no $D016 write here — inherits multicolor+38-col mode from raster_irq_upper_logo",
-    "8927": "restore tube charset/screen layout (was $2800 logo charset during logo region)",
-    "8932": "fixed orange/brown tube palette (not animated, unlike logo region)",
-    "8947": "self-modified operand (a22F4): scroll offset written by update_scroller_and_tubes via sine_scroller_update (phase at a0E29)",
-    "8961": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
-    "8963": "same orange/brown palette as raster_irq_mid_tube — no $D016/$D018 change needed",
-    "8989": "cycle-accurate delay: ensures VIC writes land on the correct scanline",
-    "8992": "black bg0 = thin separator line between tube and scroller",
-    "8995": "clear multicolor bit, stay in 38-col mode for the gap row",
-    "9009": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
-    "9011": "dual-purpose: self-mod operand AND scroll phase storage; patched by update_scroller_and_tubes (-3px/frame)",
-    "9013": "force multicolor bit on; bits 0-2 carry pixel scroll offset from smooth_scroll_phase",
-    "9018": "switch to scroller/logo charset at $2800; reused for both logo and scroller text",
-    "9023": "fixed blue/cyan palette matching upper Laxity logo for visual continuity",
-    "9047": "3-iteration busy-loop for cycle-accurate raster split timing",
-    "9049": "busy-loop delay: 3 iterations to align scroller raster split",
-    "9052": "warm yellow/red palette — mirrors lower Laxity logo colors for visual symmetry",
-    "9058": "no $D016/$D018 write — inherits charset ($2800) and scroll phase from raster_irq_upper_scroller; text rows move in lockstep",
-    "9076": "2-iteration busy-loop for cycle-accurate raster split timing",
-    "9081": "extra 2-cycle NOP pad (vs. raster_irq_tube_scroller_gap) for scanline alignment at $D6",
-    "9082": "clear multicolor bit, revert to hi-res 38-col for bottom tube region",
-    "9087": "restore tube charset at $0800 and screen at $0400 (away from scroller charset $2800)",
-    "9092": "black bg0 = thin separator line between scroller and bottom tube",
-    "9106": "self-modified operand (a2393): scroll offset written by update_scroller_and_tubes via sine_scroller_update (phase at a0E49)",
-    "9111": "2-cycle NOP padding to fine-tune palette write timing at scanline $E6",
-    "9113": "warm orange/red tube palette (independent phase gives staggered motion vs. mid tube)",
-    "9128": "sole writer of frame-sync counter; gates all per-frame updates in wait_frame_or_exit",
-    "9131": "bump frame-sync counter; polled by wait_frame_or_exit in main loop",
-    "9140": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
-    "9142": "same palette as raster_irq_upper_tube for visual continuity at frame wrap",
-    "9157": "shared epilogue entry point (also called directly by init at $2E6C); no JMP above — fall-through from raster_irq_frame_end",
-    "9166": "acknowledge VIC IRQ and exit via KERNAL return ($EA7E: pop A/X/Y, RTI)",
-    "9169": "clear intr flags, pop y, pop x, pop a, rti",
-    "9172": ";",
-    "9173": ";",
-    "9174": ";",
-    "9175": ";",
-    "9176": ";",
-    "9177": ";",
-    "9178": ";",
-    "9179": ";",
-    "9180": ";",
-    "9181": ";",
-    "9182": ";",
-    "9183": ";",
-    "9184": ";",
-    "9185": ";",
-    "9186": ";",
-    "9187": ";",
-    "9188": ";",
-    "9189": ";",
-    "9190": ";",
-    "9191": ";",
-    "9192": ";",
-    "9193": ";",
-    "9194": ";",
-    "9195": ";",
-    "9196": ";",
-    "9197": ";",
-    "9198": ";",
-    "9199": ";",
-    "9200": ";",
-    "9201": ";",
-    "9202": ";",
-    "9203": ";",
-    "9204": ";",
-    "9205": ";",
-    "9206": ";",
-    "9207": ";",
-    "11776": "disable interrupts for safe hardware setup",
-    "11779": "blank screen during init to prevent visual glitches",
-    "11782": "black border",
-    "11785": "dark gray background",
-    "11790": "sync KERNAL background color shadow register",
-    "11793": "clear screen RAM via KERNAL routine",
-    "11796": "disable NMI (Restore key) to prevent unwanted resets",
-    "11801": "loop 1: 161 bytes; copy charset screen codes and color data, zero scroller rows",
-    "11803": "logo: rows 0-3",
-    "11809": "logo: rows 4-7",
-    "11815": "zero scroller text rows ($062F, $06CF) — blank before scroller starts",
-    "11826": "loop 2: 40 bytes; fill screen/color rows for tube tiles and scroller band",
-    "11828": "screen $0450/$05B8: zero = tube tile char 0 (filled by update_scroller_and_tubes)",
-    "11836": "screen $0630/$0748: $FE = blank scroller char (placeholder until scroller runs)",
-    "11844": "color RAM $DA30/$DB48: $08 = orange for tube tile rows",
-    "11852": "screen $0658/$0720: $FF = tube tile char 255 (filled by update_scroller_and_tubes)",
-    "11860": "color RAM $DA58/$DB20: $09 = light brown for remaining tube rows",
-    "11871": "enable VIC raster interrupt",
-    "11876": "disable CIA1 timer interrupts (prevent conflict with raster IRQ)",
-    "11879": "read CIA1 ICR to clear any pending interrupt",
-    "11882": "arm first IRQ handler (irq_hanlder_f8) at raster $F8; starts the full raster chain",
-    "11893": "initialize SID music driver; A=0 selects song 0",
-    "11896": "prime tube/scroller state before IRQs start firing (avoids first-frame glitch)",
-    "11899": "enable interrupts — raster chain begins firing",
-    "11900": "startup delay: wait $C1 (193) frames before activating logo color animation",
-    "11908": "self-modify: write $2C (BIT opcode) over $4C (JMP) at a2272 to fall through to DEX — activates animation",
-    "11913": "second startup delay: another $C1 frames before entering main loop",
-    "11921": "wait for frame tick (gated by raster_irq_bottom_tube via a2EA5)",
-    "11924": "update tube sine scroll positions and advance text scroller one step",
-    "11958": "discard JSR return address from stack to escape the main loop",
-    "11960": "disable interrupts immediately during teardown",
-    "11963": "blank screen",
-    "11966": "black background",
-    "11969": "clear KERNAL keyboard buffer count",
-    "11971": "silence SID: zero all 29 registers ($D400-$D41C)",
-    "11979": "clear screen RAM via KERNAL",
-    "11982": "restore IRQ vector to KERNAL default ($EA31)",
-    "11990": "restore VIC-II registers to KERNAL defaults (X=31 selects full register set)",
-    "11992": "set VIC registers to default ones",
-    "11995": "re-initialize CIA chips and IRQ system via KERNAL IOINIT",
-    "11998": "re-disable IRQs after IOINIT re-enabled them (CLI inside IOINIT)",
-    "12001": "set color RAM to orange for the whole row",
-    "12003": "screen color",
-    "12006": "write credits text to screen row 23",
-    "12015": "set counter for cleanup code relocation (53 bytes)",
-    "12019": "copy cleanup stub from original binary to $0340",
-    "12028": "execute cleanup stub from safe memory (tape buffer area)"
-  },
-  "user_line_comments": {
-    "2048": "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nCharset: $0800 - $0E07 for Laxity logo\nCode:    $0E08 - $0FEF\nCharset: $0FF0 - $0FFF : 2 characters that get \"rol\"ed to create star effects\n-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "3592": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nUpdates three sine-wave-scrolled \"tube\" bands on screen and advances the\nhorizontal text scroller. Called every frame from the main loop.\n\n1) For each of three tube bands (top/mid/bot), advances a sine phase index,\n   calls sine_scroller_update to get fine-scroll + coarse offset, patches\n   the VIC $D016 scroll value into the corresponding IRQ handler via\n   self-modifying code, and fills two adjacent screen rows with a 4-char\n   repeating tile pattern offset by the coarse sine value.\n\n2) Rotates two 8-byte shift register arrays (tube_shift_reg_0/1) that\n   drive animated bitmap patterns within the tube bands.\n\n3) Smooth-scrolls a proportional-width text message across 4 screen rows.\n   Decrements a pixel counter by 3 each frame; on underflow, shifts the\n   screen left by one char and renders the next font column from a\n   character mapping table and 4 font bitmap row tables.\n\nInputs:  Self-modified sine phases at $0E09/$0E29/$0E49,\n         scroller pointer at $0EA6/$0EA7, scroll counter at $2334\nOutputs: Screen RAM updated, VIC $D016 values patched in IRQ handlers\nSide Effects: Modifies screen RAM $0400-$0798 and $061F-$071F,\n              self-modifies code at multiple locations\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "3690": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n1-bit circular left rotation of scroller_star_char_0 ($0FF0-$0FF7).\nscroller_star_char_0 is charset character 254 in the $0800 charset (last-2).\nRotating it in-place animates every on-screen instance of that character\nsimultaneously — the classic C64 \"animating star\" demo technique.\nCalled once per scroll tick; produces a 1-pixel/frame leftward drift.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "3707": "Advance text scroller",
-    "3794": "Render 4 font rows to screen",
-    "3819": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n2-bit circular left rotation of scroller_star_char_1 ($0FF8-$0FFF).\nscroller_star_char_1 is charset character 255 in the $0800 charset (last).\nRotating it in-place animates every on-screen instance of that character\nsimultaneously — the classic C64 \"animating star\" demo technique.\nRuns at 2 bits/frame (vs 1 bit/frame for scroller_star_char_0), giving\nthe two star rows slightly different animation speeds for visual variety.\n\nUses the JSR fall-through trick to call rotate_scroller_star_1 twice:\n  - JSR at $0EEB pushes return address $0EED onto stack, jumps to $0EEE.\n  - rotate_scroller_star_1 executes (1-bit rotate), RTS pops $0EED.\n  - rotate_scroller_star_1 executes again (1-bit rotate), RTS returns to caller.\nNet effect: 2-bit circular left rotation with zero extra overhead.\n\nCalled once per scroll tick from the text scroller advance at $0E78.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "3822": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n1-bit circular left rotation of each of the 8 bytes in scroller_star_char_1.\nFor each byte (X = 7..0):\n  clc / bpl / sec  →  copy bit 7 into carry\n  rol              →  shift bits 6..0 left; old bit 7 (carry) → bit 0\nSince the carry fed into ROL equals the bit shifted out, the rotation is\ntruly circular: bit 7 wraps to bit 0 every 8 calls (= every 4 frames when\ninvoked via rotate_scroller_star_1_x2 which doubles each call).\nInputs/Outputs: scroller_star_char_1[0..7] each rotated left by 1\nClobbers: A, X\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "4080": "Charset character 254 bitmap (last-2 char of $0800 charset, 8 bytes).\nSparse pixel \"star\" pattern; rotated 1 bit/frame by rotate_scroller_star_0\nto animate all on-screen star rows above/below the scroller text.",
-    "4088": "Charset character 255 bitmap (last char of $0800 charset, 8 bytes).\nSame initial pattern as scroller_star_char_0; rotated 2 bits/frame by\nrotate_scroller_star_1_x2 for a slightly faster animation on the second star row.",
-    "4096": "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nSID Music Player - Architecture Overview\n\n                     +---------------------+\n                     | Entry: LDX #$02     |\n                     | (voice 2, 1, 0)     |\n                     +---------------------+\n                               |\n                     +---------------------+\n                     | Save $FB/$FC        |\n                     +---------------------+\n                               |\n                     +---------------------+\n                     | Voice active?       |\n                     | voice_active,x != 0 |\n                     +-----+---------------+\n                      Yes  |           No \\\n                           |              +---> next_voice\n                     +-----v---------------+      (DEX, loop\n                     | Speed counter       |       or RTS)\n                     | voice_speed_ctr != 0|\n                     +-----+--------+------+\n                      == 0 |        | != 0\n                           |        +---> Sustain: dec ctr,\n                           |              check release tick\n                     +-----v---------------+\n                     | Fetch next command   |\n                     | from pattern data    |\n                     +-----+---------------+\n                           |\n             +-------------+-------------+\n             |             |             |\n        +----v----+   +----v----+   +----v--------+\n        | Note    |   | Rest    |   | Control     |\n        | $01-$7D |   | $00     |   | $80+        |\n        | gate on |   | gate off|   +------+------+\n        +----+----+   +----+----+          |\n             |             |     +---------+---------+\n             |             |     |         |         |\n             +------+------+ +--v---+ +---v---+ +---v------+\n                    |         |Speed | |Instr. | |Effects   |\n                    |         |$80   | |$A0    | |$C0+      |\n                    |         +------+ +-------+ +---+------+\n                    |                                 |\n                    |              +------+------+----+----+\n                    |              |      |      |         |\n                    |          +---v--+ +-v---+ +v------+ +v-------+\n                    |          |Vibr. | |Porta| |Release| |Arpeggio|\n                    |          +------+ +-----+ +-------+ +--------+\n                    |\n              +-----v--------------+\n              | Calc frequency     |\n              | from freq table    |\n              | + apply effects    |\n              +-----+--------------+\n                    |\n              +-----v--------------+\n              | Write SID regs     |\n              | $D400-$D418        |\n              | Freq, PW, Filter,  |\n              | Control, ADSR      |\n              +-----+--------------+\n                    |\n              +-----v--------------+\n              | next_voice: DEX    |\n              | loop or RTS        |\n              +--------------------+\n-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "4099": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nSID Music Player - Play Tick Wrapper\nCalled once per frame (from the raster IRQ) to advance the music player.\nSimply jumps to the main player routine.\nInputs:       None\nOutputs:      None\nSide Effects: Advances music sequencing, updates SID registers via sid_player_main\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "4316": "SID Music Player - Main Entry\nProcesses all 3 voices (X=2,1,0) per call.\nHandles sequencing, effects, and SID register output.",
-    "4324": "--- Voice Processing Loop ---",
-    "4332": "--- Tempo / Speed Counter ---",
-    "4362": "--- Fetch Next Pattern Command ---",
-    "4403": "--- Lookup Pattern Pointer ---",
-    "4414": "--- Parse Pattern Byte ---\nDispatches: $01-$7D=note, $7E=tie, $00=rest, $80+=control",
-    "4460": "--- Rest Command ---",
-    "4492": "--- Control Commands ($80+) ---\nBits 7-5 determine subtype:\n$80=speed, $A0=instrument, $C0-$FF=effects",
-    "4524": "--- Select Instrument ---",
-    "4540": "--- Effect Commands ---\nBits 7-6 of param byte 1 determine type:\n%00=vibrato, %01=portamento, %10=release, %11=arpeggio",
-    "4596": "--- Effect: Portamento ---",
-    "4662": "--- Effect: Release Timing ---",
-    "4681": "--- Effect: Arpeggio Setup ---",
-    "4706": "--- Pattern Position Advance ---",
-    "4814": "--- Trigger New Note ---\nGate off, set ADSR for quick silence, then load instrument.",
-    "4832": "--- Load Instrument Data ---",
-    "4877": "--- Setup Filter Routing ---",
-    "4971": "--- Write ADSR & Gate On ---",
-    "5003": "--- Process Effects (PWM, Filter, Arpeggio, Vibrato) ---",
-    "5014": "--- Update PWM Parameters ---",
-    "5088": "--- Apply PWM (Triangle Wave Oscillator) ---",
-    "5160": "--- Update Filter Sweep ---",
-    "5238": "--- Apply Filter (Triangle Wave) ---",
-    "5283": "--- Process Arpeggio & Frequency ---",
-    "5322": "--- Arpeggio: Relative Mode ---",
-    "5352": "--- Calculate Note Frequency ---\nnote_idx = (arp_val + base_note) * 2 + transpose",
-    "5363": "--- Lookup Frequency from Table ---",
-    "5385": "--- Process Vibrato / Portamento ---",
-    "5475": "--- Calculate Portamento ---\nCompute semitone interval from freq table, divide by rate",
-    "5511": "--- Divide Interval by Rate ---",
-    "5523": "--- Update Vibrato Period ---",
-    "5542": "--- Apply Vibrato Offset ---",
-    "5588": "--- Add Vibrato to Base Frequency ---",
-    "5617": "--- Write SID Registers ---\nOutput pulse width, filter cutoff, frequency, and control.",
-    "5659": "--- Next Voice / Exit ---",
-    "5672": "SID frequency table for PAL system.\n96 entries (8 octaves x 12 notes), 16-bit little-endian.\nNote index 0 = C-0 ($0116 = 278), up to B-7 ($FD2E = 64814).\nFirst entry is used as a reference for portamento/slide calculations.\nAccessed via note index * 2 as word offset.",
-    "8672": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nDemo exit/cleanup stub — must execute from $0340 (tape buffer), NOT from\nits link address here. Its self-modifying INC targets ($0344, $0347) are\nonly correct when the code runs from $0340.\n\nCalled by the shutdown sequence at $2EF3, which:\n  1. ldx #$34 / stx $01  — disable BASIC+KERNAL ROMs, expose all RAM\n  2. Copies 53 bytes of this stub to $0340 (tape buffer, always safe RAM)\n  3. jmp $0340            — execute the copy from its correct location\n\nFrom $0340 the SMC is correct:\n  lda $3200,x  at $0342 → hi-byte operand at $0344  (inc a0344 = next source page)\n  sta $0801,x  at $0345 → hi-byte operand at $0347  (inc a0347 = next dest page)\n\nInner loop copies 256 bytes/iteration; inc a0344/a0347 step both pointers\nto the next page. Loop terminates when the source hi byte wraps $FF→$00,\nhaving bulk-copied the demo's data from $3200+ back into $0801+ (BASIC\nprogram area), restoring the machine's memory state after the demo.\n\nFinally: lda #$37/sta $01 restores standard banking (BASIC+KERNAL+I/O),\ncli re-enables interrupts, jmp RESET_VECTOR cold-starts back to BASIC.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=",
-    "8704": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nAdvances a sine wave phase index and splits the corresponding table value\ninto a fine scroll value (for VIC-II $D016) and a coarse character offset\n(for screen tile positioning). Used by all three tube bands.\n\nInputs:  X = current sine phase index (0-159, maintained via self-mod by caller)\nOutputs: A = $D016 value (fine scroll 0-7 inverted | multicolor bit),\n         Y = coarse character offset (0-31),\n         X = updated phase index\nSide Effects: None (pure computation)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8729": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nFirst raster IRQ handler to fire each frame. Fires at raster line $FB\n(below visible screen, in the bottom border), triggered by irq_hanlder_f8.\n\nThis handler has two roles beyond the standard raster split mechanics:\n\n1. DISPLAY SETUP: Restores $D018 to the tube layout (charset $0800, screen\n   $0400), applies the orange/brown tube palette, enables multicolor+38-col\n   via $D016 (self-modified for scroll), and writes $D011=$17 to set the\n   raster compare register upper bit and enable the display. This is the\n   setup that takes effect at the very top of the next frame.\n\n2. SID TICK + LOGO ANIMATION SYNC: Calls sid_play to advance the music\n   driver for this frame, then reads the waveform bytes of all three SID\n   voices (voice_waveform/$170A, a170B, a170C). If any voice has bit 7 set\n   ($80 = rest/gate-off in the music driver), the logo color animation index\n   (a226F) is reset to $02, pausing the color shimmer at its starting step.\n   This couples the visual animation to musical phrasing.\n\nFinally, arms raster_irq_upper_tube at raster $40 to start the visible\nportion of the raster chain on the next frame.\n\nInputs:       voice_waveform ($170A), a170B, a170C — SID voice waveform states\nOutputs:      None\nSide Effects: $D018 set to tube layout; $D016 set to multicolor+38-col;\n              $D011 written to enable display + set raster bit 8;\n              sid_play called (advances music driver one frame);\n              a226F reset to $02 if any voice is in rest state;\n              next IRQ armed at raster $40 -> raster_irq_upper_tube\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8762": "SID-SYNC TRICK: Immediately after sid_play advances the music driver, we\npeer into the driver's internal waveform state for all 3 voices. The driver\nstores the raw SID voice control byte (the value it will write to $D404,\n$D40B, $D412) in voice_waveform_1/voice_waveform_2/voice_waveform_3.\nIn this driver, $80 (noise waveform + gate off) is the sentinel for\n\"note release / rest\".\n\nIf ANY voice has just released its note, the logo color animation index\n(a226F, the self-modified operand of LDX #$xx in irq_handler_top_tube)\nis snapped back to step $02. This resets the shimmer cycle so every new\nnote attack launches a fresh color flash on the Laxity logo.\n\nThe animation table is designed to fade: bright (step 5) → dark → black\n(step 0). By resetting on note boundaries, the logo visually pulses in\nperfect sync with the music phrasing. This is deliberate — not a coincidence.",
-    "8797": "Raster IRQ chain — drives all per-scanline VIC-II splits for the full-screen\neffect. The chain fires ~11 times per frame, one handler per screen region.\nEach handler sets the appropriate background/multicolor palette and switches\nchart/screen bank as needed, then calls set_next_irq_state (A=next raster\nline, X/Y=lo/hi of next handler), acknowledges the VIC IRQ via LSR $D019,\nand exits through the KERNAL IRQ return at $EA7E.\n\nRegion map (top to bottom):\n  $40 raster_irq_top_tube     — upper decorative tube bar\n  $46 rater_irq_upper_logo    — upper Laxity logo (blue palette)\n  $6E rater_irq_lower_logo    — lower Laxity logo (red palette)\n  $96 raster_irq_mid_tube     — middle tube bar\n  $A0 raster_irq_mid_tube_ext — transition (same tube palette)\n  $A6 raster_irq_tube_scroller_gap — delay + black bg, switches to hi-res\n  $B6 raster_irq_upper_scroller — upper scroller (blue, charset at $2800)\n  $C6 raster_irq_lower_scroller — lower scroller (red)\n  $D6 raster_irq_scroller_tube_gap — delay + hi-res, charset back to $0800\n  $E6 raster_irq_bottom_tube  — bottom tube bar; bumps frame-sync counter\n  $F0 raster_irq_frame_end    — wraps back to $40 (top of frame)\n\nInputs:       a226F (color animation index), a2272 (self-mod enable byte)\nOutputs:      None\nSide Effects: $D016/$D018/$D021–$D023 updated per split; $D012+$0314/$0315\n              reprogrammed for next handler; a2EA5 incremented each frame",
-    "8814": "Logo color animation: index counts 5→4→3→2→1→0 at 50Hz, cycling the shimmer\ntables. raster_irq_frame_start resets it to $02 on any SID note-off, so\nevery new note attack restarts a fresh shimmer flash on the Laxity logo.\nThe operand of this LDX is self-modified by the STX at $2276 each frame\nand force-reset by the STA at $2251 on note-off events.",
-    "8870": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the upper half of the Laxity logo (blue/cyan band).\nFires at raster line $46. Sets VIC-II multicolor background registers and\nenables multicolor + 38-column mode, then chains to raster_irq_lower_logo.\n\nThe three background color immediates (LDA/LDX/LDY #imm) are NOT fixed —\ntheir operand bytes at a22A9/a22AB/a22AD are overwritten every frame by\nraster_irq_upper_tube using values from tbl_background_color_46_0/1/2,\ncycling through 6 palette steps to produce the color-shimmer animation\nvisible on the logo.\n\nInputs:       a22A9 (bg0 immediate), a22AB (bg1 immediate), a22AD (bg2 immediate)\n              — all self-modified by raster_irq_upper_tube each frame\nOutputs:      None\nSide Effects: $D021-$D023 updated to current animation color step;\n              $D016 set to multicolor + 38-col mode;\n              next IRQ armed at raster $6E → raster_irq_lower_logo\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8901": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the lower half of the Laxity logo (red/warm band).\nFires at raster line $6E. Sets VIC-II multicolor background registers only\n(no $D016 write — inherits multicolor + 38-col from raster_irq_upper_logo),\nthen chains to irq_handler_96 (middle tube).\n\nThe three background color immediates (LDA/LDX/LDY #imm) are NOT fixed —\ntheir operand bytes at a22C8/a22CA/a22CC are overwritten every frame by\nraster_irq_upper_tube using values from tbl_background_color_6e_0/1/2,\ncycling through 6 warm palette steps (grays, reds, light reds) in sync\nwith the cool palette cycling on the upper logo, producing the two-tone\ncolor-shimmer animation across the full Laxity logo.\n\nInputs:       a22C8 (bg0 immediate), a22CA (bg1 immediate), a22CC (bg2 immediate)\n              — all self-modified by raster_irq_upper_tube each frame\nOutputs:      None\nSide Effects: $D021-$D023 updated to current animation color step;\n              next IRQ armed at raster $96 → irq_handler_96 (middle tube)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8927": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the middle decorative tube bar.\nFires at raster line $96. Key transition point: switches $D018 back to the\ntube charset ($0800) and screen ($0400), which were set to the logo charset\n($2800) by raster_irq_upper_logo for the Laxity logo region above.\n\nThe $D016 operand (a22F4) is self-modified every frame by update_scroller_and_tubes\n(via sine_scroller_update, phase pointer at a0E29) to update the pixel-level\nhorizontal scroll offset (bits 0-2 of $D016), producing the animated side-scrolling\nmovement of the tube tiles. Palette is fixed (orange/brown), matching the upper\nand lower tube handlers.\n\nInputs:       a22F4 ($D016 scroll value) — self-modified by update_scroller_and_tubes\nOutputs:      None\nSide Effects: $D018 switched to tube layout (charset=$0800, screen=$0400);\n              $D021-$D023 set to orange/brown tube palette;\n              $D016 written with current horizontal scroll offset;\n              next IRQ armed at raster $A0 → irq_handler_a0\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8961": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nLower extension of the middle tube raster region.\nFires at raster line $A0, immediately after raster_irq_mid_tube ($96).\nReapplies the identical orange/brown palette to maintain stable color across\nthe full height of the tube bar. No $D016 or $D018 writes — both are\ninherited unchanged from raster_irq_mid_tube (correct charset and scroll\noffset already in effect).\n\nThe split into two handlers exists because raster_irq_mid_tube only fires\nonce at the top of the tube ($96); this handler covers the lower rows\n($A0-$A6) with the same palette before handing off to the gap transition.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021-$D023 reapplied with orange/brown tube palette;\n              next IRQ armed at raster $A6 -> raster_irq_tube_scroller_gap\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "8987": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nTransition buffer between the middle tube and the upper scroller regions.\nFires at raster line $A6. Inserts a thin black separator row between the\ntube and scroller by zeroing $D021, and switches $D016 to hi-res 38-col\n(clearing the multicolor bit set by raster_irq_mid_tube), before handing\noff to raster_irq_upper_scroller at raster line $B6.\n\nThe busy-loop delay (DEX/BNE, 2 iterations) provides cycle-accurate\ntiming so the VIC register writes land on the correct scanline.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021 set to black (separator line between tube and scroller);\n              $D016 switched to hi-res 38-col (clears multicolor bit);\n              next IRQ armed at raster $B6 -> raster_irq_upper_scroller\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9009": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the upper text scroller (blue \"OLDSCHOOL\" band).\nFires at raster line $B6. Applies pixel-level horizontal smooth scroll via\n$D016 and switches to the scroller charset at $2800, then chains to\nraster_irq_lower_scroller at raster $C6.\n\nSmooth scroll mechanism:\n  smooth_scroll_phase ($2334) is a dual-purpose byte: it is both the\n  self-modifying immediate operand of LDA #imm at $2333 AND the canonical\n  scroll phase variable. Each frame, update_scroller_and_tubes:\n    - Reads smooth_scroll_phase, subtracts 3 (scrolls 3px left per frame)\n    - Writes it back (patching the LDA operand for this IRQ)\n    - On underflow: wraps to 0-7, shifts screen row left by 1 char,\n      fetches the next char from scroller_txt and renders it rightmost\n  When this IRQ fires, LDA smooth_scroll_phase loads the pre-patched\n  pixel offset; ORA #$10 forces multicolor on; result -> $D016 bits 0-2.\n\nInputs:       smooth_scroll_phase ($2334) — self-modified by update_scroller_and_tubes\nOutputs:      None\nSide Effects: $D016 set with pixel scroll offset + multicolor + 38-col;\n              $D018 switched to scroller charset ($2800), screen ($0400);\n              $D021-$D023 set to blue/cyan palette;\n              next IRQ armed at raster $C6 -> raster_irq_lower_scroller\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9047": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the lower half of the scroller band (red/warm palette).\nFires at raster line $C6. Splits the scroller region into two color bands,\nmiroring the two-tone palette split of the Laxity logo above:\n  Upper scroller ($B6): blue/cyan  (matching the upper logo)\n  Lower scroller ($C6): yellow/red (matching the lower logo)\n\nThis handler writes NO $D016 or $D018 — both are inherited\nunchanged from raster_irq_upper_scroller. This ensures the two scroller\nbands share the exact same charset ($2800), smooth scroll phase, and\npixel scroll offset, so the text rows move in perfect lockstep.\n\nThe 3-iteration busy-loop provides cycle-accurate delay for the raster\nsplit to land cleanly on the correct scanline between the two color bands.\n\nInputs:       Inherits $D016 (scroll+multicolor) and $D018 (charset $2800)\n              from raster_irq_upper_scroller — NOT independently set\nOutputs:      None\nSide Effects: $D021-$D023 updated to warm yellow/red palette;\n              next IRQ armed at raster $D6 -> raster_irq_scroller_tube_gap\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9076": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nScroller-to-tube transition gap handler. Fires at raster line $D6.\nMirror of raster_irq_tube_scroller_gap ($A6) but in the reverse direction:\nreverts VIC display mode and charset from scroller layout back to the\ndecorative tube configuration, before handing off to irq_handler_e6 (bottom tube).\n\nReverts $D016 to hi-res 38-col (clears multicolor set by scrollers above),\nand switches $D018 back to tube charset at $0800 / screen $0400 (away from\nscroller charset at $2800). Sets $D021 black for a clean one-line gap.\n\nThe delay is a 2-iteration busy-loop plus an extra NOP (vs. just the loop\nin raster_irq_tube_scroller_gap), adding 2 extra cycles to account for the\ndifferent scanline position and ensure VIC writes land correctly.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D016 reverted to hi-res 38-col (multicolor cleared);\n              $D018 restored to tube charset ($0800) / screen ($0400);\n              $D021 set black (thin separator line between scroller and tube);\n              next IRQ armed at raster $E6 -> irq_handler_e6 (bottom tube)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9106": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the bottom decorative tube bar.\nFires at raster line $E6. Structurally mirrors raster_irq_mid_tube but with\nan independent sine scroll phase (a0E49, offset $30 vs. mid tube's $18),\ngiving the two tube bars a staggered wave motion rather than moving in sync.\n\nThe $D016 operand (a2393) is self-modified every frame by update_scroller_and_tubes\n(via sine_scroller_update, phase pointer at a0E49) for the horizontal scroll.\nTwo leading NOPs fine-tune cycle timing at scanline $E6.\n\nAlso serves as the frame-sync tick source: INC a2EA5 is the only place this\ncounter is written, and it gates all per-frame updates in wait_frame_or_exit\n(tube fill, scroller advance, sine phase increments).\n\nInputs:       a2393 ($D016 scroll value) — self-modified by update_scroller_and_tubes\n              via sine_scroller_update (phase at a0E49, sine offset $30)\nOutputs:      None\nSide Effects: $D016 set with current horizontal scroll + multicolor + 38-col;\n              $D021-$D023 set to warm orange/red tube palette;\n              a2EA5 incremented (main loop frame-sync tick);\n              next IRQ armed at raster $F0 -> raster_irq_frame_end\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9140": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nEnd-of-frame raster handler. Fires at raster line $F0 (near bottom of screen).\nApplies the same orange/brown palette as raster_irq_upper_tube to maintain\nvisual continuity as the raster beam wraps back to the top.\n\nDoes NOT end with JMP j23CB. Instead it falls through into irq_hanlder_f8\nat $23C5, a shared epilogue also called by the init code at $2E6C. This tail-\nfall avoids an extra JMP and arms irq_handler_fb ($FB) as the final link,\nwhich re-arms raster_irq_upper_tube to restart the full 11-handler chain\non the next frame.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021-$D023 set to upper-tube orange/brown palette;\n              falls into irq_hanlder_f8 which arms raster $FB -> irq_handler_fb\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "9216": "screen",
-    "10240": "charset",
-    "11776": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nMain entry point, initialization, and execution loop of the demo.\nSets up VIC-II, clears screen, initializes tables, hooks raster IRQ,\nand runs the main loop with scroller and effect updates.\n\nInputs:  None\nOutputs: None\nSide Effects: Modifies VIC-II, SID, Screen RAM, Color RAM, and hooks IRQ.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "11930": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nConfigures the next raster interrupt in the VIC-II IRQ chain.\nSets the target scanline in $D012 and updates the KERNAL IRQ vector ($0314/$0315).\nInputs:       A = target raster scanline\n              X = low byte of next IRQ handler address\n              Y = high byte of next IRQ handler address\nOutputs:      None\nSide Effects: Programs VIC-II $D012 and KERNAL IRQ shadow vector $0314-$0315\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "11940": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nSynchronizes execution with the raster frame tick and polls joystick exit.\n\nUses a self-modifying loop:\n  1. Busy-waits until the immediate operand of the LDA at $2EA5 (which is\n     incremented at 50Hz by the bottom-tube raster IRQ) becomes non-zero.\n  2. Decrements that operand at $2EA5 back down to consume the tick.\n  3. Checks CIA1 Port B ($DC01) for the Port 2 Joystick fire button.\n  4. If fire is pressed, discards the JSR return address and jumps to handle_exit.\n  5. Otherwise, returns to continue execution.\n\nInputs:       Self-modified tick count at $2EA5\nOutputs:      None\nSide Effects: Resets tick count, may abort main loop and branch to handle_exit\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
-    "11958": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nDemo exit and full system cleanup handler.\nTriggered by joystick fire button (port 2) detected in wait_frame_or_exit.\nDoes NOT return — ends with a warm RESET back to BASIC.\n\nSequence:\n  1. Discard JSR return address (2x PLA) to escape the main loop\n  2. Silence SID (zero all 29 registers), blank screen\n  3. Restore KERNAL IRQ vector, VIC-II defaults, CIA/IRQ via IOINIT\n  4. Display credits row: \"CODE:DIDI  LOGO:AGD  4X4:DMD  MUSIC:DEEK\"\n  5. Relocate cleanup_reloc_0340 stub to $0340 (tape buffer), jump there;\n     stub restores BASIC ROM from $3200 -> $0801, then JMPs to RESET\n\nThe cleanup stub is relocated because it overwrites $0801+ (BASIC program\nRAM) and cannot safely run in place from its original location.\n\nInputs:       None\nOutputs:      Does not return\nSide Effects: SID silenced; VIC-II reset to defaults; IRQ vector restored;\n              credits written to screen row 23; BASIC ROM restored;\n              warm RESET via JMP $FCE2\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+  "annotations": {
+    "@0000": {
+      "user_line_comment": "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nCharset: $0800 - $0E07 for Laxity logo\nCode:    $0E08 - $0FEF\nCharset: $0FF0 - $0FFF : 2 characters that get \"rol\"ed to create star effects\n-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@0608": {
+      "user_side_comment": "Sine phase for top tube (self-mod at $0E09)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nUpdates three sine-wave-scrolled \"tube\" bands on screen and advances the\nhorizontal text scroller. Called every frame from the main loop.\n\n1) For each of three tube bands (top/mid/bot), advances a sine phase index,\n   calls sine_scroller_update to get fine-scroll + coarse offset, patches\n   the VIC $D016 scroll value into the corresponding IRQ handler via\n   self-modifying code, and fills two adjacent screen rows with a 4-char\n   repeating tile pattern offset by the coarse sine value.\n\n2) Rotates two 8-byte shift register arrays (tube_shift_reg_0/1) that\n   drive animated bitmap patterns within the tube bands.\n\n3) Smooth-scrolls a proportional-width text message across 4 screen rows.\n   Decrements a pixel counter by 3 each frame; on underflow, shifts the\n   screen left by one char and renders the next font column from a\n   character mapping table and 4 font bitmap row tables.\n\nInputs:  Self-modified sine phases at $0E09/$0E29/$0E49,\n         scroller pointer at $0EA6/$0EA7, scroll counter at $2334\nOutputs: Screen RAM updated, VIC $D016 values patched in IRQ handlers\nSide Effects: Modifies screen RAM $0400-$0798 and $061F-$071F,\n              self-modifies code at multiple locations\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@060a": {
+      "user_side_comment": "Returns A=fine scroll, Y=coarse offset"
+    },
+    "@060d": {
+      "user_side_comment": "Save updated sine phase (self-mod)"
+    },
+    "@0610": {
+      "user_side_comment": "Patch $D016 scroll in irq_handler_fb"
+    },
+    "@0616": {
+      "user_side_comment": "4-char repeating tile pattern"
+    },
+    "@061a": {
+      "user_side_comment": "Top row of tube band (screen row 0)"
+    },
+    "@061f": {
+      "user_side_comment": "Bottom row of tube band (screen row 1)"
+    },
+    "@0624": {
+      "user_side_comment": "39 columns"
+    },
+    "@0628": {
+      "user_side_comment": "Sine phase for middle tube (self-mod)"
+    },
+    "@0630": {
+      "user_side_comment": "Patch $D016 scroll in irq_handler_96"
+    },
+    "@063a": {
+      "user_side_comment": "Screen row 12"
+    },
+    "@063f": {
+      "user_side_comment": "Screen row 13"
+    },
+    "@0648": {
+      "user_side_comment": "Sine phase for bottom tube (self-mod)"
+    },
+    "@0650": {
+      "user_side_comment": "Patch $D016 scroll in irq_handler_e6"
+    },
+    "@065a": {
+      "user_side_comment": "Screen row 23"
+    },
+    "@065f": {
+      "user_side_comment": "Screen row 24"
+    },
+    "@066a": {
+      "user_side_comment": "clear carry (default: bit 7 = 0)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n1-bit circular left rotation of scroller_star_char_0 ($0FF0-$0FF7).\nscroller_star_char_0 is charset character 254 in the $0800 charset (last-2).\nRotating it in-place animates every on-screen instance of that character\nsimultaneously — the classic C64 \"animating star\" demo technique.\nCalled once per scroll tick; produces a 1-pixel/frame leftward drift.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@066b": {
+      "user_side_comment": "load byte from charset char 254 bitmap"
+    },
+    "@066e": {
+      "user_side_comment": "bit 7 = 0: carry stays clear; skip sec"
+    },
+    "@0670": {
+      "user_side_comment": "bit 7 = 1: set carry (mirrors bit shifting out)"
+    },
+    "@0671": {
+      "user_side_comment": "circular ROL: bits 6..0 → 7..1; old bit 7 (carry) → bit 0"
+    },
+    "@0672": {
+      "user_side_comment": "write rotated byte back to charset"
+    },
+    "@0676": {
+      "user_side_comment": "loop until all 8 bytes done"
+    },
+    "@067b": {
+      "user_line_comment": "Advance text scroller"
+    },
+    "@067f": {
+      "user_side_comment": "Subtract 3 pixels per frame"
+    },
+    "@0684": {
+      "user_side_comment": "No underflow = skip char fetch"
+    },
+    "@0686": {
+      "user_side_comment": "Wrap to 0-7 range"
+    },
+    "@068b": {
+      "user_side_comment": "256-97 = 159  ~ 4 * 40",
+      "immediate_format": "Decimal"
+    },
+    "@068d": {
+      "user_side_comment": "Shift screen row left by 1 char"
+    },
+    "@06a5": {
+      "user_side_comment": "Read next char from scroller_txt"
+    },
+    "@06a8": {
+      "user_side_comment": "Zero = end of message"
+    },
+    "@06aa": {
+      "user_side_comment": "Reset pointer to start of message",
+      "immediate_format": {
+        "LowByte": 12032
+      }
+    },
+    "@06af": {
+      "immediate_format": {
+        "HighByte": 12032
+      }
+    },
+    "@06b6": {
+      "user_side_comment": "Mask to 6-bit screen code index"
+    },
+    "@06c1": {
+      "user_side_comment": "Look up column width for this char"
+    },
+    "@06c7": {
+      "user_side_comment": "Look up font bitmap start index"
+    },
+    "@06cd": {
+      "user_side_comment": "$FF = end-of-string marker"
+    },
+    "@06d2": {
+      "user_line_comment": "Render 4 font rows to screen"
+    },
+    "@06d3": {
+      "user_side_comment": "Font row 0 → screen $06A7"
+    },
+    "@06d8": {
+      "user_side_comment": "Font row 1 → screen $06CF"
+    },
+    "@06de": {
+      "user_side_comment": "Font row 2 → screen $06F7"
+    },
+    "@06e4": {
+      "user_side_comment": "Font row 3 → screen $071F"
+    },
+    "@06eb": {
+      "user_side_comment": "JSR fall-through: $0EED pushed as return → re-enters rotate_scroller_star_1 below",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n2-bit circular left rotation of scroller_star_char_1 ($0FF8-$0FFF).\nscroller_star_char_1 is charset character 255 in the $0800 charset (last).\nRotating it in-place animates every on-screen instance of that character\nsimultaneously — the classic C64 \"animating star\" demo technique.\nRuns at 2 bits/frame (vs 1 bit/frame for scroller_star_char_0), giving\nthe two star rows slightly different animation speeds for visual variety.\n\nUses the JSR fall-through trick to call rotate_scroller_star_1 twice:\n  - JSR at $0EEB pushes return address $0EED onto stack, jumps to $0EEE.\n  - rotate_scroller_star_1 executes (1-bit rotate), RTS pops $0EED.\n  - rotate_scroller_star_1 executes again (1-bit rotate), RTS returns to caller.\nNet effect: 2-bit circular left rotation with zero extra overhead.\n\nCalled once per scroll tick from the text scroller advance at $0E78.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@06ee": {
+      "user_side_comment": "process 8 bytes, X = 7..0",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n1-bit circular left rotation of each of the 8 bytes in scroller_star_char_1.\nFor each byte (X = 7..0):\n  clc / bpl / sec  →  copy bit 7 into carry\n  rol              →  shift bits 6..0 left; old bit 7 (carry) → bit 0\nSince the carry fed into ROL equals the bit shifted out, the rotation is\ntruly circular: bit 7 wraps to bit 0 every 8 calls (= every 4 frames when\ninvoked via rotate_scroller_star_1_x2 which doubles each call).\nInputs/Outputs: scroller_star_char_1[0..7] each rotated left by 1\nClobbers: A, X\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@06f0": {
+      "user_side_comment": "carry = 0 by default"
+    },
+    "@06f1": {
+      "user_side_comment": "load byte from charset char 255 bitmap"
+    },
+    "@06f4": {
+      "user_side_comment": "bit 7 = 0: carry stays clear; skip sec"
+    },
+    "@06f6": {
+      "user_side_comment": "bit 7 = 1: carry = 1 (mirrors bit about to shift out)"
+    },
+    "@06f7": {
+      "user_side_comment": "circular ROL: bits 6..0 → 7..1; old bit 7 (carry) → bit 0"
+    },
+    "@06f8": {
+      "user_side_comment": "write rotated byte back to charset"
+    },
+    "@06fc": {
+      "user_side_comment": "loop until all 8 bytes done"
+    },
+    "@07f0": {
+      "user_line_comment": "Charset character 254 bitmap (last-2 char of $0800 charset, 8 bytes).\nSparse pixel \"star\" pattern; rotated 1 bit/frame by rotate_scroller_star_0\nto animate all on-screen star rows above/below the scroller text."
+    },
+    "@07f8": {
+      "user_line_comment": "Charset character 255 bitmap (last char of $0800 charset, 8 bytes).\nSame initial pattern as scroller_star_char_0; rotated 2 bits/frame by\nrotate_scroller_star_1_x2 for a slightly faster animation on the second star row."
+    },
+    "@0800": {
+      "user_line_comment": "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nSID Music Player - Architecture Overview\n\n                     +---------------------+\n                     | Entry: LDX #$02     |\n                     | (voice 2, 1, 0)     |\n                     +---------------------+\n                               |\n                     +---------------------+\n                     | Save $FB/$FC        |\n                     +---------------------+\n                               |\n                     +---------------------+\n                     | Voice active?       |\n                     | voice_active,x != 0 |\n                     +-----+---------------+\n                      Yes  |           No \\\n                           |              +---> next_voice\n                     +-----v---------------+      (DEX, loop\n                     | Speed counter       |       or RTS)\n                     | voice_speed_ctr != 0|\n                     +-----+--------+------+\n                      == 0 |        | != 0\n                           |        +---> Sustain: dec ctr,\n                           |              check release tick\n                     +-----v---------------+\n                     | Fetch next command   |\n                     | from pattern data    |\n                     +-----+---------------+\n                           |\n             +-------------+-------------+\n             |             |             |\n        +----v----+   +----v----+   +----v--------+\n        | Note    |   | Rest    |   | Control     |\n        | $01-$7D |   | $00     |   | $80+        |\n        | gate on |   | gate off|   +------+------+\n        +----+----+   +----+----+          |\n             |             |     +---------+---------+\n             |             |     |         |         |\n             +------+------+ +--v---+ +---v---+ +---v------+\n                    |         |Speed | |Instr. | |Effects   |\n                    |         |$80   | |$A0    | |$C0+      |\n                    |         +------+ +-------+ +---+------+\n                    |                                 |\n                    |              +------+------+----+----+\n                    |              |      |      |         |\n                    |          +---v--+ +-v---+ +v------+ +v-------+\n                    |          |Vibr. | |Porta| |Release| |Arpeggio|\n                    |          +------+ +-----+ +-------+ +--------+\n                    |\n              +-----v--------------+\n              | Calc frequency     |\n              | from freq table    |\n              | + apply effects    |\n              +-----+--------------+\n                    |\n              +-----v--------------+\n              | Write SID regs     |\n              | $D400-$D418        |\n              | Freq, PW, Filter,  |\n              | Control, ADSR      |\n              +-----+--------------+\n                    |\n              +-----v--------------+\n              | next_voice: DEX    |\n              | loop or RTS        |\n              +--------------------+\n-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@0803": {
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nSID Music Player - Play Tick Wrapper\nCalled once per frame (from the raster IRQ) to advance the music player.\nSimply jumps to the main player routine.\nInputs:       None\nOutputs:      None\nSide Effects: Advances music sequencing, updates SID registers via sid_player_main\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@08dc": {
+      "user_side_comment": "start with voice 2, count down to 0",
+      "user_line_comment": "SID Music Player - Main Entry\nProcesses all 3 voices (X=2,1,0) per call.\nHandles sequencing, effects, and SID register output."
+    },
+    "@08de": {
+      "user_side_comment": "save ZP pointers used for pattern data"
+    },
+    "@08e4": {
+      "user_side_comment": "check if voice X is active",
+      "user_line_comment": "--- Voice Processing Loop ---"
+    },
+    "@08e9": {
+      "user_side_comment": "voice inactive, skip"
+    },
+    "@08ec": {
+      "user_side_comment": "speed countdown still running?",
+      "user_line_comment": "--- Tempo / Speed Counter ---"
+    },
+    "@08f1": {
+      "user_side_comment": "zero = time for next pattern row"
+    },
+    "@08f3": {
+      "user_side_comment": "reached release tick?"
+    },
+    "@08f6": {
+      "user_side_comment": "not yet, just dec counter"
+    },
+    "@08f8": {
+      "user_side_comment": "clear release tick marker"
+    },
+    "@08fd": {
+      "user_side_comment": "write sustain/release ADSR"
+    },
+    "@090a": {
+      "user_side_comment": "reload speed into countdown",
+      "user_line_comment": "--- Fetch Next Pattern Command ---"
+    },
+    "@0910": {
+      "user_side_comment": "load pattern ptr into $FB/$FC"
+    },
+    "@091c": {
+      "user_side_comment": "clear tie flag"
+    },
+    "@0920": {
+      "user_side_comment": "read pattern byte"
+    },
+    "@0922": {
+      "user_side_comment": "bit7 clear = note index"
+    },
+    "@0924": {
+      "user_side_comment": "bit7 set = transpose value"
+    },
+    "@0933": {
+      "user_side_comment": "use as index into song ptr table",
+      "user_line_comment": "--- Lookup Pattern Pointer ---"
+    },
+    "@0934": {
+      "user_side_comment": "pattern addr lo"
+    },
+    "@0939": {
+      "user_side_comment": "pattern addr hi"
+    },
+    "@093e": {
+      "user_line_comment": "--- Parse Pattern Byte ---\nDispatches: $01-$7D=note, $7E=tie, $00=rest, $80+=control"
+    },
+    "@0943": {
+      "user_side_comment": "bit7 set = control cmd"
+    },
+    "@0945": {
+      "user_side_comment": "zero = rest"
+    },
+    "@0947": {
+      "user_side_comment": "$7E = tie (sustain)"
+    },
+    "@094b": {
+      "user_side_comment": "store note number"
+    },
+    "@0961": {
+      "user_side_comment": "inc tie flag, don't retrigger"
+    },
+    "@0964": {
+      "user_side_comment": "gate mask = $FF (all bits on)"
+    },
+    "@096c": {
+      "user_side_comment": "inc tie flag (marks rest)",
+      "user_line_comment": "--- Rest Command ---"
+    },
+    "@0972": {
+      "user_side_comment": "gate mask = $FE (gate off)"
+    },
+    "@098c": {
+      "user_line_comment": "--- Control Commands ($80+) ---\nBits 7-5 determine subtype:\n$80=speed, $A0=instrument, $C0-$FF=effects"
+    },
+    "@098f": {
+      "user_side_comment": "check bits 7-5"
+    },
+    "@0991": {
+      "user_side_comment": "$80 = speed command"
+    },
+    "@099b": {
+      "user_side_comment": "bits 0-3 = speed value"
+    },
+    "@099d": {
+      "user_side_comment": "set speed + repeat counter"
+    },
+    "@09ac": {
+      "user_side_comment": "$A0 = instrument select",
+      "user_line_comment": "--- Select Instrument ---"
+    },
+    "@09b1": {
+      "user_side_comment": "extract instrument idx (bits 0-4) * 8"
+    },
+    "@09bc": {
+      "user_line_comment": "--- Effect Commands ---\nBits 7-6 of param byte 1 determine type:\n%00=vibrato, %01=portamento, %10=release, %11=arpeggio"
+    },
+    "@09f4": {
+      "user_line_comment": "--- Effect: Portamento ---"
+    },
+    "@09f8": {
+      "user_side_comment": "porta mode = 2 (slide)"
+    },
+    "@0a36": {
+      "user_line_comment": "--- Effect: Release Timing ---"
+    },
+    "@0a3a": {
+      "user_side_comment": "bits 0-3 = release tick"
+    },
+    "@0a40": {
+      "user_side_comment": "param 2 = sustain/release ADSR"
+    },
+    "@0a49": {
+      "user_line_comment": "--- Effect: Arpeggio Setup ---"
+    },
+    "@0a62": {
+      "user_line_comment": "--- Pattern Position Advance ---"
+    },
+    "@0a6a": {
+      "user_side_comment": "$7F = end of pattern"
+    },
+    "@0a8b": {
+      "user_side_comment": "$FF = end of song, loop"
+    },
+    "@0a9b": {
+      "user_side_comment": "$FE = stop voice"
+    },
+    "@0ace": {
+      "user_line_comment": "--- Trigger New Note ---\nGate off, set ADSR for quick silence, then load instrument."
+    },
+    "@0ad1": {
+      "user_side_comment": "ADSR = $00/$0F (instant release)"
+    },
+    "@0add": {
+      "user_side_comment": "control = $08 (noise, gate off)"
+    },
+    "@0ae0": {
+      "user_line_comment": "--- Load Instrument Data ---"
+    },
+    "@0b0d": {
+      "user_line_comment": "--- Setup Filter Routing ---"
+    },
+    "@0b6b": {
+      "user_line_comment": "--- Write ADSR & Gate On ---"
+    },
+    "@0b85": {
+      "user_side_comment": "control = $09 (gate on)"
+    },
+    "@0b8b": {
+      "user_side_comment": "PWM delay counter",
+      "user_line_comment": "--- Process Effects (PWM, Filter, Arpeggio, Vibrato) ---"
+    },
+    "@0b96": {
+      "user_line_comment": "--- Update PWM Parameters ---"
+    },
+    "@0be0": {
+      "user_line_comment": "--- Apply PWM (Triangle Wave Oscillator) ---"
+    },
+    "@0c15": {
+      "user_side_comment": "flip PWM direction at bounds"
+    },
+    "@0c28": {
+      "user_line_comment": "--- Update Filter Sweep ---"
+    },
+    "@0c76": {
+      "user_line_comment": "--- Apply Filter (Triangle Wave) ---"
+    },
+    "@0c9b": {
+      "user_side_comment": "flip filter direction at bounds"
+    },
+    "@0ca3": {
+      "user_side_comment": "arpeggio enabled for this instr?",
+      "user_line_comment": "--- Process Arpeggio & Frequency ---"
+    },
+    "@0cca": {
+      "user_line_comment": "--- Arpeggio: Relative Mode ---"
+    },
+    "@0ce8": {
+      "user_side_comment": "add base note number",
+      "user_line_comment": "--- Calculate Note Frequency ---\nnote_idx = (arp_val + base_note) * 2 + transpose"
+    },
+    "@0cec": {
+      "user_side_comment": "* 2 (word index)"
+    },
+    "@0cee": {
+      "user_side_comment": "add transpose offset"
+    },
+    "@0cf3": {
+      "user_line_comment": "--- Lookup Frequency from Table ---"
+    },
+    "@0cf7": {
+      "user_side_comment": "freq lo from table"
+    },
+    "@0cfa": {
+      "user_side_comment": "add finetune offset"
+    },
+    "@0d09": {
+      "user_side_comment": "read waveform ctrl byte from table",
+      "user_line_comment": "--- Process Vibrato / Portamento ---"
+    },
+    "@0d13": {
+      "user_side_comment": "vibrato enabled?"
+    },
+    "@0d16": {
+      "user_side_comment": "no vibrato, check portamento"
+    },
+    "@0d63": {
+      "user_side_comment": "portamento mode active?",
+      "user_line_comment": "--- Calculate Portamento ---\nCompute semitone interval from freq table, divide by rate"
+    },
+    "@0d68": {
+      "user_side_comment": "note * 2 = word offset"
+    },
+    "@0d6d": {
+      "user_side_comment": "freq[note+1] - freq[note]"
+    },
+    "@0d87": {
+      "user_side_comment": "right-shift loop (divide by 2^rate)",
+      "user_line_comment": "--- Divide Interval by Rate ---"
+    },
+    "@0d93": {
+      "user_side_comment": "dec period counter",
+      "user_line_comment": "--- Update Vibrato Period ---"
+    },
+    "@0d9a": {
+      "user_side_comment": "flip vibrato direction"
+    },
+    "@0da6": {
+      "user_side_comment": "direction flag: 0=add, 1=sub",
+      "user_line_comment": "--- Apply Vibrato Offset ---"
+    },
+    "@0dd4": {
+      "user_side_comment": "freq += vibrato offset",
+      "user_line_comment": "--- Add Vibrato to Base Frequency ---"
+    },
+    "@0df1": {
+      "user_line_comment": "--- Write SID Registers ---\nOutput pulse width, filter cutoff, frequency, and control."
+    },
+    "@0e1b": {
+      "user_side_comment": "next voice (2->1->0)",
+      "user_line_comment": "--- Next Voice / Exit ---"
+    },
+    "@0e1c": {
+      "user_side_comment": "all done when X < 0"
+    },
+    "@0e21": {
+      "user_side_comment": "restore ZP pointers and return"
+    },
+    "@0e28": {
+      "user_side_comment": "C-0 (ref for slide calc)",
+      "user_line_comment": "SID frequency table for PAL system.\n96 entries (8 octaves x 12 notes), 16-bit little-endian.\nNote index 0 = C-0 ($0116 = 278), up to B-7 ($FD2E = 64814).\nFirst entry is used as a reference for portamento/slide calculations.\nAccessed via note index * 2 as word offset."
+    },
+    "@0e2a": {
+      "user_side_comment": "C#0 - start of indexed table (note*2)"
+    },
+    "@0e40": {
+      "user_side_comment": "Octave 1: C-1 to B-1"
+    },
+    "@0e58": {
+      "user_side_comment": "Octave 2: C-2 to B-2"
+    },
+    "@0e70": {
+      "user_side_comment": "Octave 3: C-3 to B-3"
+    },
+    "@0e88": {
+      "user_side_comment": "Octave 4: C-4 to B-4"
+    },
+    "@0ea0": {
+      "user_side_comment": "Octave 5: C-5 to B-5"
+    },
+    "@0eb8": {
+      "user_side_comment": "Octave 6: C-6 to B-6"
+    },
+    "@0ed0": {
+      "user_side_comment": "Octave 7: C-7 to B-7"
+    },
+    "@19e0": {
+      "user_side_comment": "inner loop: copy 256 bytes from current source page to dest page",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\nDemo exit/cleanup stub — must execute from $0340 (tape buffer), NOT from\nits link address here. Its self-modifying INC targets ($0344, $0347) are\nonly correct when the code runs from $0340.\n\nCalled by the shutdown sequence at $2EF3, which:\n  1. ldx #$34 / stx $01  — disable BASIC+KERNAL ROMs, expose all RAM\n  2. Copies 53 bytes of this stub to $0340 (tape buffer, always safe RAM)\n  3. jmp $0340            — execute the copy from its correct location\n\nFrom $0340 the SMC is correct:\n  lda $3200,x  at $0342 → hi-byte operand at $0344  (inc a0344 = next source page)\n  sta $0801,x  at $0345 → hi-byte operand at $0347  (inc a0347 = next dest page)\n\nInner loop copies 256 bytes/iteration; inc a0344/a0347 step both pointers\nto the next page. Loop terminates when the source hi byte wraps $FF→$00,\nhaving bulk-copied the demo's data from $3200+ back into $0801+ (BASIC\nprogram area), restoring the machine's memory state after the demo.\n\nFinally: lda #$37/sta $01 restores standard banking (BASIC+KERNAL+I/O),\ncli re-enables interrupts, jmp RESET_VECTOR cold-starts back to BASIC.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+    },
+    "@19e2": {
+      "user_side_comment": "SMC target: hi byte of source address (initially $32 for $3200)"
+    },
+    "@19e5": {
+      "user_side_comment": "SMC target: hi byte of dest address (initially $08 for $0801)"
+    },
+    "@19e8": {
+      "user_side_comment": "256-byte block done; advance source page"
+    },
+    "@19eb": {
+      "user_side_comment": "advance dest page"
+    },
+    "@19f1": {
+      "user_side_comment": "copy next page; loop until source hi wraps $FF→$00"
+    },
+    "@19f3": {
+      "user_side_comment": "restore standard C64 banking: BASIC+KERNAL+I/O visible"
+    },
+    "@19f7": {
+      "user_side_comment": "re-enable interrupts"
+    },
+    "@19f8": {
+      "user_side_comment": "cold-start back to BASIC"
+    },
+    "@1a00": {
+      "user_side_comment": "Advance sine phase",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nAdvances a sine wave phase index and splits the corresponding table value\ninto a fine scroll value (for VIC-II $D016) and a coarse character offset\n(for screen tile positioning). Used by all three tube bands.\n\nInputs:  X = current sine phase index (0-159, maintained via self-mod by caller)\nOutputs: A = $D016 value (fine scroll 0-7 inverted | multicolor bit),\n         Y = coarse character offset (0-31),\n         X = updated phase index\nSide Effects: None (pure computation)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1a01": {
+      "user_side_comment": "Table has 160 entries"
+    },
+    "@1a05": {
+      "user_side_comment": "Wrap to 0 at end of table"
+    },
+    "@1a07": {
+      "user_side_comment": "Read 8-bit sine value (0-255)"
+    },
+    "@1a0a": {
+      "user_side_comment": "Save full value for fine scroll extraction"
+    },
+    "@1a0b": {
+      "user_side_comment": "Keep bits 7-3 (coarse part)"
+    },
+    "@1a0c": {
+      "user_side_comment": "Divide by 8 → coarse offset (0-31)"
+    },
+    "@1a10": {
+      "user_side_comment": "Y = coarse character offset"
+    },
+    "@1a11": {
+      "user_side_comment": "Restore full sine value"
+    },
+    "@1a12": {
+      "user_side_comment": "Keep bits 2-0 (fine scroll 0-7)"
+    },
+    "@1a14": {
+      "user_side_comment": "Invert: VIC scrolls opposite direction"
+    },
+    "@1a16": {
+      "user_side_comment": "Set bit 4 = multicolor mode for $D016"
+    },
+    "@1a19": {
+      "user_side_comment": "restore tube charset ($0800) and screen ($0400) for top of next frame",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nFirst raster IRQ handler to fire each frame. Fires at raster line $FB\n(below visible screen, in the bottom border), triggered by irq_hanlder_f8.\n\nThis handler has two roles beyond the standard raster split mechanics:\n\n1. DISPLAY SETUP: Restores $D018 to the tube layout (charset $0800, screen\n   $0400), applies the orange/brown tube palette, enables multicolor+38-col\n   via $D016 (self-modified for scroll), and writes $D011=$17 to set the\n   raster compare register upper bit and enable the display. This is the\n   setup that takes effect at the very top of the next frame.\n\n2. SID TICK + LOGO ANIMATION SYNC: Calls sid_play to advance the music\n   driver for this frame, then reads the waveform bytes of all three SID\n   voices (voice_waveform/$170A, a170B, a170C). If any voice has bit 7 set\n   ($80 = rest/gate-off in the music driver), the logo color animation index\n   (a226F) is reset to $02, pausing the color shimmer at its starting step.\n   This couples the visual animation to musical phrasing.\n\nFinally, arms raster_irq_upper_tube at raster $40 to start the visible\nportion of the raster chain on the next frame.\n\nInputs:       voice_waveform ($170A), a170B, a170C — SID voice waveform states\nOutputs:      None\nSide Effects: $D018 set to tube layout; $D016 set to multicolor+38-col;\n              $D011 written to enable display + set raster bit 8;\n              sid_play called (advances music driver one frame);\n              a226F reset to $02 if any voice is in rest state;\n              next IRQ armed at raster $40 -> raster_irq_upper_tube\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
+      "immediate_format": "Binary"
+    },
+    "@1a1e": {
+      "user_side_comment": "orange/brown tube palette for the top of the next frame",
+      "enum_usage": "VicIIColors"
+    },
+    "@1a20": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1a22": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1a2d": {
+      "user_side_comment": "self-modified operand: multicolor+38-col; bits 0-2 may carry scroll offset",
+      "immediate_format": "Binary"
+    },
+    "@1a32": {
+      "user_side_comment": "enable display + clear raster bit 8 (lines 0-255 visible)"
+    },
+    "@1a37": {
+      "user_side_comment": "advance SID music driver one frame tick"
+    },
+    "@1a3a": {
+      "user_side_comment": "driver-internal SID ctrl byte for voice 0; written to $D404 by sid_play",
+      "user_line_comment": "SID-SYNC TRICK: Immediately after sid_play advances the music driver, we\npeer into the driver's internal waveform state for all 3 voices. The driver\nstores the raw SID voice control byte (the value it will write to $D404,\n$D40B, $D412) in voice_waveform_1/voice_waveform_2/voice_waveform_3.\nIn this driver, $80 (noise waveform + gate off) is the sentinel for\n\"note release / rest\".\n\nIf ANY voice has just released its note, the logo color animation index\n(a226F, the self-modified operand of LDX #$xx in irq_handler_top_tube)\nis snapped back to step $02. This resets the shimmer cycle so every new\nnote attack launches a fresh color flash on the Laxity logo.\n\nThe animation table is designed to fade: bright (step 5) → dark → black\n(step 0). By resetting on note boundaries, the logo visually pulses in\nperfect sync with the music phrasing. This is deliberate — not a coincidence."
+    },
+    "@1a3d": {
+      "user_side_comment": "$80 = noise waveform + gate-off; this driver uses it as the note-release sentinel"
+    },
+    "@1a41": {
+      "user_side_comment": "driver-internal SID ctrl byte for voice 1; written to $D40B by sid_play"
+    },
+    "@1a44": {
+      "user_side_comment": "same sentinel check"
+    },
+    "@1a48": {
+      "user_side_comment": "driver-internal SID ctrl byte for voice 2; written to $D412 by sid_play"
+    },
+    "@1a4b": {
+      "user_side_comment": "same sentinel check; if none triggered, animation continues its countdown"
+    },
+    "@1a4f": {
+      "user_side_comment": "at least one voice is releasing: snap shimmer back to step $02 (mid-fade, not full-bright)"
+    },
+    "@1a51": {
+      "user_side_comment": "self-modifies the LDX #$xx operand at $226E — resets the per-frame countdown for next frame"
+    },
+    "@1a56": {
+      "immediate_format": {
+        "LowByte": 8797
+      }
+    },
+    "@1a58": {
+      "immediate_format": {
+        "HighByte": 8797
+      }
+    },
+    "@1a5d": {
+      "user_line_comment": "Raster IRQ chain — drives all per-scanline VIC-II splits for the full-screen\neffect. The chain fires ~11 times per frame, one handler per screen region.\nEach handler sets the appropriate background/multicolor palette and switches\nchart/screen bank as needed, then calls set_next_irq_state (A=next raster\nline, X/Y=lo/hi of next handler), acknowledges the VIC IRQ via LSR $D019,\nand exits through the KERNAL IRQ return at $EA7E.\n\nRegion map (top to bottom):\n  $40 raster_irq_top_tube     — upper decorative tube bar\n  $46 rater_irq_upper_logo    — upper Laxity logo (blue palette)\n  $6E rater_irq_lower_logo    — lower Laxity logo (red palette)\n  $96 raster_irq_mid_tube     — middle tube bar\n  $A0 raster_irq_mid_tube_ext — transition (same tube palette)\n  $A6 raster_irq_tube_scroller_gap — delay + black bg, switches to hi-res\n  $B6 raster_irq_upper_scroller — upper scroller (blue, charset at $2800)\n  $C6 raster_irq_lower_scroller — lower scroller (red)\n  $D6 raster_irq_scroller_tube_gap — delay + hi-res, charset back to $0800\n  $E6 raster_irq_bottom_tube  — bottom tube bar; bumps frame-sync counter\n  $F0 raster_irq_frame_end    — wraps back to $40 (top of frame)\n\nInputs:       a226F (color animation index), a2272 (self-mod enable byte)\nOutputs:      None\nSide Effects: $D016/$D018/$D021–$D023 updated per split; $D012+$0314/$0315\n              reprogrammed for next handler; a2EA5 incremented each frame"
+    },
+    "@1a5f": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1a61": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1a63": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1a6e": {
+      "user_side_comment": "color animation index (0..5); counts down each active frame",
+      "user_line_comment": "Logo color animation: index counts 5→4→3→2→1→0 at 50Hz, cycling the shimmer\ntables. raster_irq_frame_start resets it to $02 on any SID note-off, so\nevery new note attack restarts a fresh shimmer flash on the Laxity logo.\nThe operand of this LDX is self-modified by the STX at $2276 each frame\nand force-reset by the STA at $2251 on note-off events."
+    },
+    "@1a70": {
+      "user_side_comment": "skips color table update until self-modified to JMP"
+    },
+    "@1a72": {
+      "user_side_comment": "self-modified: file contains $4C (JMP, skips DEX -> frozen). Init writes $2C (BIT, falls through -> active)."
+    },
+    "@1a75": {
+      "user_side_comment": "advance shimmer: step 5→4→3→2→1→0, one per frame (~50Hz)"
+    },
+    "@1a76": {
+      "user_side_comment": "persist: self-modifies the LDX #$xx operand at $226E for the next frame"
+    },
+    "@1a79": {
+      "user_side_comment": "upper logo bg0 color for current animation step"
+    },
+    "@1a7f": {
+      "user_side_comment": "upper logo bg1 color for current animation step"
+    },
+    "@1a85": {
+      "user_side_comment": "upper logo bg2 color for current animation step"
+    },
+    "@1a8b": {
+      "user_side_comment": "lower logo bg0 color for current animation step"
+    },
+    "@1a91": {
+      "user_side_comment": "lower logo bg1 color for current animation step"
+    },
+    "@1a97": {
+      "user_side_comment": "lower logo bg2 color for current animation step"
+    },
+    "@1a9f": {
+      "immediate_format": {
+        "LowByte": 8870
+      }
+    },
+    "@1aa1": {
+      "immediate_format": {
+        "HighByte": 8870
+      }
+    },
+    "@1aa6": {
+      "user_side_comment": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the upper half of the Laxity logo (blue/cyan band).\nFires at raster line $46. Sets VIC-II multicolor background registers and\nenables multicolor + 38-column mode, then chains to raster_irq_lower_logo.\n\nThe three background color immediates (LDA/LDX/LDY #imm) are NOT fixed —\ntheir operand bytes at a22A9/a22AB/a22AD are overwritten every frame by\nraster_irq_upper_tube using values from tbl_background_color_46_0/1/2,\ncycling through 6 palette steps to produce the color-shimmer animation\nvisible on the logo.\n\nInputs:       a22A9 (bg0 immediate), a22AB (bg1 immediate), a22AD (bg2 immediate)\n              — all self-modified by raster_irq_upper_tube each frame\nOutputs:      None\nSide Effects: $D021-$D023 updated to current animation color step;\n              $D016 set to multicolor + 38-col mode;\n              next IRQ armed at raster $6E → raster_irq_lower_logo\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1aa8": {
+      "user_side_comment": "self-modified operand (a22A9): bg0 color written by raster_irq_upper_tube from tbl_background_color_46_0",
+      "enum_usage": "VicIIColors"
+    },
+    "@1aaa": {
+      "user_side_comment": "self-modified operand (a22AB): bg1 color written by raster_irq_upper_tube from tbl_background_color_46_1",
+      "enum_usage": "VicIIColors"
+    },
+    "@1aac": {
+      "user_side_comment": "self-modified operand (a22AD): bg2 color written by raster_irq_upper_tube from tbl_background_color_46_2",
+      "enum_usage": "VicIIColors"
+    },
+    "@1ab7": {
+      "user_side_comment": "multicolor mode on, 38-column (hides left/right border artifacts during color switch)",
+      "immediate_format": "Binary"
+    },
+    "@1abe": {
+      "immediate_format": {
+        "LowByte": 8901
+      }
+    },
+    "@1ac0": {
+      "immediate_format": {
+        "HighByte": 8901
+      }
+    },
+    "@1ac5": {
+      "user_side_comment": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the lower half of the Laxity logo (red/warm band).\nFires at raster line $6E. Sets VIC-II multicolor background registers only\n(no $D016 write — inherits multicolor + 38-col from raster_irq_upper_logo),\nthen chains to irq_handler_96 (middle tube).\n\nThe three background color immediates (LDA/LDX/LDY #imm) are NOT fixed —\ntheir operand bytes at a22C8/a22CA/a22CC are overwritten every frame by\nraster_irq_upper_tube using values from tbl_background_color_6e_0/1/2,\ncycling through 6 warm palette steps (grays, reds, light reds) in sync\nwith the cool palette cycling on the upper logo, producing the two-tone\ncolor-shimmer animation across the full Laxity logo.\n\nInputs:       a22C8 (bg0 immediate), a22CA (bg1 immediate), a22CC (bg2 immediate)\n              — all self-modified by raster_irq_upper_tube each frame\nOutputs:      None\nSide Effects: $D021-$D023 updated to current animation color step;\n              next IRQ armed at raster $96 → irq_handler_96 (middle tube)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1ac7": {
+      "user_side_comment": "self-modified operand (a22C8): bg0 color written by raster_irq_upper_tube from tbl_background_color_6e_0",
+      "enum_usage": "VicIIColors"
+    },
+    "@1ac9": {
+      "user_side_comment": "self-modified operand (a22CA): bg1 color written by raster_irq_upper_tube from tbl_background_color_6e_1",
+      "enum_usage": "VicIIColors"
+    },
+    "@1acb": {
+      "user_side_comment": "self-modified operand (a22CC): bg2 color written by raster_irq_upper_tube from tbl_background_color_6e_2",
+      "immediate_format": "Hex",
+      "enum_usage": "VicIIColors"
+    },
+    "@1acd": {
+      "user_side_comment": "no $D016 write here — inherits multicolor+38-col mode from raster_irq_upper_logo"
+    },
+    "@1ad8": {
+      "immediate_format": {
+        "LowByte": 8927
+      }
+    },
+    "@1ada": {
+      "immediate_format": {
+        "HighByte": 8927
+      }
+    },
+    "@1adf": {
+      "user_side_comment": "restore tube charset/screen layout (was $2800 logo charset during logo region)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the middle decorative tube bar.\nFires at raster line $96. Key transition point: switches $D018 back to the\ntube charset ($0800) and screen ($0400), which were set to the logo charset\n($2800) by raster_irq_upper_logo for the Laxity logo region above.\n\nThe $D016 operand (a22F4) is self-modified every frame by update_scroller_and_tubes\n(via sine_scroller_update, phase pointer at a0E29) to update the pixel-level\nhorizontal scroll offset (bits 0-2 of $D016), producing the animated side-scrolling\nmovement of the tube tiles. Palette is fixed (orange/brown), matching the upper\nand lower tube handlers.\n\nInputs:       a22F4 ($D016 scroll value) — self-modified by update_scroller_and_tubes\nOutputs:      None\nSide Effects: $D018 switched to tube layout (charset=$0800, screen=$0400);\n              $D021-$D023 set to orange/brown tube palette;\n              $D016 written with current horizontal scroll offset;\n              next IRQ armed at raster $A0 → irq_handler_a0\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
+      "immediate_format": "Binary"
+    },
+    "@1ae4": {
+      "user_side_comment": "fixed orange/brown tube palette (not animated, unlike logo region)",
+      "enum_usage": "VicIIColors"
+    },
+    "@1ae6": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1ae8": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1af3": {
+      "user_side_comment": "self-modified operand (a22F4): scroll offset written by update_scroller_and_tubes via sine_scroller_update (phase at a0E29)",
+      "immediate_format": "Binary"
+    },
+    "@1afa": {
+      "immediate_format": {
+        "LowByte": 8961
+      }
+    },
+    "@1afc": {
+      "immediate_format": {
+        "HighByte": 8961
+      }
+    },
+    "@1b01": {
+      "user_side_comment": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nLower extension of the middle tube raster region.\nFires at raster line $A0, immediately after raster_irq_mid_tube ($96).\nReapplies the identical orange/brown palette to maintain stable color across\nthe full height of the tube bar. No $D016 or $D018 writes — both are\ninherited unchanged from raster_irq_mid_tube (correct charset and scroll\noffset already in effect).\n\nThe split into two handlers exists because raster_irq_mid_tube only fires\nonce at the top of the tube ($96); this handler covers the lower rows\n($A0-$A6) with the same palette before handing off to the gap transition.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021-$D023 reapplied with orange/brown tube palette;\n              next IRQ armed at raster $A6 -> raster_irq_tube_scroller_gap\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1b03": {
+      "user_side_comment": "same orange/brown palette as raster_irq_mid_tube — no $D016/$D018 change needed",
+      "enum_usage": "VicIIColors"
+    },
+    "@1b05": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b07": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b14": {
+      "immediate_format": {
+        "LowByte": 8987
+      }
+    },
+    "@1b16": {
+      "immediate_format": {
+        "HighByte": 8987
+      }
+    },
+    "@1b1b": {
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nTransition buffer between the middle tube and the upper scroller regions.\nFires at raster line $A6. Inserts a thin black separator row between the\ntube and scroller by zeroing $D021, and switches $D016 to hi-res 38-col\n(clearing the multicolor bit set by raster_irq_mid_tube), before handing\noff to raster_irq_upper_scroller at raster line $B6.\n\nThe busy-loop delay (DEX/BNE, 2 iterations) provides cycle-accurate\ntiming so the VIC register writes land on the correct scanline.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021 set to black (separator line between tube and scroller);\n              $D016 switched to hi-res 38-col (clears multicolor bit);\n              next IRQ armed at raster $B6 -> raster_irq_upper_scroller\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1b1d": {
+      "user_side_comment": "cycle-accurate delay: ensures VIC writes land on the correct scanline"
+    },
+    "@1b20": {
+      "user_side_comment": "black bg0 = thin separator line between tube and scroller"
+    },
+    "@1b23": {
+      "user_side_comment": "clear multicolor bit, stay in 38-col mode for the gap row",
+      "immediate_format": "Binary"
+    },
+    "@1b2a": {
+      "immediate_format": {
+        "LowByte": 9009
+      }
+    },
+    "@1b2c": {
+      "immediate_format": {
+        "HighByte": 9009
+      }
+    },
+    "@1b31": {
+      "user_side_comment": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the upper text scroller (blue \"OLDSCHOOL\" band).\nFires at raster line $B6. Applies pixel-level horizontal smooth scroll via\n$D016 and switches to the scroller charset at $2800, then chains to\nraster_irq_lower_scroller at raster $C6.\n\nSmooth scroll mechanism:\n  smooth_scroll_phase ($2334) is a dual-purpose byte: it is both the\n  self-modifying immediate operand of LDA #imm at $2333 AND the canonical\n  scroll phase variable. Each frame, update_scroller_and_tubes:\n    - Reads smooth_scroll_phase, subtracts 3 (scrolls 3px left per frame)\n    - Writes it back (patching the LDA operand for this IRQ)\n    - On underflow: wraps to 0-7, shifts screen row left by 1 char,\n      fetches the next char from scroller_txt and renders it rightmost\n  When this IRQ fires, LDA smooth_scroll_phase loads the pre-patched\n  pixel offset; ORA #$10 forces multicolor on; result -> $D016 bits 0-2.\n\nInputs:       smooth_scroll_phase ($2334) — self-modified by update_scroller_and_tubes\nOutputs:      None\nSide Effects: $D016 set with pixel scroll offset + multicolor + 38-col;\n              $D018 switched to scroller charset ($2800), screen ($0400);\n              $D021-$D023 set to blue/cyan palette;\n              next IRQ armed at raster $C6 -> raster_irq_lower_scroller\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1b33": {
+      "user_side_comment": "dual-purpose: self-mod operand AND scroll phase storage; patched by update_scroller_and_tubes (-3px/frame)"
+    },
+    "@1b35": {
+      "user_side_comment": "force multicolor bit on; bits 0-2 carry pixel scroll offset from smooth_scroll_phase"
+    },
+    "@1b3a": {
+      "user_side_comment": "switch to scroller/logo charset at $2800; reused for both logo and scroller text",
+      "immediate_format": "Binary"
+    },
+    "@1b3f": {
+      "user_side_comment": "fixed blue/cyan palette matching upper Laxity logo for visual continuity",
+      "enum_usage": "VicIIColors"
+    },
+    "@1b41": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b43": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b50": {
+      "immediate_format": {
+        "LowByte": 9047
+      }
+    },
+    "@1b52": {
+      "immediate_format": {
+        "HighByte": 9047
+      }
+    },
+    "@1b57": {
+      "user_side_comment": "3-iteration busy-loop for cycle-accurate raster split timing",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the lower half of the scroller band (red/warm palette).\nFires at raster line $C6. Splits the scroller region into two color bands,\nmiroring the two-tone palette split of the Laxity logo above:\n  Upper scroller ($B6): blue/cyan  (matching the upper logo)\n  Lower scroller ($C6): yellow/red (matching the lower logo)\n\nThis handler writes NO $D016 or $D018 — both are inherited\nunchanged from raster_irq_upper_scroller. This ensures the two scroller\nbands share the exact same charset ($2800), smooth scroll phase, and\npixel scroll offset, so the text rows move in perfect lockstep.\n\nThe 3-iteration busy-loop provides cycle-accurate delay for the raster\nsplit to land cleanly on the correct scanline between the two color bands.\n\nInputs:       Inherits $D016 (scroll+multicolor) and $D018 (charset $2800)\n              from raster_irq_upper_scroller — NOT independently set\nOutputs:      None\nSide Effects: $D021-$D023 updated to warm yellow/red palette;\n              next IRQ armed at raster $D6 -> raster_irq_scroller_tube_gap\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1b59": {
+      "user_side_comment": "busy-loop delay: 3 iterations to align scroller raster split"
+    },
+    "@1b5c": {
+      "user_side_comment": "warm yellow/red palette — mirrors lower Laxity logo colors for visual symmetry",
+      "enum_usage": "VicIIColors"
+    },
+    "@1b5e": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b60": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b62": {
+      "user_side_comment": "no $D016/$D018 write — inherits charset ($2800) and scroll phase from raster_irq_upper_scroller; text rows move in lockstep"
+    },
+    "@1b6d": {
+      "immediate_format": {
+        "LowByte": 9076
+      }
+    },
+    "@1b6f": {
+      "immediate_format": {
+        "HighByte": 9076
+      }
+    },
+    "@1b74": {
+      "user_side_comment": "2-iteration busy-loop for cycle-accurate raster split timing",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nScroller-to-tube transition gap handler. Fires at raster line $D6.\nMirror of raster_irq_tube_scroller_gap ($A6) but in the reverse direction:\nreverts VIC display mode and charset from scroller layout back to the\ndecorative tube configuration, before handing off to irq_handler_e6 (bottom tube).\n\nReverts $D016 to hi-res 38-col (clears multicolor set by scrollers above),\nand switches $D018 back to tube charset at $0800 / screen $0400 (away from\nscroller charset at $2800). Sets $D021 black for a clean one-line gap.\n\nThe delay is a 2-iteration busy-loop plus an extra NOP (vs. just the loop\nin raster_irq_tube_scroller_gap), adding 2 extra cycles to account for the\ndifferent scanline position and ensure VIC writes land correctly.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D016 reverted to hi-res 38-col (multicolor cleared);\n              $D018 restored to tube charset ($0800) / screen ($0400);\n              $D021 set black (thin separator line between scroller and tube);\n              next IRQ armed at raster $E6 -> irq_handler_e6 (bottom tube)\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1b79": {
+      "user_side_comment": "extra 2-cycle NOP pad (vs. raster_irq_tube_scroller_gap) for scanline alignment at $D6"
+    },
+    "@1b7a": {
+      "user_side_comment": "clear multicolor bit, revert to hi-res 38-col for bottom tube region",
+      "immediate_format": "Binary"
+    },
+    "@1b7f": {
+      "user_side_comment": "restore tube charset at $0800 and screen at $0400 (away from scroller charset $2800)",
+      "immediate_format": "Binary"
+    },
+    "@1b84": {
+      "user_side_comment": "black bg0 = thin separator line between scroller and bottom tube",
+      "enum_usage": "VicIIColors"
+    },
+    "@1b8b": {
+      "immediate_format": {
+        "LowByte": 9106
+      }
+    },
+    "@1b8d": {
+      "immediate_format": {
+        "HighByte": 9106
+      }
+    },
+    "@1b92": {
+      "user_side_comment": "self-modified operand (a2393): scroll offset written by update_scroller_and_tubes via sine_scroller_update (phase at a0E49)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nRaster IRQ handler for the bottom decorative tube bar.\nFires at raster line $E6. Structurally mirrors raster_irq_mid_tube but with\nan independent sine scroll phase (a0E49, offset $30 vs. mid tube's $18),\ngiving the two tube bars a staggered wave motion rather than moving in sync.\n\nThe $D016 operand (a2393) is self-modified every frame by update_scroller_and_tubes\n(via sine_scroller_update, phase pointer at a0E49) for the horizontal scroll.\nTwo leading NOPs fine-tune cycle timing at scanline $E6.\n\nAlso serves as the frame-sync tick source: INC a2EA5 is the only place this\ncounter is written, and it gates all per-frame updates in wait_frame_or_exit\n(tube fill, scroller advance, sine phase increments).\n\nInputs:       a2393 ($D016 scroll value) — self-modified by update_scroller_and_tubes\n              via sine_scroller_update (phase at a0E49, sine offset $30)\nOutputs:      None\nSide Effects: $D016 set with current horizontal scroll + multicolor + 38-col;\n              $D021-$D023 set to warm orange/red tube palette;\n              a2EA5 incremented (main loop frame-sync tick);\n              next IRQ armed at raster $F0 -> raster_irq_frame_end\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-",
+      "immediate_format": "Binary"
+    },
+    "@1b97": {
+      "user_side_comment": "2-cycle NOP padding to fine-tune palette write timing at scanline $E6"
+    },
+    "@1b99": {
+      "user_side_comment": "warm orange/red tube palette (independent phase gives staggered motion vs. mid tube)",
+      "enum_usage": "VicIIColors"
+    },
+    "@1b9b": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1b9d": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1ba8": {
+      "user_side_comment": "sole writer of frame-sync counter; gates all per-frame updates in wait_frame_or_exit"
+    },
+    "@1bab": {
+      "user_side_comment": "bump frame-sync counter; polled by wait_frame_or_exit in main loop"
+    },
+    "@1bad": {
+      "immediate_format": {
+        "LowByte": 9140
+      }
+    },
+    "@1baf": {
+      "immediate_format": {
+        "HighByte": 9140
+      }
+    },
+    "@1bb4": {
+      "user_side_comment": "NOP padding for stable raster timing (consistent cycle offset after IRQ)",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nEnd-of-frame raster handler. Fires at raster line $F0 (near bottom of screen).\nApplies the same orange/brown palette as raster_irq_upper_tube to maintain\nvisual continuity as the raster beam wraps back to the top.\n\nDoes NOT end with JMP j23CB. Instead it falls through into irq_hanlder_f8\nat $23C5, a shared epilogue also called by the init code at $2E6C. This tail-\nfall avoids an extra JMP and arms irq_handler_fb ($FB) as the final link,\nwhich re-arms raster_irq_upper_tube to restart the full 11-handler chain\non the next frame.\n\nInputs:       None\nOutputs:      None\nSide Effects: $D021-$D023 set to upper-tube orange/brown palette;\n              falls into irq_hanlder_f8 which arms raster $FB -> irq_handler_fb\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@1bb6": {
+      "user_side_comment": "same palette as raster_irq_upper_tube for visual continuity at frame wrap",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bb8": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1bba": {
+      "enum_usage": "VicIIColors"
+    },
+    "@1bc5": {
+      "user_side_comment": "shared epilogue entry point (also called directly by init at $2E6C); no JMP above — fall-through from raster_irq_frame_end"
+    },
+    "@1bc7": {
+      "immediate_format": {
+        "LowByte": 8729
+      }
+    },
+    "@1bc9": {
+      "immediate_format": {
+        "HighByte": 8729
+      }
+    },
+    "@1bce": {
+      "user_side_comment": "acknowledge VIC IRQ and exit via KERNAL return ($EA7E: pop A/X/Y, RTI)"
+    },
+    "@1bd1": {
+      "user_side_comment": "clear intr flags, pop y, pop x, pop a, rti"
+    },
+    "@1bd4": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bd5": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bd6": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bd7": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bd8": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bd9": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bda": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bdb": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bdc": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bdd": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bde": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bdf": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be0": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be1": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be2": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be3": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be4": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be5": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be6": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be7": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be8": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1be9": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bea": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1beb": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bec": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bed": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bee": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bef": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf0": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf1": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf2": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf3": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf4": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf5": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf6": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1bf7": {
+      "user_side_comment": ";",
+      "enum_usage": "VicIIColors"
+    },
+    "@1c00": {
+      "user_line_comment": "screen"
+    },
+    "@2000": {
+      "user_line_comment": "charset"
+    },
+    "@2600": {
+      "user_side_comment": "disable interrupts for safe hardware setup",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nMain entry point, initialization, and execution loop of the demo.\nSets up VIC-II, clears screen, initializes tables, hooks raster IRQ,\nand runs the main loop with scroller and effect updates.\n\nInputs:  None\nOutputs: None\nSide Effects: Modifies VIC-II, SID, Screen RAM, Color RAM, and hooks IRQ.\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@2603": {
+      "user_side_comment": "blank screen during init to prevent visual glitches"
+    },
+    "@2606": {
+      "user_side_comment": "black border"
+    },
+    "@2609": {
+      "user_side_comment": "dark gray background",
+      "enum_usage": "VicIIColors"
+    },
+    "@260e": {
+      "user_side_comment": "sync KERNAL background color shadow register"
+    },
+    "@2611": {
+      "user_side_comment": "clear screen RAM via KERNAL routine"
+    },
+    "@2614": {
+      "user_side_comment": "disable NMI (Restore key) to prevent unwanted resets",
+      "immediate_format": {
+        "LowByte": 65217
+      }
+    },
+    "@2619": {
+      "user_side_comment": "loop 1: 161 bytes; copy charset screen codes and color data, zero scroller rows"
+    },
+    "@261b": {
+      "user_side_comment": "logo: rows 0-3"
+    },
+    "@2621": {
+      "user_side_comment": "logo: rows 4-7"
+    },
+    "@2627": {
+      "user_side_comment": "zero scroller text rows ($062F, $06CF) — blank before scroller starts"
+    },
+    "@2632": {
+      "user_side_comment": "loop 2: 40 bytes; fill screen/color rows for tube tiles and scroller band"
+    },
+    "@2634": {
+      "user_side_comment": "screen $0450/$05B8: zero = tube tile char 0 (filled by update_scroller_and_tubes)"
+    },
+    "@263c": {
+      "user_side_comment": "screen $0630/$0748: $FE = blank scroller char (placeholder until scroller runs)"
+    },
+    "@2644": {
+      "user_side_comment": "color RAM $DA30/$DB48: $08 = orange for tube tile rows",
+      "enum_usage": "VicIIColors"
+    },
+    "@264c": {
+      "user_side_comment": "screen $0658/$0720: $FF = tube tile char 255 (filled by update_scroller_and_tubes)"
+    },
+    "@2654": {
+      "user_side_comment": "color RAM $DA58/$DB20: $09 = light brown for remaining tube rows",
+      "enum_usage": "VicIIColors"
+    },
+    "@265f": {
+      "user_side_comment": "enable VIC raster interrupt"
+    },
+    "@2664": {
+      "user_side_comment": "disable CIA1 timer interrupts (prevent conflict with raster IRQ)"
+    },
+    "@2667": {
+      "user_side_comment": "read CIA1 ICR to clear any pending interrupt"
+    },
+    "@266a": {
+      "user_side_comment": "arm first IRQ handler (irq_hanlder_f8) at raster $F8; starts the full raster chain"
+    },
+    "@266c": {
+      "immediate_format": {
+        "LowByte": 9157
+      }
+    },
+    "@266e": {
+      "immediate_format": {
+        "HighByte": 9157
+      }
+    },
+    "@2675": {
+      "user_side_comment": "initialize SID music driver; A=0 selects song 0"
+    },
+    "@2678": {
+      "user_side_comment": "prime tube/scroller state before IRQs start firing (avoids first-frame glitch)"
+    },
+    "@267b": {
+      "user_side_comment": "enable interrupts — raster chain begins firing"
+    },
+    "@267c": {
+      "user_side_comment": "startup delay: wait $C1 (193) frames before activating logo color animation"
+    },
+    "@2684": {
+      "user_side_comment": "self-modify: write $2C (BIT opcode) over $4C (JMP) at a2272 to fall through to DEX — activates animation"
+    },
+    "@2689": {
+      "user_side_comment": "second startup delay: another $C1 frames before entering main loop"
+    },
+    "@2691": {
+      "user_side_comment": "wait for frame tick (gated by raster_irq_bottom_tube via a2EA5)"
+    },
+    "@2694": {
+      "user_side_comment": "update tube sine scroll positions and advance text scroller one step"
+    },
+    "@269a": {
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nConfigures the next raster interrupt in the VIC-II IRQ chain.\nSets the target scanline in $D012 and updates the KERNAL IRQ vector ($0314/$0315).\nInputs:       A = target raster scanline\n              X = low byte of next IRQ handler address\n              Y = high byte of next IRQ handler address\nOutputs:      None\nSide Effects: Programs VIC-II $D012 and KERNAL IRQ shadow vector $0314-$0315\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@26a4": {
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nSynchronizes execution with the raster frame tick and polls joystick exit.\n\nUses a self-modifying loop:\n  1. Busy-waits until the immediate operand of the LDA at $2EA5 (which is\n     incremented at 50Hz by the bottom-tube raster IRQ) becomes non-zero.\n  2. Decrements that operand at $2EA5 back down to consume the tick.\n  3. Checks CIA1 Port B ($DC01) for the Port 2 Joystick fire button.\n  4. If fire is pressed, discards the JSR return address and jumps to handle_exit.\n  5. Otherwise, returns to continue execution.\n\nInputs:       Self-modified tick count at $2EA5\nOutputs:      None\nSide Effects: Resets tick count, may abort main loop and branch to handle_exit\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@26b6": {
+      "user_side_comment": "discard JSR return address from stack to escape the main loop",
+      "user_line_comment": "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-\nDemo exit and full system cleanup handler.\nTriggered by joystick fire button (port 2) detected in wait_frame_or_exit.\nDoes NOT return — ends with a warm RESET back to BASIC.\n\nSequence:\n  1. Discard JSR return address (2x PLA) to escape the main loop\n  2. Silence SID (zero all 29 registers), blank screen\n  3. Restore KERNAL IRQ vector, VIC-II defaults, CIA/IRQ via IOINIT\n  4. Display credits row: \"CODE:DIDI  LOGO:AGD  4X4:DMD  MUSIC:DEEK\"\n  5. Relocate cleanup_reloc_0340 stub to $0340 (tape buffer), jump there;\n     stub restores BASIC ROM from $3200 -> $0801, then JMPs to RESET\n\nThe cleanup stub is relocated because it overwrites $0801+ (BASIC program\nRAM) and cannot safely run in place from its original location.\n\nInputs:       None\nOutputs:      Does not return\nSide Effects: SID silenced; VIC-II reset to defaults; IRQ vector restored;\n              credits written to screen row 23; BASIC ROM restored;\n              warm RESET via JMP $FCE2\n=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-"
+    },
+    "@26b8": {
+      "user_side_comment": "disable interrupts immediately during teardown"
+    },
+    "@26bb": {
+      "user_side_comment": "blank screen"
+    },
+    "@26be": {
+      "user_side_comment": "black background"
+    },
+    "@26c1": {
+      "user_side_comment": "clear KERNAL keyboard buffer count"
+    },
+    "@26c3": {
+      "user_side_comment": "silence SID: zero all 29 registers ($D400-$D41C)"
+    },
+    "@26cb": {
+      "user_side_comment": "clear screen RAM via KERNAL"
+    },
+    "@26ce": {
+      "user_side_comment": "restore IRQ vector to KERNAL default ($EA31)",
+      "immediate_format": {
+        "LowByte": 59953
+      }
+    },
+    "@26d1": {
+      "immediate_format": {
+        "HighByte": 59953
+      }
+    },
+    "@26d6": {
+      "user_side_comment": "restore VIC-II registers to KERNAL defaults (X=31 selects full register set)"
+    },
+    "@26d8": {
+      "user_side_comment": "set VIC registers to default ones"
+    },
+    "@26db": {
+      "user_side_comment": "re-initialize CIA chips and IRQ system via KERNAL IOINIT"
+    },
+    "@26de": {
+      "user_side_comment": "re-disable IRQs after IOINIT re-enabled them (CLI inside IOINIT)"
+    },
+    "@26e1": {
+      "user_side_comment": "set color RAM to orange for the whole row",
+      "enum_usage": "VicIIColors"
+    },
+    "@26e3": {
+      "user_side_comment": "screen color"
+    },
+    "@26e6": {
+      "user_side_comment": "write credits text to screen row 23"
+    },
+    "@26ef": {
+      "user_side_comment": "set counter for cleanup code relocation (53 bytes)"
+    },
+    "@26f3": {
+      "user_side_comment": "copy cleanup stub from original binary to $0340"
+    },
+    "@26fc": {
+      "user_side_comment": "execute cleanup stub from safe memory (tape buffer area)"
+    }
   },
   "settings": {
     "all_labels": true,
@@ -2630,130 +3554,25 @@
     "fill_run_threshold": 8,
     "exclude_well_known_labels": true
   },
-  "immediate_value_formats": {
-    "3723": "Decimal",
-    "3754": {
-      "LowByte": 12032
-    },
-    "3759": {
-      "HighByte": 12032
-    },
-    "8729": "Binary",
-    "8749": "Binary",
-    "8790": {
-      "LowByte": 8797
-    },
-    "8792": {
-      "HighByte": 8797
-    },
-    "8863": {
-      "LowByte": 8870
-    },
-    "8865": {
-      "HighByte": 8870
-    },
-    "8887": "Binary",
-    "8894": {
-      "LowByte": 8901
-    },
-    "8896": {
-      "HighByte": 8901
-    },
-    "8907": "Hex",
-    "8920": {
-      "LowByte": 8927
-    },
-    "8922": {
-      "HighByte": 8927
-    },
-    "8927": "Binary",
-    "8947": "Binary",
-    "8954": {
-      "LowByte": 8961
-    },
-    "8956": {
-      "HighByte": 8961
-    },
-    "8980": {
-      "LowByte": 8987
-    },
-    "8982": {
-      "HighByte": 8987
-    },
-    "8995": "Binary",
-    "9002": {
-      "LowByte": 9009
-    },
-    "9004": {
-      "HighByte": 9009
-    },
-    "9018": "Binary",
-    "9040": {
-      "LowByte": 9047
-    },
-    "9042": {
-      "HighByte": 9047
-    },
-    "9069": {
-      "LowByte": 9076
-    },
-    "9071": {
-      "HighByte": 9076
-    },
-    "9082": "Binary",
-    "9087": "Binary",
-    "9099": {
-      "LowByte": 9106
-    },
-    "9101": {
-      "HighByte": 9106
-    },
-    "9106": "Binary",
-    "9133": {
-      "LowByte": 9140
-    },
-    "9135": {
-      "HighByte": 9140
-    },
-    "9159": {
-      "LowByte": 8729
-    },
-    "9161": {
-      "HighByte": 8729
-    },
-    "11796": {
-      "LowByte": 65217
-    },
-    "11884": {
-      "LowByte": 9157
-    },
-    "11886": {
-      "HighByte": 9157
-    },
-    "11982": {
-      "LowByte": 59953
-    },
-    "11985": {
-      "HighByte": 59953
-    }
-  },
-  "bookmarks": {},
-  "cursor_address": 0,
-  "hex_dump_cursor_address": 12784,
+  "cursor_address": 841,
+  "cursor_offset": 6633,
+  "hex_dump_cursor_address": 8672,
+  "hex_dump_cursor_offset": 6624,
   "sprites_cursor_address": 2048,
+  "sprites_cursor_offset": 0,
+  "right_pane_visible": "Debugger",
   "charset_cursor_address": 2048,
-  "right_pane_visible": "HexDump16",
+  "charset_cursor_offset": 0,
+  "bitmap_cursor_address": 0,
   "sprite_multicolor_mode": false,
   "charset_multicolor_mode": false,
-  "bitmap_cursor_address": 24576,
   "bitmap_multicolor_mode": false,
   "hexdump_view_mode": "ScreencodeShifted",
   "splitters": [
-    4064,
-    5871
+    "@07e0",
+    "@0eef"
   ],
   "blocks_view_cursor": 12,
-  "scopes": {},
   "enums": {
     "VicIIColors": {
       "name": "VicIIColors",
@@ -2778,78 +3597,6 @@
       }
     }
   },
-  "enum_usages": {
-    "8734": "VicIIColors",
-    "8736": "VicIIColors",
-    "8738": "VicIIColors",
-    "8799": "VicIIColors",
-    "8801": "VicIIColors",
-    "8803": "VicIIColors",
-    "8872": "VicIIColors",
-    "8874": "VicIIColors",
-    "8876": "VicIIColors",
-    "8903": "VicIIColors",
-    "8905": "VicIIColors",
-    "8907": "VicIIColors",
-    "8932": "VicIIColors",
-    "8934": "VicIIColors",
-    "8936": "VicIIColors",
-    "8963": "VicIIColors",
-    "8965": "VicIIColors",
-    "8967": "VicIIColors",
-    "9023": "VicIIColors",
-    "9025": "VicIIColors",
-    "9027": "VicIIColors",
-    "9052": "VicIIColors",
-    "9054": "VicIIColors",
-    "9056": "VicIIColors",
-    "9092": "VicIIColors",
-    "9113": "VicIIColors",
-    "9115": "VicIIColors",
-    "9117": "VicIIColors",
-    "9142": "VicIIColors",
-    "9144": "VicIIColors",
-    "9146": "VicIIColors",
-    "9172": "VicIIColors",
-    "9173": "VicIIColors",
-    "9174": "VicIIColors",
-    "9175": "VicIIColors",
-    "9176": "VicIIColors",
-    "9177": "VicIIColors",
-    "9178": "VicIIColors",
-    "9179": "VicIIColors",
-    "9180": "VicIIColors",
-    "9181": "VicIIColors",
-    "9182": "VicIIColors",
-    "9183": "VicIIColors",
-    "9184": "VicIIColors",
-    "9185": "VicIIColors",
-    "9186": "VicIIColors",
-    "9187": "VicIIColors",
-    "9188": "VicIIColors",
-    "9189": "VicIIColors",
-    "9190": "VicIIColors",
-    "9191": "VicIIColors",
-    "9192": "VicIIColors",
-    "9193": "VicIIColors",
-    "9194": "VicIIColors",
-    "9195": "VicIIColors",
-    "9196": "VicIIColors",
-    "9197": "VicIIColors",
-    "9198": "VicIIColors",
-    "9199": "VicIIColors",
-    "9200": "VicIIColors",
-    "9201": "VicIIColors",
-    "9202": "VicIIColors",
-    "9203": "VicIIColors",
-    "9204": "VicIIColors",
-    "9205": "VicIIColors",
-    "9206": "VicIIColors",
-    "9207": "VicIIColors",
-    "11785": "VicIIColors",
-    "11844": "VicIIColors",
-    "11860": "VicIIColors",
-    "12001": "VicIIColors"
-  },
-  "user_excluded_addresses": []
+  "user_excluded_addresses": [],
+  "import_profile": "Standard"
 }
