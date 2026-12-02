@@ -5,83 +5,83 @@ description: Preview the built-in 24-bit color themes and build partial or custo
 
 # Themes
 
-Regenerator 2000 ships with **built-in 24-bit color themes**—switch anytime in **File → Settings** (++alt+p++ or ++ctrl+comma++).
+Regenerator 2000 ships with **built-in 24-bit color themes**. Switch themes anytime in **File → Settings** (++alt+p++ or ++ctrl+comma++).
 
 ## Built-in Themes
 
 === "Dracula (Default)"
 
-    Dark slate canvas with purple, pink, and cyan highlights.
+    Dark slate background with purple, pink, and cyan highlights.
 
     ![Dracula](theme_dracula.png)
 
 === "Solarized Dark"
 
-    Ethan Schoonover's calibrated low-contrast dark palette.
+    Low-contrast dark Solarized palette.
 
     ![Solarized Dark](theme_solarized_dark.png){ loading=lazy }
 
 === "Solarized Light"
 
-    High-legibility light Solarized variant for bright rooms.
+    Light Solarized palette for bright rooms.
 
     ![Solarized Light](theme_solarized_light.png){ loading=lazy }
 
 === "Gruvbox Dark"
 
-    Warm dark tones with orange, yellow, and aqua syntax contrast.
+    Warm dark tones with orange, yellow, and aqua highlights.
 
     ![Gruvbox Dark](theme_gruvbox_dark.png){ loading=lazy }
 
 === "Gruvbox Light"
 
-    Warm paper background with earthy contrast.
+    Warm paper background with earthy tones.
 
     ![Gruvbox Light](theme_gruvbox_light.png){ loading=lazy }
 
 === "Monokai"
 
-    Deep dark background paired with saturated, high-contrast accents.
+    Dark background with high-contrast colors.
 
     ![Monokai](theme_monokai.png){ loading=lazy }
 
 === "Nord"
 
-    Low-contrast arctic dark palette built on cool blue tones.
+    Low-contrast dark palette with cool blue tones.
 
     ![Nord](theme_nord.png){ loading=lazy }
 
 === "Catppuccin Mocha"
 
-    Dark background with warm pastel accents.
+    Dark background with warm pastel colors.
 
     ![Catppuccin Mocha](theme_catppuccin_mocha.png){ loading=lazy }
 
 === "Catppuccin Latte"
 
-    Light daytime palette with crisp pastel highlights.
+    Light daytime palette with pastel highlights.
 
     ![Catppuccin Latte](theme_catppuccin_latte.png){ loading=lazy }
 
 ### Switching Themes
 
-Open **File → Settings** (++alt+p++ or ++ctrl+comma++), highlight **Theme**, and either press ++left++ / ++right++ to preview themes live or hit ++enter++ to pick from the popup list. Your selection is saved globally across projects.
+Open **File → Settings** (++alt+p++ or ++ctrl+comma++) and highlight **Theme**. Press ++left++ / ++right++ to preview themes live, or press ++enter++ to pick from the list. Regenerator 2000 saves your selection globally across projects.
 
 !!! tip "True-Color Terminal Recommended"
 
-    All themes use 24-bit RGB colors—see [Recommended Terminals](install.md#recommended-terminals) for best rendering.
+    All themes use 24-bit RGB colors. See [Recommended Terminals](install.md#recommended-terminals) for terminal support.
 
 ---
 
 ## Custom Themes
 
-Add `theme-*.toml` files to your configuration directory to create partial overrides or brand-new palettes:
+Add `theme-*.toml` files to your configuration directory to override or add palettes:
 
 --8<-- "config_dir.md"
 
 ### Creating a Custom Theme
 
-1. Dump all built-in themes to use as starting points:
+1.  Dump all built-in themes to use as starting points:
 
     === "macOS"
 
@@ -101,7 +101,7 @@ Add `theme-*.toml` files to your configuration directory to create partial overr
         regenerator2000.exe --dump-theme-files $env:APPDATA\regenerator2000\config\
         ```
 
-2. Create a partial override or full theme—any omitted color key inherits cleanly from `base`:
+2.  Create a partial override or full theme. Any omitted color key inherits from `base`:
 
     ```toml title="theme-green_screen.toml"
     name = "Green Screen"          # (1)!
@@ -116,19 +116,20 @@ Add `theme-*.toml` files to your configuration directory to create partial overr
     2. Optional fallback theme for unspecified keys (defaults to `"Solarized Dark"`).
     3. All color values use `"#RRGGBB"` 24-bit hex strings.
 
-3. Restart Regenerator 2000 and pick **Green Screen** in **Settings → Theme**.
+3.  Restart Regenerator 2000 and pick **Green Screen** in **Settings → Theme**.
 
 /// details | All 45 Theme Color Fields & `hex_color_palette`
-    type: info
+type: info
 
 Every key below accepts a `"#RRGGBB"` hex string (except `hex_color_palette`, an optional 18-entry array of `"#RRGGBB"` strings for the Hexdump color map):
 
-| Category | Fields |
-| :--- | :--- |
-| **Base & Chrome** | `background`, `foreground`, `border_active`, `border_inactive`, `selection_bg`, `selection_fg`, `block_selection_bg`, `block_selection_fg`, `status_bar_bg`, `status_bar_fg`, `minimap_cursor_fg` |
-| **Disassembly** | `address`, `bytes`, `mnemonic`, `operand`, `label`, `label_def`, `comment`, `arrow`, `collapsed_block`, `collapsed_block_bg` |
-| **Hex & Graphics** | `hex_bytes`, `hex_ascii`, `sprite_multicolor_1`, `sprite_multicolor_2`, `charset_multicolor_1`, `charset_multicolor_2`, `hex_color_palette` |
-| **Dialogs & Menus** | `dialog_bg`, `dialog_fg`, `dialog_border`, `menu_bg`, `menu_fg`, `menu_selected_bg`, `menu_selected_fg`, `menu_disabled_fg` |
-| **Highlights** | `highlight_fg`, `highlight_bg`, `error_fg` |
-| **Block Types (fg/bg)** | `block_code_*`, `block_scope_*`, `block_data_byte_*`, `block_data_word_*`, `block_address_*`, `block_petscii_text_*`, `block_screencode_text_*`, `block_lohi_*`, `block_hilo_*`, `block_external_file_*`, `block_undefined_*`, `block_splitter_*` *(each has `_fg` and `_bg`)* |
+| Category                | Fields                                                                                                                                                                                                                                                                         |
+| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Base & Chrome**       | `background`, `foreground`, `border_active`, `border_inactive`, `selection_bg`, `selection_fg`, `block_selection_bg`, `block_selection_fg`, `status_bar_bg`, `status_bar_fg`, `minimap_cursor_fg`                                                                              |
+| **Disassembly**         | `address`, `bytes`, `mnemonic`, `operand`, `label`, `label_def`, `comment`, `arrow`, `collapsed_block`, `collapsed_block_bg`                                                                                                                                                   |
+| **Hex & Graphics**      | `hex_bytes`, `hex_ascii`, `sprite_multicolor_1`, `sprite_multicolor_2`, `charset_multicolor_1`, `charset_multicolor_2`, `hex_color_palette`                                                                                                                                    |
+| **Dialogs & Menus**     | `dialog_bg`, `dialog_fg`, `dialog_border`, `menu_bg`, `menu_fg`, `menu_selected_bg`, `menu_selected_fg`, `menu_disabled_fg`                                                                                                                                                    |
+| **Highlights**          | `highlight_fg`, `highlight_bg`, `error_fg`                                                                                                                                                                                                                                     |
+| **Block Types (fg/bg)** | `block_code_*`, `block_scope_*`, `block_data_byte_*`, `block_data_word_*`, `block_address_*`, `block_petscii_text_*`, `block_screencode_text_*`, `block_lohi_*`, `block_hilo_*`, `block_external_file_*`, `block_undefined_*`, `block_splitter_*` _(each has `_fg` and `_bg`)_ |
+
 ///

@@ -5,64 +5,25 @@ description: Step-by-step guided walkthrough from loading a raw Commodore binary
 
 # Guided Tutorial
 
-Walk through a complete reverse-engineering session in **Regenerator 2000**—turning a raw binary into a labeled, commented, export-ready disassembly project.
+This walkthrough covers a full reverse-engineering session in **Regenerator 2000**, from opening a raw binary to exporting verified assembly.
 
 !!! tip "Prerequisites"
 
     Install Regenerator 2000 and keep any Commodore 8-bit `.prg` file handy.
 
-By the end of this walkthrough, you will know how to:
-
-- [x] Trace reachable code and partition raw data tables
-- [x] Name subroutines, inspect typed X-Refs, and document behavior
-- [x] Spot embedded graphics across Hexdump, Sprites, Charset, and Bitmap views
-- [x] Organize routines with scopes, splitters, and collapsed blocks
-- [x] Debug live in VICE, or hand off repetitive passes to an AI agent via MCP
+Reverse engineering works best in short passes: inspect a slice, mark code or data, label what you learn, and follow the next jump.
 
 ---
 
-## The Iterative Loop
+## Phase 1: Open and Navigate
 
-Reverse engineering works best in short passes: explore a slice, classify code or data, document what you learn, and follow the next jump.
-
-```mermaid
-flowchart TD
-    S1["`**1. Load Binary**
-    .prg · .crt · .d64 · .vsf → Auto-analyze`"]
-    S2["`**2. Explore Views & X-Refs**
-    Disassembly · Hex · Sprites · Charset · Bitmap`"]
-    S3["`**3. Classify & Annotate**
-    Code (d/c) · Data (b/w/a) · Text (p/s)
-    Labels (l) · Comments (; / :) · Scopes (r)`"]
-    S4["`**4. Save Project**
-    Ctrl+S → .regen2000proj`"]
-    Q{"Need live runtime state?"}
-    VICE["`**Connect to VICE Binary Monitor**
-    Breakpoints (F2) · Step (F7/F8) · Inspect Chips`"]
-    S5["`**5. Export & Verify**
-    .asm / .html + --verify byte-identical build`"]
-
-    S1 --> S2
-    S2 --> S3
-    S3 -->|Next region| S2
-    S3 --> S4
-    S4 --> Q
-    Q -->|Yes| VICE
-    VICE -->|Update labels & notes| S2
-    Q -->|No — Ready| S5
-```
-
----
-
-## Phase 1: First Contact & Navigation
-
-Launch Regenerator 2000 on your binary:
+Start Regenerator 2000 on your binary:
 
 ```bash
 regenerator2000 my_game.prg
 ```
 
-For raw binaries, `.prg` files, and cartridges, the **Import Context** dialog opens first. Confirm or change **System**, **Format**, **Origin**, and **Entry Point**. Cartridge headers (`CBM80`, `Ultimax`, `A0CBM`, `CBM`) mark vectors and signatures automatically. After confirmation, the **Disassembly View** opens:
+For raw binaries, `.prg` files, and cartridges, the **Import Context** dialog opens first. Check or change **System**, **Format**, **Origin**, and **Entry Point**. Cartridge headers (`CBM80`, `Ultimax`, `A0CBM`, `CBM`) mark vectors and signatures on load. After you press ++enter++, the **Disassembly View** opens:
 
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 
@@ -70,20 +31,20 @@ For raw binaries, `.prg` files, and cartridges, the **Import Context** dialog op
 Disassembly View on the left with control-flow arrows, decoded instructions, auto-labels, and inline X-Refs.
 ///
 
-- **Grey lines**: Unexplored (`Undefined`) bytes waiting to be classified.
+- **Grey lines**: Unexplored (`Undefined`) bytes waiting for classification.
 - **Highlighted instructions**: Decoded 6502 code (unreferenced code blocks dim slightly for contrast).
 - **Left margin**: Decimal line numbers, jump/branch arrows, and `$XXXX` memory addresses.
 
 ### Essential Navigation
 
-- **Move & Page:** ++up++ / ++down++ (or ++j++ / ++k++), plus ++page-up++ / ++page-down++.
-- **Jump to Address:** Hit ++ctrl+g++, enter hex like `c000`, and press ++enter++.
-- **Follow Control Flow:** Put the cursor on any `JMP`, `JSR`, branch, or pointer and press ++enter++ to jump to its target (multi-target tables open a quick picker).
+- **Move and Page:** Press ++up++ / ++down++ (or ++j++ / ++k++), plus ++page-up++ / ++page-down++.
+- **Jump to Address:** Press ++ctrl+g++, enter hex like `c000`, and press ++enter++.
+- **Follow Control Flow:** Put the cursor on any `JMP`, `JSR`, branch, or pointer and press ++enter++. Multi-target tables open a picker.
 - **Jump Back:** Press ++backspace++ to retrace your navigation history.
 
 ### Auto-Analysis
 
-With auto-analysis enabled in [Settings](settings.md), Regenerator 2000 automatically walks reachable flow from entry points on load—creating typed labels (`s_`, `j_`, `b_`), building cross-references, and resolving system KERNAL/register names. Press ++ctrl+a++ anytime to rerun it after structural edits. See [Analysis & Labels](analysis.md) for all prefix rules.
+When auto-analysis is active in [Settings](settings.md), Regenerator 2000 traces reachable flow from entry points on load. It creates typed labels (`s_`, `j_`, `b_`), builds cross-references, and resolves system KERNAL and register names. Press ++ctrl+a++ anytime to rerun it after structural edits. See [Analysis & Labels](analysis.md) for all prefix rules.
 
 ---
 
@@ -91,11 +52,11 @@ With auto-analysis enabled in [Settings](settings.md), Regenerator 2000 automati
 
 ### Disassembling Code (++d++)
 
-Unexplored regions appear as single raw byte lines (`$C000  A9 00 85 D0 ...`). Put your cursor on a suspected entry point and press ++d++—flow analysis follows branches and `JSR` calls until hitting invalid opcodes or returns (`RTS`/`RTI`), cleanly skipping data tables tucked between subroutines.
+Unexplored regions appear as single raw byte lines (`$C000  A9 00 85 D0 ...`). Put your cursor on a suspected entry point and press ++d++. Flow analysis follows branches and `JSR` calls until hitting invalid opcodes or returns (`RTS`/`RTI`), skipping data tables between subroutines.
 
 ### Converting Data with Visual Mode (++shift+v++)
 
-When raw tables or graphics were mistakenly decoded as instructions or `BRK` padding, convert them back to data:
+When raw tables or graphics appear as instructions or `BRK` padding, convert them back to data:
 
 1. Press ++shift+v++ to start **Visual Mode**, then highlight the range with ++up++ / ++down++ (or ++j++ / ++k++).
 2. Press ++b++ for **Bytes** (`.byte $00, $01...`), ++w++ for **Words** (`.word $1000...`), ++a++ for **Addresses**, ++p++ for **PETSCII**, or ++s++ for **Screencode** text.
@@ -103,36 +64,36 @@ When raw tables or graphics were mistakenly decoded as instructions or `BRK` pad
 
 !!! tip "When to Use Visual Mode"
 
-    - Mark sprite/charset blocks as **Bytes** (++b++).
+    - Mark sprite and charset blocks as **Bytes** (++b++).
     - Select an even byte range for **Lo/Hi** (++less-than++) or **Hi/Lo** (++greater-than++) split address tables.
     - Convert embedded menus or high-score strings to **PETSCII** (++p++) or **Screencode** (++s++).
 
 ---
 
-## Phase 3: Labels & Cross-References
+## Phase 3: Labels and Cross-References
 
-Replacing hex addresses with readable names makes every caller across the program click into place:
+Replacing hex addresses with clear names makes callers readable across the whole binary:
 
-1. Put your cursor on `$C015` (or any label/operand) and press ++l++.
+1. Put your cursor on `$C015` (or any label or operand) and press ++l++.
 2. Type `main_loop` and press ++enter++.
 
 Every instruction referencing `$C015` now reads `JMP main_loop`.
 
 !!! tip "Local vs. Global Labels"
 
-    Inside the label dialog, press ++tab++ to focus the scope checkbox and ++space++ to toggle **Local** vs. **Global**—ideal for short loop targets inside a subroutine.
+    Inside the label dialog, press ++tab++ to focus the scope checkbox and ++space++ to toggle **Local** vs. **Global**. Use local labels for short loop targets inside a subroutine.
 
 ### Inspecting X-Refs & Symbols
 
-- **Inline X-Refs:** Check the trailing `; x-ref: $0820, $0850` comments on referenced lines.
-- **Find References (++ctrl+x++):** Opens a list of every caller with typed badges (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`)—press ++enter++ on any row to jump there.
+- **Inline X-Refs:** Read the trailing `; x-ref: $0820, $0850` comments on referenced lines.
+- **Find References (++ctrl+x++):** Opens a list of every caller with typed badges (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`). Press ++enter++ on any row to jump there.
 - **Go to Symbol (++ctrl+p++):** Type any part of a label name to filter and jump straight to it.
 
 ---
 
 ## Phase 4: Comments & Bookmarks
 
-=== "Side Comments (;)"
+=== "Side Comments (`;`)"
 
     Press ++semicolon++ to attach a short inline note to the right of an instruction:
 
@@ -140,7 +101,7 @@ Every instruction referencing `$C015` now reads `JMP main_loop`.
     inc $d020 ; Update border color flash
     ```
 
-=== "Line Comments (:)"
+=== "Line Comments (`:`)"
 
     Press ++colon++ to insert a block header above an address:
 
@@ -149,14 +110,14 @@ Every instruction referencing `$C015` now reads `JMP main_loop`.
     lda #$00
     ```
 
-    Use ++shift+enter++ or ++ctrl+j++ for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ inside the dialog for `---`, `===`, or `-=-` divider bars.
+    Use ++shift+enter++ or ++ctrl+j++ for newlines. Inside the dialog, press ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for `---`, `===`, or `-=-` divider bars.
 
 === "Bookmarks (Ctrl+B)"
 
-    - Press ++ctrl+b++ to drop or remove a bookmark at the current address.
+    - Press ++ctrl+b++ to toggle a bookmark at the current address.
     - Press ++ctrl+shift+b++ (or ++alt+b++) to open the **Bookmarks** dialog and jump between saved spots.
 
-    All bookmarks are saved inside `.regen2000proj`.
+    Regenerator 2000 saves all bookmarks inside `.regen2000proj`.
 
 ---
 
@@ -195,7 +156,7 @@ Switch to any companion view in the right pane (++tab++ moves focus between pane
     ![Sprites View](regenerator2000_sprites_screenshot.png){ loading=lazy }
 
     /// caption
-    Previews 64-byte chunks as 24×21 sprites. Press ++m++ to toggle multicolor mode and ++b++ to mark confirmed sprites as Byte blocks.
+    Previews 64-byte chunks as 24×21 sprites. Press ++m++ to toggle multicolor mode and ++b++ to mark sprite blocks as Byte blocks.
     ///
 
 === "Charset (Alt+4)"
@@ -216,7 +177,7 @@ Switch to any companion view in the right pane (++tab++ moves focus between pane
 
 !!! tip "Syncing Views"
 
-    When view synchronization is enabled in [Settings](settings.md), moving in the Disassembly View keeps the active right pane aligned to the same address.
+    When view sync is active in [Settings](settings.md), moving in the Disassembly View keeps the active right pane aligned to the same address.
 
 ---
 
@@ -234,24 +195,24 @@ Some binaries embed code copied to another runtime address (such as `$0334`, Zer
 
 ### Scopes (++r++)
 
-Press ++r++ on a line or Visual selection to wrap a routine in a lexical scope. Scopes emit `.block`/`.bend` (64tass), `.proc`/`.endproc` (ca65), or `{`/`}` (KickAssembler) to isolate local labels. Press ++r++ inside an existing scope to rename, resize, or remove it, or press ++delete++ at a scope boundary.
+Press ++r++ on a line or Visual selection to wrap a routine in a lexical scope. Scopes emit `.block`/`.bend` (64tass), `.proc`/`.endproc` (ca65), or `{`/`}` (KickAssembler) to isolate local labels. Press ++r++ inside an existing scope to rename, resize, or delete it, or press ++delete++ at a scope boundary.
 
 ### Splitters
 
-Regenerator 2000 auto-merges adjacent blocks of the same type. Press ++pipe++ at a boundary address to insert a **splitter** so two consecutive tables (especially **Lo/Hi** or **Hi/Lo** tables!) stay separate. Line comments (++colon++) also split adjacent Address and Word tables.
+Regenerator 2000 merges adjacent blocks of the same type. Press ++pipe++ at a boundary address to insert a **splitter** so consecutive tables (especially **Lo/Hi** or **Hi/Lo** tables) stay separate. Line comments (++colon++) also split adjacent Address and Word tables.
 
 ### Collapsing Blocks
 
-Press ++ctrl+k++ to fold a large data table or finished subroutine into a single summary line in the TUI—leaving exported `.asm` output untouched.
+Press ++ctrl+k++ to fold a large data table or finished subroutine into a single summary line in the TUI. Exported `.asm` output stays unchanged.
 
 ---
 
 ## Phase 8: Saving & Exporting
 
 - **Save Project (++ctrl+s++):** Writes your binary, blocks, labels, comments, bookmarks, and undo history to `.regen2000proj`.
-- **Export ASM (++ctrl+e++):** Generates assembly for **64tass**, **ACME**, **KickAssembler**, or **ca65** (pick your target assembler and fill-run threshold in **Document Settings**, ++alt+d++).
+- **Export ASM (++ctrl+e++):** Writes assembly for **64tass**, **ACME**, **KickAssembler**, or **ca65** (pick your assembler and fill-run threshold in **Document Settings**, ++alt+d++).
 
-For build scripts and CI pipelines, export or verify from the command line in headless mode:
+For build scripts and CI pipelines, export or check parity from the command line in headless mode:
 
 ```bash
 # Export to ASM or interactive HTML
@@ -273,7 +234,7 @@ regenerator2000 --verify my_game.regen2000proj
 Live Debugger View (Alt+6) showing CPU registers, stack, VIC-II/CIA hardware chips, breakpoints, and live PC disassembly.
 ///
 
-1. Start VICE with its binary monitor enabled and launch Regenerator 2000 on the **exact same binary**:
+1. Start VICE with its binary monitor enabled and start Regenerator 2000 on the **exact same binary**:
 
     ```bash
     x64 -binarymonitor my_game.prg
@@ -283,23 +244,23 @@ Live Debugger View (Alt+6) showing CPU registers, stack, VIC-II/CIA hardware chi
     *(Or connect anytime from **Debugger → Connect to VICE...**)*
 
 2. Open the Debugger pane with ++alt+6++ (or ++ctrl+6++).
-3. Toggle execution breakpoints (++f2++ / ++shift+f2++) or memory watchpoints (++f6++), resume with ++f9++, run to cursor (++f4++), and step with ++f7++ (Into), ++f8++ (Over), or ++shift+f8++ (Out)—updating labels and comments as runtime behavior reveals itself.
+3. Toggle breakpoints (++f2++ / ++shift+f2++) or watchpoints (++f6++), resume with ++f9++, or run to cursor (++f4++). Step with ++f7++ (Into), ++f8++ (Over), or ++shift+f8++ (Out), and update labels and comments as you inspect live state.
 
 !!! warning "Keep Binaries Identical"
 
-    VICE and Regenerator 2000 must load the exact same `.prg`; mismatched binaries misalign PC addresses and breakpoints.
+    VICE and Regenerator 2000 must load the exact same `.prg`. Mismatched binaries misalign PC addresses and breakpoints.
 
 ---
 
 ## Phase 10: AI-Assisted Analysis (MCP)
 
-Launch Regenerator 2000 with `--mcp-server` and point Claude Code or Antigravity at `http://127.0.0.1:3000/mcp` to let an AI assistant decode BASIC headers, partition unknown blocks, trace routines, and rename variables right inside your live TUI. See [MCP Integration](mcp.md) for setup and the analysis skills.
+Start Regenerator 2000 with `--mcp-server` and point Claude Code or Antigravity at `http://127.0.0.1:3000/mcp`. Your assistant can then decode BASIC headers, classify blocks, trace routines, and rename variables inside your live TUI. See [MCP Integration](mcp.md) for setup and skills.
 
 ---
 
 ## Next Steps
 
-- [Keyboard Shortcuts](keyboard_shortcuts.md) — Complete shortcut reference by pane and mode.
-- [Block Types and Helpers](blocks.md) — Deep dive into every block directive and immediate helper.
-- [Live Debugger (VICE)](debugger.md) — Memory dumps, chip registers, and watchpoint tips.
-- [MCP Integration](mcp.md) — Pair-reverse-engineering setup with AI agents.
+- [Keyboard Shortcuts](keyboard_shortcuts.md) for all shortcuts by pane and mode.
+- [Block Types and Helpers](blocks.md) for block directives and immediate helpers.
+- [Live Debugger (VICE)](debugger.md) for memory dumps, chip registers, and watchpoints.
+- [MCP Integration](mcp.md) for AI agent setup.

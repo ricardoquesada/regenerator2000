@@ -5,7 +5,7 @@ description: Connect Regenerator 2000 to VICE over the Binary Monitor Protocol f
 
 # Debugger (VICE Integration)
 
-Connect Regenerator 2000 directly to the [VICE](https://vice-emu.sourceforge.io/) emulator over its Binary Monitor Protocol to step instructions, inspect live registers and chip state, and set breakpoints or watchpoints right from the Disassembly View.
+Connect Regenerator 2000 to [VICE](https://vice-emu.sourceforge.io/) over its Binary Monitor Protocol. You can step instructions, inspect live registers and chips, and toggle breakpoints or watchpoints from the Disassembly View.
 
 ---
 
@@ -17,7 +17,7 @@ Connect Regenerator 2000 directly to the [VICE](https://vice-emu.sourceforge.io/
 
 === "Auto-Connect via CLI"
 
-    Launch VICE with `-binarymonitor` (default TCP port `6502`) and pass `--vice` to Regenerator 2000:
+    Start VICE with `-binarymonitor` (default TCP port `6502`) and pass `--vice` to Regenerator 2000:
 
     ```bash
     # Terminal 1: Start VICE with binary monitor enabled
@@ -42,16 +42,16 @@ Connect Regenerator 2000 directly to the [VICE](https://vice-emu.sourceforge.io/
 
 ## Debugger Panel Contents
 
-When connected, the main **Disassembly View** highlights the active `PC` and marks active breakpoints, while the right-hand Debugger pane shows:
+When connected, the **Disassembly View** highlights `PC` and active breakpoints. The right-hand Debugger pane shows:
 
 **Connection & Live Disassembly**
-:   Shows connection state (`RUNNING` / `PAUSED` plus stop reason such as a triggered watchpoint) and disassembly centered on the current `PC`. When relocated overlays share the same runtime address, live `PC` tracking compares active overlays against VICE RAM to highlight the matching copy automatically.
+:   Shows connection state (`RUNNING` / `PAUSED` plus stop reason) and disassembly centered on `PC`. When overlays share a runtime address, `PC` tracking compares active overlays against VICE RAM to pick the matching copy.
 
 **CPU Registers & Stack**
-:   Displays `A`, `X`, `Y`, `SP`, and `P` status flags, plus the top 5 entries from the hardware stack (`$0100`–`$01FF`).
+:   Shows `A`, `X`, `Y`, `SP`, and `P` status flags, plus the top 5 entries from the hardware stack (`$0100`–`$01FF`).
 
 **Hardware Registers & Vectors**
-:   Displays 6502 vectors (`NMI` `$FFFA`, `RESET` `$FFFC`, `IRQ` `$FFFE`) alongside platform chips: 6510/8502 `$00`/`$01` port, VIC-II, CIA 1 & CIA 2 (C64/C128), VIC-I `$9000–$900F` (VIC-20), and TED `$FF00–$FF3F` (Plus/4).
+:   Shows 6502 vectors (`NMI` `$FFFA`, `RESET` `$FFFC`, `IRQ` `$FFFE`) and platform chips. These cover 6510/8502 `$00`/`$01`, VIC-II, CIA 1 and CIA 2 (C64/C128), VIC-I `$9000–$900F` (VIC-20), and TED `$FF00–$FF3F` (Plus/4).
 
 **Change Highlighting**
 :   Highlights any register, memory byte, stack entry, or vector modified on the latest step.
@@ -60,7 +60,7 @@ When connected, the main **Disassembly View** highlights the active `PC` and mar
 :   Lists active execution breakpoints and memory read/write watchpoints registered in VICE.
 
 **Memory Dump (64 bytes)**
-:   Displays an 8×8 byte hex grid at any address when paused—focus the Debugger pane, press ++m++, and enter a hex address (such as `0400` or `D000`). Refreshes automatically on every step.
+:   Shows an 8×8 byte hex grid at any address when paused. Focus the Debugger pane, press ++m++, and enter a hex address (such as `0400` or `D000`). The dump refreshes on every step.
 
 ![Debugger Only](regenerator2000_debugger_screenshot_only.png){ loading=lazy }
 

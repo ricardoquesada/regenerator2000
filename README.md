@@ -6,91 +6,56 @@
 
 ![logo](docs/regenerator2000_logo.png)
 
-Regenerator 2000 is an interactive 6502 disassembler for Commodore 8-bit machines. It is inspired by the original [Regenerator][regenerator].
+Regenerator 2000 is an interactive 6502 disassembler for Commodore 8-bit machines. It follows the design of the original [Regenerator][regenerator].
 
-- **⚡ Fast** — Starts immediately, navigates large binaries with zero lag, and updates control flow and cross-references in real time.
-- **⏪ Non-Destructive** — Tracks every edit in the undo history so you can experiment with code, data, and labels without risk.
-- **⌨️ Keyboard-First** — Navigate and edit with single-key shortcuts, arrow or Vim keys, and optional mouse support.
+- **⚡ Fast**: Starts immediately, scrolls large binaries smoothly, and updates control flow and cross-references in real time.
+- **⏪ Non-Destructive**: Records every edit in the undo history so you can experiment with code, data, and labels safely.
+- **⌨️ Keyboard-First**: Uses single-key shortcuts, arrow or Vim keys, and optional mouse support.
 
-It supports two primary workflows:
+You can work in two ways:
 
-- **🕹️ Manual Analysis** — Use the keyboard-centric terminal interface to navigate code, define data regions, label subroutines, add comments, and refine your disassembly.
-- **🤖 Automated Analysis** — Use the built-in MCP Server and analysis skills so AI assistants classify blocks, trace routines, and name symbols automatically.
+- **🕹️ Manual Analysis**: Use the terminal UI to navigate code, mark data regions, label subroutines, and add comments.
+- **🤖 Automated Analysis**: Connect an AI assistant via the built-in MCP Server to classify blocks, trace routines, and name symbols.
 
-Use either workflow independently, or combine them. Run an initial pass with the AI, and then refine the results interactively.
+Use either workflow on its own, or run an initial AI pass and refine the results by hand.
 
-See the [Examples](https://retro.moe/regenerator2000/examples/) page to inspect pre-disassembled games for different Commodore platforms.
+See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-disassembled games across Commodore platforms.
 
 [regenerator]: https://csdb.dk/release/?id=247992
 
 ## Features
 
-Regenerator 2000 provides the following features for 6502 disassembly:
-
-- **Disassembly**: Supports the full 6502 instruction set and undocumented opcodes.
-- **Hex Dump**:
-    - Displays a side-by-side view with the disassembly.
-    - Supports synchronized or independent navigation.
-    - Supports unshifted PETSCII, shifted PETSCII, and screencode character sets.
-- **Sprites**:
-    - Displays a side-by-side view with the disassembly.
-    - Supports multicolor and single-color modes.
-- **Bitmap**:
-    - Displays a side-by-side view with the disassembly.
-    - Supports high-resolution (320x200) and multicolor (160x200) modes.
-    - Renders pixel graphics via Kitty, iTerm2, or Sixel protocols, with Halfblocks fallback.
-- **Charset**:
-    - Displays a side-by-side view with the disassembly.
-    - Supports multicolor and single-color modes.
-- **Blocks**:
-    - Displays a side-by-side view with the disassembly.
-- **Debugger**: Connects to VICE for live disassembly, breakpoints, and step controls (F2–F9) in the right pane.
+- **Disassembly**: Decodes the full 6502 instruction set and undocumented opcodes.
+- **Side-by-Side Views**:
+    - **Hex Dump**: Shows raw bytes with synchronized or independent navigation, plus unshifted PETSCII, shifted PETSCII, and screencode text.
+    - **Sprites**: Shows 64-byte chunks in single-color or multicolor mode.
+    - **Bitmap**: Shows high-resolution (320x200) and multicolor (160x200) modes via Kitty, iTerm2, Sixel, or Halfblocks fallback.
+    - **Charset**: Shows 8x8 character tiles in single-color or multicolor mode.
+    - **Blocks**: Shows the macro layout of Code, Data, Undefined regions, Address Regions, Scopes, and Splitters.
+- **Debugger**: Connects to VICE for live disassembly, breakpoints, and step controls (F2-F9) in the right pane.
 - **Mini map**: Shows a mini map of the analyzed file.
-- **Systems**: Supports Commodore 8-bit machines: C64, C128, VIC-20, Plus/4, PET 4.0, PET 2.0, and 1541.
-- **Import**: Loads the following file formats:
-    - PRG: Standard Commodore program files (detects BASIC SYS stubs and cartridge headers).
-    - CRT: VICE cartridge images (v1.0–v2.0) for C64, VIC-20, C128, and Plus/4 with bank selection, entry detection, and PRG-headed cartridge support.
-    - D64: 35-track, 40-track, and 42-track disk images.
-    - D71: 70-track and 80-track double-sided disk images.
-    - D81: 80-track disk images.
-    - T64: Tape images.
-    - VSF: VICE snapshot files.
-    - RAW / BIN: Raw binary files with cartridge header detection (CBM80, Ultimax, A0CBM, CBM).
-    - DIS65: 6502bench project files (including relocated and non-addressable regions).
-    - REGEN2000PROJ: Regenerator 2000 project files.
-- **Binary Unpacker**: Emulates a cycle-accurate 6502 sandbox to decompress packed programs automatically.
-- **Export**: Exports projects to `.asm` or HTML for the following assemblers:
-    - **64tass**
-    - **ACME**
-    - **Kick Assembler**
-    - **ca65**
+- **Systems**: Supports C64, C128, VIC-20, Plus/4, PET 4.0, PET 2.0, and 1541.
+- **Import**: Loads `.prg`, `.crt` (v1.0-v2.0 for C64, VIC-20, C128, and Plus/4), `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.dis65`, and `.regen2000proj`. Also loads raw `.bin` and `.raw` files with `CBM80`, `Ultimax`, `A0CBM`, and `CBM` header detection.
+- **Binary Unpacker**: Runs packed programs inside a sandboxed 6502 CPU to extract the unpacked binary.
+- **Export**: Writes `.asm` or HTML for **64tass**, **ACME**, **Kick Assembler**, and **ca65**.
 - **Project Management**: Saves and loads project state.
-- **Analysis**: Runs auto-analysis to identify code and data regions.
+- **Analysis**: Identifies code and data regions and builds typed cross-references.
 - **Editing**:
     - **Labels**: Adds, edits, and removes local and global labels.
-    - **Enums**: Defines and applies System, Global, and Project value-to-name mappings to replace numeric literals with semantic names.
+    - **Enums**: Maps numeric literals to System, Global, and Project enum names.
     - **Comments**: Adds side comments and line comments.
     - **Origin**: Changes the load address (origin) of the binary.
-    - **Address Regions (Relocated / Pseudo-PC)**: Maps relocated overlays, non-addressable gaps, physical pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware) with `Shift+R`. Pins target regions per site across overlays.
+    - **Address Regions**: Maps relocated overlays, non-addressable gaps, physical pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware) with `Shift+R`. Pins target regions per site across overlays.
     - **Routine Scopes**: Creates, edits, relabels, resizes, and removes lexical subroutine scopes (`r`).
-    - **Data Types**: Converts regions to Code, Byte, Word, Address, Lo/Hi Address, Hi/Lo Address, Lo/Hi Word, Hi/Lo Word, PETSCII Text, Screencode Text, External File, or Undefined.
-    - **Undo/Redo**: Tracks full history for all actions.
-- **Navigation**:
-    - **Jump**: Jumps to specific addresses, line numbers, or operand targets.
-    - **X-Ref**: Inspects cross-references for labels and addresses.
-    - **History**: Returns to previous locations.
-- **Customization**:
-    - Configures document settings (maximum x-refs, target system, and target assembler).
-    - Customizes display options (such as label visibility).
-- **TUI**:
-    - Provides a keyboard-driven terminal user interface.
-    - **Visual Mode**: Supports Vim-style selection for batch operations.
+    - **Data Types**: Marks regions as Code, Byte, Word, Address, Lo/Hi or Hi/Lo tables, PETSCII, Screencode, External File, or Undefined.
+    - **Undo/Redo**: Tracks full history for all edits.
+- **Navigation**: Jumps to addresses, line numbers, operand targets, cross-references, and history locations.
+- **Customization**: Sets maximum x-refs, target system, target assembler, and label visibility.
+- **TUI**: Provides a keyboard-driven terminal UI with Vim-style Visual Mode for batch edits.
 - **MCP Server**:
-    - Provides Model Context Protocol (MCP) server support for programmatic access.
-    - Supports HTTP and stdio transport modes.
-    - Exposes tools for disassembly manipulation, memory search, block operations, and relocated Address Regions.
-    - Exposes resources to access binary data and views.
-    - Includes analysis skills that automate block classification, relocated payload mapping, routine tracing, and symbol naming.
+    - Exposes tools over HTTP and stdio for disassembly edits, memory search, block operations, and relocated Address Regions.
+    - Exposes resources for binary data and views.
+    - Includes skills for block classification, relocated payload mapping, routine tracing, and symbol naming.
 
 ![hexdump screenshot](docs/regenerator2000_hexdump_screenshot.png)
 ![charset screenshot](docs/regenerator2000_charset_screenshot.png)
@@ -128,7 +93,7 @@ cargo install --path .
 
 ### Quick Start with AI Agents
 
-Use the [regenerator2000-template](https://github.com/ricardoquesada/regenerator2000-template) repository to analyze binaries with an AI agent (such as Antigravity or Claude Code). This template includes the required skills and agent permissions so you can analyze binaries immediately.
+Use the [regenerator2000-template](https://github.com/ricardoquesada/regenerator2000-template) repository to analyze binaries with Antigravity or Claude Code. It comes with the required skills and agent permissions configured.
 
 ## Usage
 
@@ -142,19 +107,19 @@ regenerator2000 [OPTIONS] [path/to/file.prg]
 
 - `--help`: Print the help message.
 - `--version`: Print version information.
-- `--import_lbl <PATH>`: Import VICE labels from the specified file.
-- `--export_lbl <PATH>`: Export labels to the specified file after analysis or import.
-- `--export_asm <PATH>`: Export assembly code to the specified file after analysis or import.
-- `--export_html <PATH>`: Export HTML to the specified file after analysis or import.
+- `--import_lbl <PATH>`: Import VICE labels from a file.
+- `--export_lbl <PATH>`: Export labels to a file after analysis or import.
+- `--export_asm <PATH>`: Export assembly code to a file after analysis or import.
+- `--export_html <PATH>`: Export HTML to a file after analysis or import.
 - `--assembler <NAME>`: Override the assembler format for export (`64tass`, `acme`, `ca65`, or `kick`).
 - `--headless`: Run in headless mode without the TUI for batch processing.
-- `--verify`: Verify export roundtrip (export, assemble, and compare) for all assemblers. This flag implies `--headless`.
+- `--verify`: Check export roundtrip (export, assemble, and compare) for all assemblers. This flag implies `--headless`.
 - `--mcp-server`: Run the MCP server over HTTP on port 3000.
 - `--mcp-server-stdio`: Run the MCP server over stdio.
 - `--vice <HOST:PORT>`: Connect to the VICE binary monitor at startup (for example, `--vice localhost:6502`).
-- `--dump-system-config-files <PATH>`: Write all built-in system configuration files (`system-*.toml`) to the specified directory and exit.
-- `--dump-theme-files <PATH>`: Write all built-in theme files (`theme-*.toml`) to the specified directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to create custom themes.
-- `--dump-enum-files <PATH>`: Write all built-in enum files (`enum-*.toml`) to the specified directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to create custom enums.
+- `--dump-system-config-files <PATH>`: Write all built-in system config files (`system-*.toml`) to a directory and exit.
+- `--dump-theme-files <PATH>`: Write all built-in theme files (`theme-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to add custom themes.
+- `--dump-enum-files <PATH>`: Write all built-in enum files (`enum-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to add custom enums.
 
 Supported file formats: `.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, 6502bench (`.dis65`), `.bin`, `.raw`, and `.regen2000proj`.
 

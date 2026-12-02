@@ -6,4 +6,4 @@
 
 !!! tip "Verify Your Path"
 
-    Run `regenerator2000 --help`—the exact configuration directory path for your system prints near the bottom of the output.
+    Run `regenerator2000 --help`. It prints the exact configuration directory path for your system near the bottom.

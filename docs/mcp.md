@@ -5,7 +5,7 @@ description: Connect AI assistants like Claude Code and Antigravity via HTTP/SSE
 
 # MCP Integration
 
-Regenerator 2000 includes a built-in **Model Context Protocol (MCP)** server so AI coding assistants—such as **Antigravity** and **Claude Code**—can inspect memory, trace subroutines, rename symbols, and classify blocks directly inside your active project.
+Regenerator 2000 includes a **Model Context Protocol (MCP)** server. AI assistants such as **Antigravity** and **Claude Code** can inspect memory, trace subroutines, rename symbols, and mark blocks inside your active project.
 
 Through MCP, an assistant can:
 
@@ -13,7 +13,7 @@ Through MCP, an assistant can:
 : Disassembly listings, raw memory hexdumps, block maps, labels, comments, and typed cross-references.
 
 **Modify**
-: Labels, line/side comments, symbolic offsets, immediate formats, lexical scopes, enums, Address Regions (relocated overlays, non-addressable gaps, target pins), splitters, and block types—all tracked in the undo stack.
+: Labels, comments, symbolic offsets, immediate formats, scopes, enums, Address Regions (overlays, gaps, target pins), splitters, and block types. Every edit pushes to the undo stack.
 
 **Navigate & Analyze**
 : Jump the TUI cursor to symbols or addresses, search memory or disassembly, run recursive flow analysis, and unpack compressed binaries.
@@ -28,10 +28,10 @@ The Model Context Protocol (MCP) is an open standard that lets AI models call st
 
 ## Transport Modes
 
-| Mode                                        | CLI Flag                                        | Endpoint / Transport        | Best For                                                                              |
-| :------------------------------------------ | :---------------------------------------------- | :-------------------------- | :------------------------------------------------------------------------------------ |
-| **HTTP (Streamable / SSE)** _(Recommended)_ | `--mcp-server` _(add `--headless` to skip TUI)_ | `http://127.0.0.1:3000/mcp` | Live pair reverse-engineering where the AI updates the TUI in real time               |
-| **Stdio (Headless)**                        | `--mcp-server-stdio` _(implies `--headless`)_   | Standard I/O subprocess     | Automated pipelines or clients (like Claude Desktop) that launch the server on demand |
+| Mode                                        | CLI Flag                                        | Endpoint / Transport        | Best For                                                                             |
+| :------------------------------------------ | :---------------------------------------------- | :-------------------------- | :----------------------------------------------------------------------------------- |
+| **HTTP (Streamable / SSE)** _(Recommended)_ | `--mcp-server` _(add `--headless` to skip TUI)_ | `http://127.0.0.1:3000/mcp` | Live pair reverse-engineering where the AI updates the TUI in real time              |
+| **Stdio (Headless)**                        | `--mcp-server-stdio` _(implies `--headless`)_   | Standard I/O subprocess     | Automated pipelines or clients (like Claude Desktop) that start the server on demand |
 
 ---
 
@@ -39,13 +39,11 @@ The Model Context Protocol (MCP) is an open standard that lets AI models call st
 
 !!! tip "Video Walkthrough"
 
-    Prefer to watch the workflow in action?
-
     [:material-youtube: Watch the MCP Setup & Demo Video](https://www.youtube.com/watch?v=_HW2d7kNCQw){ .md-button }
 
 ### 1. Start the Server
 
-Start Regenerator 2000 with `--mcp-server` **before** launching your AI client so the client connects cleanly at startup:
+Start Regenerator 2000 with `--mcp-server` **before** starting your AI client so the client connects at startup:
 
 ```bash title="Terminal"
 regenerator2000 --mcp-server your_project.regen2000proj
@@ -114,7 +112,7 @@ Click through typical prompts to see which MCP tools the assistant orchestrates 
 
     > *"Analyze the routine at $C000. It checks sprite collisions. Rename variables and add comments that explain the logic."*
 
-    The assistant calls `r2000_read_region` and `r2000_get_address_details` around `$C000`, traces control flow and hardware register reads (such as `$D01E` for sprite collisions), then renames symbols and writes header/side comments via `r2000_set_label_name` and `r2000_set_comment`.
+    The assistant calls `r2000_read_region` and `r2000_get_address_details` around `$C000`, traces control flow and hardware reads (like `$D01E`), and adds names and comments with `r2000_set_label_name` and `r2000_set_comment`.
 
 === "Separate Code vs. Data"
 
@@ -162,7 +160,7 @@ your_project/
 
 ### Recommended Workflow
 
-Run the individual skills in order—or launch **`r2000-analyze-program`** to orchestrate them automatically using parallel subagents:
+Run the individual skills in order, or run **`r2000-analyze-program`** to orchestrate them in parallel with subagents:
 
 | Skill                   | Scope                                                         | Example Prompts                                           |
 | :---------------------- | :------------------------------------------------------------ | :-------------------------------------------------------- |

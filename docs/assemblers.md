@@ -5,13 +5,13 @@ description: Export and roundtrip-verify byte-identical 6502 assembly for 64tass
 
 # Supported Assemblers
 
-Regenerator 2000 exports ready-to-assemble source code for multiple 6502 assemblers—and can verify byte-for-byte parity against your original binary automatically.
+Regenerator 2000 exports assembly source for four 6502 assemblers. It can also reassemble the output and check byte-for-byte parity against your original binary.
 
 | Assembler                     | Build Command                                        | Notes                                               |
 | :---------------------------- | :--------------------------------------------------- | :-------------------------------------------------- |
 | **[64tass][tass_url]**        | `64tass -o output.prg input.asm`                     | Supports scopes (`.block`) and `.encode` directives |
 | **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address       |
-| **[KickAssembler][kick_url]** | `java -jar kickass.jar input.asm`                    | Requires JRE; set `KICKASS_JAR` for `--verify`      |
+| **[KickAssembler][kick_url]** | `java -jar kickass.jar input.asm`                    | Requires JRE. Set `KICKASS_JAR` for `--verify`      |
 | **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801`     |
 
 [tass_url]: https://sourceforge.net/projects/tass64/
@@ -78,7 +78,7 @@ Regenerator 2000 exports ready-to-assemble source code for multiple 6502 assembl
     cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm
     ```
 
-    If your program's origin is `$0801`, cc65's stock [c64-asm.cfg][c64-asm.cfg] works directly; for any other origin, copy it and adjust `STARTADDRESS` (see the [ld65 docs][cc65-docs]).
+    If your program's origin is `$0801`, cc65's stock [c64-asm.cfg][c64-asm.cfg] works directly. For any other origin, copy it and adjust `STARTADDRESS` (see the [ld65 docs][cc65-docs]).
 
     /// details | Default `c64-asm.cfg` Linker Config
         type: example
@@ -152,15 +152,15 @@ Address Regions emit native pseudo-PC directives with optional physical pre-labe
 
 ---
 
-## Verifying Exports (`--verify`)
+## Checking Exports (`--verify`)
 
-Run roundtrip verification to export your `.regen2000proj` to every installed assembler, reassemble each file, and verify byte-for-byte parity. Verification supports binaries up to 64 KB, including relocated Address Regions and non-addressable gaps:
+Run `--verify` to export your `.regen2000proj` to every installed assembler, reassemble each file, and check byte-for-byte parity. This supports binaries up to 64 KB, including relocated Address Regions and non-addressable gaps:
 
 ```bash
 regenerator2000 --verify my_project.regen2000proj
 ```
 
-_(Enables `--headless` automatically. Any assembler missing from `PATH`—`64tass`, `acme`, `cl65`, or `KICKASS_JAR`—is skipped cleanly as long as at least one assembler runs.)_
+*(Enables `--headless` automatically. If an assembler is missing from `PATH` (`64tass`, `acme`, `cl65`, or `KICKASS_JAR`), Regenerator 2000 skips it as long as at least one assembler runs.)*
 
 ```text title="Sample output"
 Roundtrip Export Verification

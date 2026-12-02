@@ -9,10 +9,10 @@ Regenerator 2000 runs an **auto-analyzer** over your binary to name targets by a
 
 ## Triggering the Analyzer
 
-- **On Load:** Runs automatically when auto-analysis is active in [Settings](settings.md).
-- **On Demand (++ctrl+a++):** Reruns after you reclassify blocks, add address tables, or change system definitions.
+- **On Load:** Runs when auto-analysis is active in [Settings](settings.md).
+- **On Demand (++ctrl+a++):** Reruns after you reclassify blocks, add address tables, or update system definitions.
 
-User-defined labels and comments are never overwritten—renaming any address locks it from future auto-generation.
+The analyzer never overwrites user-defined labels or comments. Renaming an address locks it from future auto-generation.
 
 ---
 
@@ -35,7 +35,7 @@ flowchart LR
 
 ### 1. Instruction Scanning
 
-Every operand in a **Code** block is classified by its 6502 addressing mode:
+The analyzer classifies every operand in a **Code** block by its 6502 addressing mode:
 
 | Addressing Mode             | Example Instruction           | Label Type Generated             |
 | :-------------------------- | :---------------------------- | :------------------------------- |
@@ -62,7 +62,7 @@ _(Implied, Accumulator, and unlinked Immediate instructions do not create labels
 
 1. **Preserve user labels:** Keeps any `LabelKind::User` name untouched.
 2. **Assign internal labels:** Targets inside the binary receive a label matching the first reference encountered.
-3. **Assign external labels:** Control-flow targets (`JSR`, `JMP`, branches) outside the binary receive **External Jump** (`e_`) labels; data targets keep their normal prefix.
+3. **Assign external labels:** Control-flow targets (`JSR`, `JMP`, branches) outside the binary receive **External Jump** (`e_`) labels. Data targets keep their normal prefix.
 
 ### 4. Cross-Reference Building
 
@@ -147,6 +147,6 @@ Excluded addresses generate no labels or cross-references during analysis.
 
 ### System-Specific Labels
 
-Selecting a target machine loads predefined `LabelKind::System` symbols for hardware registers, ROM routines, and OS variables—taking precedence over auto-generated prefixes (for example, C64 `$D020` → `BORDER`, `$D021` → `BGCOL0`, `$FFD2` → `CHROUT`, `$FFE4` → `GETIN`).
+Selecting a target machine loads predefined `LabelKind::System` symbols for hardware registers, ROM routines, and OS variables. These symbols take precedence over auto-generated prefixes (for example, C64 `$D020` -> `BORDER`, `$D021` -> `BGCOL0`, `$FFD2` -> `CHROUT`, `$FFE4` -> `GETIN`).
 
 Rerun the analyzer anytime with ++ctrl+a++ after reclassifying blocks, defining tables, or loading updated system configs.

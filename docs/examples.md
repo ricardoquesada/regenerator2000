@@ -7,7 +7,7 @@ hide:
 
 # Disassembly Examples
 
-Every `.html` disassembly below was exported straight from a `.regen2000proj` file with zero post-editing—open any showcase to explore clickable cross-references, custom enums, comments, and theme switching in your browser.
+Regenerator 2000 exported every `.html` disassembly below straight from a `.regen2000proj` file. Open any example to browse clickable cross-references, custom enums, comments, and themes in your browser.
 
 | Title | System | Memory Range | Annotations | Export |
 | :--- | :--- | :--- | :--- | :--- |

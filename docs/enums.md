@@ -5,32 +5,13 @@ description: Replace raw numeric literals with semantic constants using Regenera
 
 # Enums
 
-Enums replace raw numeric literals—such as color indices, hardware flags, or game states—with readable symbolic constants across immediate operands (`lda #VicIIColors.BLACK`), `.byte` values, and `.word` tables.
+Enums replace numeric literals (color indices, hardware flags, game states) with named constants in immediate operands (`lda #VicIIColors.BLACK`), `.byte` values, and `.word` tables.
 
 ---
 
 ## Enum Scopes and Precedence
 
-Regenerator 2000 resolves enum definitions across three scopes in priority order, letting you override built-in hardware definitions without modifying global files:
-
-```mermaid
-flowchart TB
-    Project["`Project-Specific Enums
-    • Stored in .regen2000proj
-    • Supports Undo / Redo
-    • Highest precedence`"]
-    Global["`Global Custom Enums
-    • Shared across projects
-    • Stored as TOML in config dir
-    • Overrides system enums`"]
-    System["`Built-in System Enums
-    • Curated per machine (e.g. VicIIColors)
-    • Read-only, embedded in binary
-    • Lowest precedence`"]
-
-    Project -->|Overrides| Global
-    Global -->|Overrides| System
-```
+Regenerator 2000 resolves enum definitions across three scopes in priority order, letting you override built-in definitions without editing global files:
 
 | Level | Scope | Storage | Precedence | Undo / Redo |
 | :--- | :--- | :--- | :--- | :---: |
@@ -40,8 +21,8 @@ flowchart TB
 
 ### Portability & Sharing
 
-- **System & Global Enums:** Project files store only the enum name reference—not a full copy of the definition.
-- **Project-Local Enums:** Serialized directly inside `.regen2000proj` so shared projects stay self-contained. If a collaborator's `.regen2000proj` references a missing global enum, clone it into the local project pool via **Manage Enums**.
+- **System & Global Enums:** Project files store only the enum name reference, not a copy of the definition.
+- **Project-Local Enums:** Saved inside `.regen2000proj` so shared projects stay self-contained. If a project references a missing global enum, clone it into the project pool via **Manage Enums**.
 
 ---
 
@@ -50,12 +31,12 @@ flowchart TB
 ### Applying an Enum
 
 1. Move the cursor to an immediate operand (`lda #$00`), `.byte`, or `.word` value and press ++e++ (or **Edit → Apply Enum...**).
-2. Matching enums that define the current value float to the top in **bold** with the variant preview (e.g., `VicIIColors (BLACK)`).
-3. Filter by typing in the search box, switch selection with ++up++ / ++down++ (pick `<None> (Clear Enum Usage)` to clear, or press ++ctrl+n++ to create a new enum inline), and press ++enter++ to apply.
+2. Matching enums that define the current value appear first in **bold** with a preview (e.g., `VicIIColors (BLACK)`).
+3. Filter in the search box and move with ++up++ / ++down++. Pick `<None> (Clear Enum Usage)` to clear, or press ++ctrl+n++ to add a new enum, then press ++enter++.
 
 ### Managing Enums
 
-Open **Edit → Manage Enums...** (++f10++ or ++alt+t++) and switch across the **Project**, **Global**, and **System** tabs to **Add**, **Edit**, **Delete** (unused enums only), or **Clone** enums between project and global pools.
+Open **Edit → Manage Enums...** (++f10++ or ++alt+t++). Switch across **Project**, **Global**, and **System** tabs to **Add**, **Edit**, **Delete** (unused enums only), or **Clone** enums between pools.
 
 ---
 
@@ -102,7 +83,7 @@ Create `enum-*.toml` files in your configuration directory to share custom const
     1. Reuse a built-in enum name (like `"VicIIColors"`) to override it globally across all projects.
     2. Map each constant name to its integer value (supports decimal, or hex/binary if quoted/formatted as TOML integers).
 
-3. Restart Regenerator 2000—the enum appears automatically under the **Global** tab in **Manage Enums** and **Apply Enum**.
+3. Restart Regenerator 2000. The enum appears under the **Global** tab in **Manage Enums** and **Apply Enum**.
 
 ---
 

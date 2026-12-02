@@ -5,7 +5,7 @@ description: Automatically decompress packed Commodore 8-bit PRG binaries inside
 
 # Binary Unpacker
 
-Many Commodore 8-bit binaries wrap code and data inside a tiny decompression stub—static analysis sees only encrypted noise until that stub runs. Regenerator 2000 emulates the depacker inside a sandboxed 6502 CPU and loads the unpacked program directly into the disassembler.
+Many Commodore 8-bit binaries wrap code and data inside a decompression stub. Static analysis sees only random bytes until that stub runs. Regenerator 2000 runs the depacker inside a sandboxed 6502 CPU and loads the unpacked program directly into the disassembler.
 
 ---
 
@@ -15,7 +15,7 @@ Many Commodore 8-bit binaries wrap code and data inside a tiny decompression stu
 
     On open, Regenerator 2000 checks built-in packer signatures and computes Shannon entropy (default alert at `>= 7.4`, adjustable via **Entropy Warning Threshold** in [Settings](settings.md)).
 
-    When packing is detected, **Import Context Setup** shows a warning and pre-selects **`< Unpack >`**—just press ++enter++ to unpack immediately.
+    When the loader detects packing, **Import Context Setup** shows a warning and selects **`< Unpack >`**. Press ++enter++ to unpack.
 
 === "From the Menu (Manual)"
 
@@ -25,15 +25,15 @@ Many Commodore 8-bit binaries wrap code and data inside a tiny decompression stu
         | Option | Default | Purpose |
         | :--- | :--- | :--- |
         | **Entry Point (Hex)** | Auto (`SYS` line) | Machine-code start address when no BASIC `SYS` stub exists (e.g. `0810`). |
-        | **Return Address (Hex)** | System RAM start (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code is expected to run. |
+        | **Return Address (Hex)** | System RAM start (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code should run. |
         | **Depacker Address (Hex)** | Auto | Explicit address of the depacker loop (e.g. `033C`). |
-        | **Max Instructions** | `50000000` | Safety cap before halting emulation. |
+        | **Max Instructions** | `50000000` | Safety cap before stopping emulation. |
 
     3. Once finished, Regenerator 2000 loads the extracted memory range, runs flow analysis from the entry point, and jumps there.
 
 === "Via MCP (AI Agents)"
 
-    Call `r2000_unpack_binary` (omit any field to use auto-detection; see [MCP Integration](mcp.md#r2000_unpack_binary)):
+    Call `r2000_unpack_binary`. Omit any field to use auto-detection (see [MCP Integration](mcp.md#r2000_unpack_binary)):
 
     ```json
     {
@@ -59,11 +59,10 @@ flowchart LR
     Extract unpacked bytes & entry point`"]
 ```
 
-- **Phase 1 — Locate Depacker:** Executes from the BASIC `SYS` target (or **Entry Point**) until control enters the depacker stub.
-- **Phase 2 — Decompress:** Steps the stub, tracks every RAM write, and stops once execution jumps into the newly written code.
-- **Hardware & ROM Traps:** Emulates C64 `$00`/`$01` PLA bank switching (exposing RAM under `$A000`, `$D000`, and `$E000`) and traps KERNAL calls so key-wait loops never hang.
-- **System-Aware Memory Map:** Defaults RAM/BASIC start per platform via `TargetMachine` (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, and `$0400`/`$0401` PET).
-- **Standalone Crate (`regenerator2000-unpacker`):** Lives in `crates/regenerator2000-unpacker/` with `TargetMachine`-parameterized emulation and the default `embedded-roms` feature (zero-copy `Cow<'static, [u8]>` C64 ROM fallback). The internal `unpacker_compare_all` differential benchmark CLI lives in `crates/regenerator2000-unpacker-corpus/`.
+- **Phase 1 (Locate Depacker):** Runs from the BASIC `SYS` target (or **Entry Point**) until control enters the depacker stub.
+- **Phase 2 (Decompress):** Steps the stub and tracks every RAM write. It stops once execution jumps into the newly written code.
+- **Hardware & ROM Traps:** Emulates C64 `$00`/`$01` PLA bank switching (exposing RAM under `$A000`, `$D000`, and `$E000`). It also traps KERNAL calls so key-wait loops never hang.
+- **System-Aware Memory Map:** Sets RAM and BASIC start per platform via `TargetMachine` (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, and `$0400`/`$0401` PET).
 
 ---
 
@@ -72,32 +71,33 @@ flowchart LR
 Regenerator 2000 includes signature detectors and hooks for **built-in packer families**:
 
 /// details | Built-in Packer Families
-    type: info
+type: info
 
-| Family (A–D) | Family (E–S) | Family (T–Z) |
-| :--- | :--- | :--- |
-| `1001 CardCruncher` | `ECA Compactor` | `TBC Multicompactor` |
-| `6Pack/G*P` | `Exomizer` | `Time Cruncher` |
-| `Action Replay` | `Fast Packer` | `TinyCrunch` |
-| `ALZ64` | `Final Cartridge III` | `Triad Cruncher` |
-| `Antiram Packer` | `McCracken Compressor` | `TSCrunch` |
-| `ByteBoozer` | `PUCrunch` | `Turbo Cruncher` |
-| `Commodore Cruncher System` | `Spark Packer` | `ZX02` |
-| `Compress64k/Hermit` | `Super Cruncher` | |
-| `Cruel Cruncher` | | |
-| `Dali` | | |
-| `Eagle Cruncher` | | |
+| Family (A–D)                | Family (E–S)           | Family (T–Z)         |
+| :-------------------------- | :--------------------- | :------------------- |
+| `1001 CardCruncher`         | `ECA Compactor`        | `TBC Multicompactor` |
+| `6Pack/G*P`                 | `Exomizer`             | `Time Cruncher`      |
+| `Action Replay`             | `Fast Packer`          | `TinyCrunch`         |
+| `ALZ64`                     | `Final Cartridge III`  | `Triad Cruncher`     |
+| `Antiram Packer`            | `McCracken Compressor` | `TSCrunch`           |
+| `ByteBoozer`                | `PUCrunch`             | `Turbo Cruncher`     |
+| `Commodore Cruncher System` | `Spark Packer`         | `ZX02`               |
+| `Compress64k/Hermit`        | `Super Cruncher`       |                      |
+| `Cruel Cruncher`            |                        |                      |
+| `Dali`                      |                        |                      |
+| `Eagle Cruncher`            |                        |                      |
+
 ///
 
 !!! tip "Unlisted Packers Work Too"
 
-    Custom or unknown packers still unpack via generic RAM-write tracking—the sandbox monitors where the stub writes bytes and captures the binary as soon as execution jumps into them.
+    Custom or unknown packers still unpack via generic RAM-write tracking. The sandbox records where the stub writes bytes and captures the binary when execution jumps into them.
 
 ---
 
 ## Using as a Standalone Rust Crate
 
-The unpacker is published separately as `regenerator2000-unpacker` so external Rust tools can reuse the 6502 sandbox and packer detectors without depending on `regenerator2000-core`.
+We publish the unpacker separately as `regenerator2000-unpacker`. External Rust tools can reuse the 6502 sandbox and packer detectors without depending on `regenerator2000-core`.
 
 ```toml title="Cargo.toml"
 [dependencies]

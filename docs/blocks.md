@@ -5,9 +5,9 @@ description: Classify memory ranges into Code, Byte, Word, Address, PETSCII, Scr
 
 # Block Types and Helpers
 
-Every byte in a Regenerator 2000 project belongs to a **Block Type**, which controls how the disassembler decodes, labels, and formats that byte range.
+Every byte in a project belongs to a **Block Type**. It controls how the disassembler decodes, labels, and formats that range.
 
-Press any block shortcut on the current line—or press ++shift+v++ first to enter **Visual Mode** and convert an entire range at once.
+Press a block shortcut on the current line, or press ++shift+v++ first to select a range in **Visual Mode**.
 
 ## Quick Reference
 
@@ -29,13 +29,13 @@ Press any block shortcut on the current line—or press ++shift+v++ first to ent
 
 !!! info "Assembler Directive Conventions"
 
-    Most block types look nearly identical across supported assemblers—only a few syntax conventions differ globally:
+    Most block types look similar across assemblers, with a few syntax differences:
 
     - **ACME** prefixes data and fill directives with `!` instead of `.` (`!byte`, `!word`, `!fill`, `!binary`).
     - **KickAssembler** uses `//` for comments instead of `;`.
-    - **ca65** emits `.res N, $XX` for compressed byte fill runs instead of `.fill` / `!fill`.
+    - **ca65** emits `.res N, $XX` for byte fill runs instead of `.fill` or `!fill`.
 
-    Multi-assembler tabs are shown below only where directives diverge significantly (text encodings, external binaries, and lexical scopes).
+    Multi-assembler tabs appear below only where directives differ (text encodings, external binaries, and scopes).
 
 ---
 
@@ -45,17 +45,17 @@ Press any block shortcut on the current line—or press ++shift+v++ first to ent
 
 **Shortcut:** ++d++
 
-Traces execution starting from the cursor across 6502 branches, jumps, and `JSR` calls, converting every reachable instruction range into **Code** blocks. Because flow analysis skips inline data tables parked between subroutines, prefer ++d++ over ++c++ when exploring unknown code.
+Traces execution from the cursor across 6502 branches, jumps, and `JSR` calls, turning reachable code into **Code** blocks. Prefer ++d++ over ++c++ on unknown code because flow analysis skips data tables between subroutines.
 
 !!! note "Where Tracing Stops"
 
-    Unconditional return instructions (`RTS` and `RTI`) stop the active trace path. Unreferenced bytes immediately after a return remain unexplored until another branch or jump reaches them.
+    Unconditional return instructions (`RTS` and `RTI`) stop the active trace path. Bytes immediately after a return stay unexplored until another branch or jump reaches them.
 
 ### Code
 
 **Shortcut:** ++c++
 
-Decodes the selected byte range directly as MOS 6502/6510 instructions without following branches beyond the selection. Useful when jump tables or self-modifying code jump into a block that flow analysis did not discover.
+Decodes the selected byte range directly as MOS 6502/6510 instructions without following branches beyond the selection. Use this when jump tables or self-modifying code jump into a block that flow analysis missed.
 
 ```ca65 title="64tass / ca65"
 lda #$00
@@ -70,7 +70,7 @@ sta a_D020
 
 **Shortcut:** ++b++
 
-Formats bytes as 8-bit hexadecimal values—ideal for graphics bytes, lookup tables, and 8-bit variables.
+Formats bytes as 8-bit hex values for graphics bytes, lookup tables, and 8-bit variables.
 
 ```ca65 title="64tass / ca65"
 .byte $80, $40, $a2, $ff
@@ -78,7 +78,7 @@ Formats bytes as 8-bit hexadecimal values—ideal for graphics bytes, lookup tab
 
 !!! note "Fill Run Threshold"
 
-    When a contiguous run of identical bytes meets or exceeds the **Fill run threshold** in [Document Settings](settings.md) (default `8`), Regenerator 2000 collapses it into a single fill directive:
+    When identical bytes meet the **Fill run threshold** in [Document Settings](settings.md) (default `8`), Regenerator 2000 collapses them into one fill directive:
 
     | Assembler | Fill Syntax |
     | :--- | :--- |
@@ -90,7 +90,7 @@ Formats bytes as 8-bit hexadecimal values—ideal for graphics bytes, lookup tab
 
 **Shortcut:** ++w++
 
-Formats pairs of bytes as little-endian 16-bit numeric constants without generating labels or cross-references. Use this for numeric values—never for pointers.
+Formats byte pairs as little-endian 16-bit numeric constants without creating labels or cross-references. Use this for numbers, never for pointers.
 
 ```ca65 title="64tass / ca65"
 .word $1234, $ffaa, $5678, $0000, $abcd
@@ -100,13 +100,13 @@ Formats pairs of bytes as little-endian 16-bit numeric constants without generat
 
 **Shortcut:** ++a++
 
-Formats pairs of bytes as 16-bit little-endian memory pointers. Unlike **Data Word**, the analyzer resolves every word to a label and records an `[O]` offset cross-reference at the target address.
+Formats byte pairs as 16-bit little-endian memory pointers. Unlike **Data Word**, the analyzer resolves every word to a label and adds an `[O]` cross-reference at the target.
 
 ```ca65 title="64tass / ca65"
 .word a_1234, a_FFAA, a_5678, a_0000, a_ABCD ; (1)!
 ```
 
-1. Each entry creates (or reuses) a label at that target address and links it to the **Jump to Operand** picker (++enter++).
+1. Each entry creates or reuses a label at that target address and links it to the **Jump to Operand** picker (++enter++).
 
 ---
 
@@ -116,7 +116,7 @@ Formats pairs of bytes as 16-bit little-endian memory pointers. Unlike **Data Wo
 
 **Shortcut:** ++p++
 
-Decodes bytes as Commodore PETSCII strings—the standard encoding for `CHROUT` (`$FFD2`) output and BASIC messages. Contiguous printable runs are grouped into quoted strings.
+Decodes bytes as Commodore PETSCII strings for `CHROUT` (`$FFD2`) output and BASIC text. Regenerator 2000 groups contiguous printable runs into quoted strings.
 
 === "64tass"
 
@@ -240,7 +240,7 @@ Here is how the exact same 8 raw bytes (`$00, $01, $02, $03, $c0, $d1, $e2, $f3`
 
 **Shortcut:** ++shift+e++
 
-Keeps large binary blobs—such as SID music, bitmaps, or level maps—out of your `.asm` listing. During export, Regenerator 2000 writes the range to a separate `.bin` file and emits the target assembler's binary include directive (for bytes at `$1000`–`$1007`):
+Keeps large binary blobs (such as SID music or bitmaps) out of your `.asm` listing. On export, Regenerator 2000 writes the range to a `.bin` file and emits an include directive (for bytes at `$1000`–`$1007`):
 
 === "64tass"
 
@@ -286,7 +286,7 @@ Clears manual block classifications back to unexplored single-byte lines:
 
 **Shortcuts:** ++i++ (forward) · ++shift+i++ (backward)
 
-Cycles the immediate operand under the cursor across supported representations—handy when a bitmask reads better in binary or a counter reads better in decimal:
+Cycles the immediate operand under the cursor across number bases (for example, binary for bitmasks or decimal for counters):
 
 | Disassembly Output | Format              |
 | :----------------- | :------------------ |
@@ -342,7 +342,7 @@ Use comments, scopes, splitters, and collapsing to keep large disassemblies navi
 ### Comments
 
 - **Side Comment (++semicolon++):** Appears inline to the right of an instruction or data directive.
-- **Line Comment (++colon++):** Appears on dedicated lines above the address (++shift+enter++ or ++ctrl+j++ inserts newlines; ++alt+minus++, ++alt+equal++, and ++alt+backslash++ insert divider lines).
+- **Line Comment (++colon++):** Appears on dedicated lines above the address. Use ++shift+enter++ or ++ctrl+j++ for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for divider lines.
 
 !!! note "Line Comments Split Tables"
 
@@ -350,15 +350,15 @@ Use comments, scopes, splitters, and collapsing to keep large disassemblies navi
 
 ### Scopes
 
-**Shortcuts:** ++r++ (create on unscoped code; edit/delete when on or inside an existing scope) · ++delete++ (remove at boundary) · ++alt+up++ / ++alt+down++ (nudge boundary)
+**Shortcuts:** ++r++ (create on unscoped code, or edit inside a scope) · ++delete++ (delete at boundary) · ++alt+up++ / ++alt+down++ (nudge boundary)
 
 Scopes wrap existing blocks in a lexical namespace so subroutines can reuse short local names (like `l00` or `loop`) without global collisions.
 
-Press ++r++ on an unscoped instruction (or across a Visual selection) to create a scope in a single keystroke. Press ++r++ again on or inside an existing scope to open the **Edit Routine (Scope)** dialog, where you can rename its start label, adjust its inclusive **Start Address** / **End Address**, or delete the scope.
+Press ++r++ on an unscoped instruction (or across a Visual selection) to create a scope. Press ++r++ again on or inside a scope to open **Edit Routine (Scope)**. You can rename its start label, adjust its inclusive **Start Address** and **End Address**, or delete the scope.
 
 !!! note "Non-Destructive Grouping"
 
-    Scopes do not alter block types—they wrap the underlying Code or Data blocks inside native assembler scope directives during export.
+    Scopes do not modify block types. They wrap the underlying Code or Data blocks inside native assembler scope directives on export.
 
 === "64tass"
 
@@ -440,7 +440,7 @@ graph LR
     $2000–$2FFF`"] --> M
 ```
 
-Press ++pipe++ at an address to place a **Splitter**—this draws a visual separator line and stops the auto-merger from combining blocks across that boundary:
+Press ++pipe++ at an address to place a **Splitter**. It draws a separator line and prevents the auto-merger from combining blocks across that boundary:
 
 ```mermaid
 graph LR
@@ -451,13 +451,13 @@ graph LR
 
 !!! important "Always Split Adjacent Lo/Hi and Hi/Lo Tables"
 
-    Split tables compute their midpoint (`lo` vs `hi` half) from the **total length of the block**. If two adjacent `Lo/Hi` tables merge into one, every paired 16-bit address is corrupted—insert a splitter (++pipe++) between them.
+    Split tables compute their midpoint (`lo` vs `hi` half) from the **total length of the block**. If two adjacent `Lo/Hi` tables merge, their paired 16-bit addresses break. Insert a splitter (++pipe++) between them.
 
 ### Collapsing Blocks
 
 **Shortcut:** ++ctrl+k++
 
-Folds a large data table or finished subroutine into a single summary line in the TUI without changing exported `.asm` output or secondary views:
+Folds a large data table or finished subroutine into one summary line in the TUI without changing exported `.asm` output:
 
 === "Disassembly View"
 
@@ -486,16 +486,16 @@ Folds a large data table or finished subroutine into a single summary line in th
 
 **Shortcut:** ++shift+r++ (create, edit, or delete)
 
-Retro 6502 binaries often embed routines or data at one physical storage offset while copying or executing them at a different runtime address (pseudo-PC overlays, zero-page routines, secondary-CPU/drive code, or non-addressable padding). **Address Regions** map explicit file byte spans `[file_start, file_end)` independently of the binary's base load address.
+Retro 6502 binaries often embed code or data at one physical offset while running it at another address (overlays, zero-page routines, drive code, or padding). **Address Regions** map file byte spans `[file_start, file_end)` independently of the base load address.
 
-When creating a relocated block with **Edit -> Relocate (Pseudo-PC)...** (++shift+r++), the dialog prompts for a **Runtime Origin**, shows the selected physical **Range**, an optional **Name**, and a single **Isolate (e.g. 1541 drive code)** toggle. Editing an existing region also lets you adjust its **Start Address** / **End Address** (inclusive) and delete the region.
+When you press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**), the dialog prompts for a **Runtime Origin**, physical **Range**, optional **Name**, and **Isolate (e.g. 1541 drive code)**. Editing an existing region lets you adjust its inclusive **Start Address** and **End Address**, or delete the region.
 
 ### Region Modes
 
-| Mode                | Behavior                                                                                                                                                                                                         |
-| :------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Relocated**       | Decodes bytes at `runtime_origin` instead of `base_origin + offset`, wrapping exported assembly in the target assembler's pseudo-PC directive.                                                                   |
-| **Non-Addressable** | Marks header or padding bytes as raw data with no 16-bit CPU address (`----` in the address column) and emits raw `.byte` directives without labels or cross-references (configured via `.dis65` import or MCP). |
+| Mode | Behavior |
+| :--- | :--- |
+| **Relocated** | Decodes bytes at `runtime_origin` instead of `base_origin + offset` and wraps exported assembly in the assembler's pseudo-PC directive. |
+| **Non-Addressable** | Marks header or padding bytes with no 16-bit address (`----` in the address column) and emits raw `.byte` lines (via `.dis65` import or MCP). |
 
 ### Cross-Assembler Directives
 
@@ -542,6 +542,6 @@ When creating a relocated block with **Edit -> Relocate (Pseudo-PC)...** (++shif
 
 ### Region Options & Disambiguation
 
-- **Pre-Label:** Optional label emitted at the physical storage address immediately _outside_ the pseudo-PC directive so copy loops (for example, `lda stub_src,x` or `lda stub_src - 1,x`) reference the source bytes cleanly. Press ++l++ directly on a region's opening directive line (or on its existing pre-label banner) to set or clear its pre-label.
-- **Isolate (Disallow Inward & Outward):** Checking **Isolate** in the ++shift+r++ dialog enables both `disallow_inward` (prevents references outside the region from resolving into it) and `disallow_outward` (isolates outward references into a separate external namespace so host labels/registers do not collide with secondary-CPU code such as 1541 floppy-drive firmware). Separate inward/outward flags can still be set individually via `.dis65` import or MCP.
-- **Target Region Pin:** When two overlays share the same runtime address, pin an instruction or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`, etc.) so flow analysis, labels, and cross-references resolve deterministically.
+- **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Press ++l++ on the region's opening directive line (or pre-label banner) to set or clear it.
+- **Isolate (Disallow Inward & Outward):** Enables both `disallow_inward` and `disallow_outward`. External references stay in a separate namespace so host labels do not collide with secondary-CPU code (like 1541 drive firmware). Set these flags separately via `.dis65` or MCP.
+- **Target Region Pin:** When two overlays share a runtime address, pin a call or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`). Flow analysis, labels, and cross-references then resolve deterministically.

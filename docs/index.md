@@ -10,26 +10,26 @@ hide:
 ![Regenerator 2000 Logo](regenerator2000_logo.png){ width="560" }
 
 /// caption
-Interactive 6502 disassembler for Commodore 8-bit systems — keyboard-first, non-destructive, and AI-ready.
+Interactive 6502 disassembler for Commodore 8-bit systems. Keyboard-first, non-destructive, and scriptable over MCP.
 ///
 
 [:material-download: Install & Quick Start](install.md){ .md-button .md-button--primary }
 [:material-compass-outline: Guided Tutorial](tutorial.md){ .md-button }
 [:material-file-code-outline: Live HTML Examples](examples.md){ .md-button }
 
-Regenerator 2000 is built around two complementary ways to reverse engineer a binary—use either on its own, or run an AI pass first and refine the results by hand:
+Regenerator 2000 supports two workflows. Use either one alone, or run an AI pass first and refine the result by hand:
 
 :material-keyboard-outline: **Manual Analysis**
-:   Navigate code and data with single-key shortcuts, Vim motions, or mouse clicks. Every edit pushes to a persistent undo stack so you can reclassify blocks, rename labels, and inspect graphics safely.
+:   Navigate code and data with single-key shortcuts, Vim motions, or mouse clicks. Every edit records to an undo stack.
 
 :material-robot-outline: **Automated Analysis**
-:   Connect Claude Code, Antigravity, or any MCP client to the built-in [MCP Server](mcp.md) and [agent skills](https://github.com/ricardoquesada/regenerator2000/tree/main/.agent/skills) to decode BASIC stubs, partition blocks, trace routines, and document variables automatically.
+:   Connect Claude Code, Antigravity, or any MCP client to the [MCP Server](mcp.md). Built-in [agent skills](https://github.com/ricardoquesada/regenerator2000/tree/main/.agent/skills) classify blocks and trace routines for you.
 
 ---
 
-## Inside the Workspace
+## Workspace Views
 
-Inspect code, raw memory, graphics, and live execution side by side across workspace views (see [Views](views.md) for every shortcut):
+Inspect code, raw memory, graphics, and live execution side by side (see [Views](views.md) for all shortcuts):
 
 === "Disassembly"
 
@@ -75,21 +75,21 @@ Inspect code, raw memory, graphics, and live execution side by side across works
 
 ---
 
-## At a Glance
+## Features
 
-| Capability | What It Gives You |
+| Capability | Details |
 | :--- | :--- |
 | :material-chip: **Full 6502 + Undocumented Opcodes** | Disassembles standard and illegal 6502 instructions for C64, C128, VIC-20, Plus/4, C16, PET, and 1541. |
 | :material-graph-outline: **Auto-Analysis & Typed X-Refs** | Traces reachable code, names targets by addressing mode (`s_`, `j_`, `b_`), and tags every caller (`[R]`, `[W]`, `[C]`, `[J]`). |
 | :material-undo-variant: **Persistent Undo / Redo** | Records every block, label, comment, scope, and enum change in `.regen2000proj` project files. |
 | :material-tag-multiple-outline: **Labels, Scopes & Enums** | Isolates local labels inside lexical scopes and replaces magic numbers with system, global, or project enum constants. |
 | :material-map-marker-distance: **Address Regions & Relocated Code** | Maps pseudo-PC overlays, non-addressable gaps, physical pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware). |
-| :material-package-up: **Built-in 6502 Binary Unpacker** | Emulates built-in packer families and custom stubs in a sandboxed 6502 CPU to extract packed PRG binaries automatically. |
-| :material-memory: **Multi-System Cartridge Support** | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers automatically. |
+| :material-package-up: **Built-in 6502 Binary Unpacker** | Emulates built-in packer families and custom stubs in a sandboxed 6502 CPU to extract packed PRG binaries. |
+| :material-memory: **Multi-System Cartridge Support** | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers. |
 | :material-bug-outline: **Live VICE Debugger** | Sets breakpoints and watchpoints, steps instructions, and highlights changed registers, stack entries, and chip state. |
 | :material-robot-outline: **MCP Server & Skills** | Exposes structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI. |
 | :material-palette-outline: **Built-in Themes** | Ships with Dracula, Solarized, Gruvbox, Monokai, Nord, and Catppuccin, plus TOML overrides for custom palettes. |
-| :material-export-variant: **Roundtrip ASM & HTML Export** | Exports clean source for **64tass**, **ACME**, **KickAssembler**, and **ca65** (with `--verify` byte-identical checks) plus interactive HTML. |
+| :material-export-variant: **Roundtrip ASM & HTML Export** | Exports source for **64tass**, **ACME**, **KickAssembler**, and **ca65** (with `--verify` byte-identical checks) plus interactive HTML. |
 
 ---
 
@@ -113,7 +113,7 @@ Inspect code, raw memory, graphics, and live execution side by side across works
     regenerator2000 my_game.prg # (1)!
     ```
 
-    1. For binaries and cartridges, the **Import Context** dialog opens first. Confirm the target system, format, origin address, and entry point. When entropy or a packer signature matches, the dialog selects `< Unpack >` automatically.
+    1. For binaries and cartridges, the **Import Context** dialog opens first. Check the target system, format, origin address, and entry point. When entropy or a packer signature matches, the dialog selects `< Unpack >`.
 
 3. **Start classifying** with five core keys:
 
@@ -129,7 +129,7 @@ Inspect code, raw memory, graphics, and live execution side by side across works
 
 ## Typical Workflow
 
-Reverse engineering is iterative—classify a region, follow a branch, label what you learn, and verify or export when ready:
+Reverse engineering works in short passes: classify a region, follow a branch, label what you find, and export when ready.
 
 ```mermaid
 flowchart LR
@@ -142,4 +142,4 @@ flowchart LR
     ASM · HTML · --verify`"]
 ```
 
-Ready for a full hands-on walkthrough? Head to the [Guided Tutorial](tutorial.md).
+See the [Guided Tutorial](tutorial.md) for a step-by-step walkthrough.

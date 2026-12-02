@@ -18,7 +18,7 @@ Regenerator 2000 is an interactive 6502 disassembler written in Rust for 8-bit C
 
 !!! tip "Rust API Docs"
 
-    Individual modules carry Rust doc comments—run `cargo doc --workspace --no-deps --open` to browse the full crate API reference locally.
+    Run `cargo doc --workspace --no-deps --open` to browse the full crate API documentation locally.
 
 ---
 
@@ -39,7 +39,7 @@ flowchart LR
 
 | Crate                             | Location                                  | Responsibility                                                                                   |
 | :-------------------------------- | :---------------------------------------- | :----------------------------------------------------------------------------------------------- |
-| `regenerator2000`                 | `src/`                                    | Parses CLI flags and launches the TUI or headless/MCP runners.                                   |
+| `regenerator2000`                 | `src/`                                    | Parses CLI flags and starts the TUI or headless/MCP runners.                                     |
 | `regenerator2000-tui`             | `crates/regenerator2000-tui/`             | Renders the terminal UI and translates keyboard/mouse events into actions.                       |
 | `regenerator2000-core`            | `crates/regenerator2000-core/`            | Owns state, analysis, disassembly, parsers, exporters, MCP, and VICE.                            |
 | `regenerator2000-unpacker`        | `crates/regenerator2000-unpacker/`        | Runs the 2-phase 6502 emulation unpacker and built-in packer detector.                           |
@@ -70,7 +70,7 @@ flowchart LR
 4. **Analyze:** `AppState` refreshes cross-references, auto-labels, and decoded lines after edits.
 5. **Sync:** `Core` emits `CoreEvent` updates so views, dialogs, and status indicators redraw.
 
-MCP tools invoke the exact same `AppState` methods to push `Command` entries onto `UndoStack` and update the cursor; when running alongside the TUI, an event wakes the terminal loop immediately.
+MCP tools call the same `AppState` methods to push `Command` entries onto `UndoStack` and move the cursor. When running alongside the TUI, an event wakes the terminal loop immediately.
 
 ---
 
@@ -120,9 +120,9 @@ A shared `Formatter` trait emits native directives for **64tass**, **ACME**, **c
 
 ### System-Agnostic Unpacker (`regenerator2000-unpacker`)
 
-The standalone `regenerator2000-unpacker` crate detects packer signatures and executes decompression in two phases: Phase 1 steps the 6502 CPU until reaching the depacker stub, and Phase 2 tracks RAM writes until execution jumps into unpacked code.
+The `regenerator2000-unpacker` crate detects packer signatures and unpacks in two phases. Phase 1 steps the 6502 CPU to the depacker stub, and Phase 2 tracks RAM writes until execution jumps into unpacked code.
 
-Unpacker logic never hardcodes C64 constants—`TargetMachine` (mapped from `core`'s `TargetSystem`) supplies RAM bounds, BASIC start addresses, and ROM trap vectors across all supported Commodore 8-bit machines. Default C64 ROM images are gated behind the default `embedded-roms` feature and passed as zero-copy `Cow<'static, [u8]>` slices, while the `unpacker_compare_all` differential benchmark CLI lives in the internal `regenerator2000-unpacker-corpus` crate.
+The unpacker never hardcodes C64 constants. `TargetMachine` supplies RAM bounds, BASIC start addresses, and ROM trap vectors for all supported Commodore 8-bit machines. The `embedded-roms` feature gates default C64 ROM images as `Cow<'static, [u8]>` slices, while the `unpacker_compare_all` benchmark CLI lives in `regenerator2000-unpacker-corpus`.
 
 ### Terminal UI (`regenerator2000-tui`)
 
