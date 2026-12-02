@@ -29,7 +29,7 @@ Press any block shortcut on the current line—or press ++shift+v++ first to ent
 
 !!! info "Assembler Directive Conventions"
 
-    Most block types look nearly identical across all four assemblers—only three syntax conventions differ globally:
+    Most block types look nearly identical across supported assemblers—only a few syntax conventions differ globally:
 
     - **ACME** prefixes data and fill directives with `!` instead of `.` (`!byte`, `!word`, `!fill`, `!binary`).
     - **KickAssembler** uses `//` for comments instead of `;`.
@@ -185,7 +185,7 @@ Decodes bytes as Commodore video-matrix screen codes for buffers written directl
 
 ## Split Lo/Hi & Hi/Lo Tables
 
-6502 programs frequently store 16-bit tables as two separate parallel arrays indexed by `X` or `Y` (`LDA table_lo,X` / `LDA table_hi,X`). Select an **even number of bytes** in Visual Mode and choose one of the four split formats:
+6502 programs frequently store 16-bit tables as two separate parallel arrays indexed by `X` or `Y` (`LDA table_lo,X` / `LDA table_hi,X`). Select an **even number of bytes** in Visual Mode and choose one of the split formats:
 
 | Key | Block Type | First Half | Second Half | Labels & X-Refs? | Typical Use |
 | :--- | :--- | :--- | :--- | :---: | :--- |
@@ -286,7 +286,7 @@ Clears manual block classifications back to unexplored single-byte lines:
 
 **Shortcuts:** ++i++ (forward) · ++shift+i++ (backward)
 
-Cycles the immediate operand under the cursor across six representations—handy when a bitmask reads better in binary or a counter reads better in decimal:
+Cycles the immediate operand under the cursor across supported representations—handy when a bitmask reads better in binary or a counter reads better in decimal:
 
 | Disassembly Output | Format |
 | :--- | :--- |

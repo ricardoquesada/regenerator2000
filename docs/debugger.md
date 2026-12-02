@@ -45,7 +45,7 @@ Connect Regenerator 2000 directly to the [VICE](https://vice-emu.sourceforge.io/
 When connected, the main **Disassembly View** highlights the active `PC` and marks active breakpoints, while the right-hand Debugger pane shows:
 
 **Connection & Live Disassembly**
-:   Shows connection state (`RUNNING` / `PAUSED` plus stop reason such as a triggered watchpoint) and disassembly centered on the current `PC`.
+:   Shows connection state (`RUNNING` / `PAUSED` plus stop reason such as a triggered watchpoint) and disassembly centered on the current `PC`. When relocated overlays share the same runtime address, live `PC` tracking compares active overlays against VICE RAM to highlight the matching copy automatically.
 
 **CPU Registers & Stack**
 :   Displays `A`, `X`, `Y`, `SP`, and `P` status flags, plus the top 5 entries from the hardware stack (`$0100`–`$01FF`).

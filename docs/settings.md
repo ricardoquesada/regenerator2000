@@ -33,7 +33,7 @@ Clicking or navigating inside **Hex Dump**, **Sprites**, **Charset**, or **Bitma
 | **Default is Unexplored (for new files)** | Checkbox | Marks all newly loaded bytes as `Undefined` instead of `Code` for manual tracing. |
 | **Check for updates** | Checkbox | Checks for new releases at startup and notes newer versions in the top-right corner. |
 | **Entropy Warning Threshold** | ++left++ / ++right++ (`0.1` steps, `0.0`–`8.0`) | Flags likely packed or encrypted binaries on load when Shannon entropy meets or exceeds the threshold (default `7.4`). |
-| **Theme** | ++left++ / ++right++ (preview) · ++enter++ (list) | Picks from 9 built-in 24-bit color themes (default **Dracula**). See [Themes](themes.md). |
+| **Theme** | ++left++ / ++right++ (preview) · ++enter++ (list) | Picks from built-in 24-bit color themes (default **Dracula**). See [Themes](themes.md). |
 
 ---
 

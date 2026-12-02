@@ -156,11 +156,7 @@ def generate_markdown(tools: list[dict]) -> str:
     lines = [
         SECTION_HEADER,
         "",
-        (
-            f"The server exposes **{len(tools)}** tools across **{len(grouped)}**"
-            " categories. Expand any tool below to inspect its full description"
-            " and argument schema."
-        ),
+        "Expand any tool below to inspect its full description and argument schema.",
         "",
     ]
 

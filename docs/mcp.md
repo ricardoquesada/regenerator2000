@@ -1,6 +1,6 @@
 ---
 icon: material/robot-outline
-description: Connect AI assistants like Claude Code and Antigravity via HTTP/SSE or stdio MCP with 33 structured tools and 5 reverse-engineering skills.
+description: Connect AI assistants like Claude Code and Antigravity via HTTP/SSE or stdio MCP with structured tools and reverse-engineering skills.
 ---
 
 # MCP Integration
@@ -13,7 +13,7 @@ Through MCP, an assistant can:
 :   Disassembly listings, raw memory hexdumps, block maps, labels, comments, and typed cross-references.
 
 **Modify**
-:   Labels, line/side comments, symbolic offsets, immediate formats, lexical scopes, enums, splitters, and block types—all tracked in the undo stack.
+:   Labels, line/side comments, symbolic offsets, immediate formats, lexical scopes, enums, Address Regions (relocated overlays, non-addressable gaps, target pins), splitters, and block types—all tracked in the undo stack.
 
 **Navigate & Analyze**
 :   Jump the TUI cursor to symbols or addresses, search memory or disassembly, run recursive flow analysis, and unpack compressed binaries.
@@ -108,7 +108,7 @@ regenerator2000 --mcp-server your_project.regen2000proj
 
 ## Common Workflows
 
-Click through four typical prompts to see which MCP tools the assistant orchestrates behind the scenes:
+Click through typical prompts to see which MCP tools the assistant orchestrates behind the scenes:
 
 === "Analyze a Routine"
 
@@ -162,11 +162,11 @@ your_project/
 
 ### Recommended Workflow
 
-Run the four individual skills in order—or launch **`r2000-analyze-program`** to orchestrate all four automatically using parallel subagents:
+Run the individual skills in order—or launch **`r2000-analyze-program`** to orchestrate them automatically using parallel subagents:
 
 | Skill | Scope | Example Prompts |
 | :--- | :--- | :--- |
-| `r2000-analyze-program` | Full program (orchestrates all 4 skills in parallel) | *"Analyze this program"*, *"Full analysis"* |
+| `r2000-analyze-program` | Full program (orchestrates the individual skills in parallel) | *"Analyze this program"*, *"Full analysis"* |
 | `r2000-analyze-basic` | Tokenized Commodore BASIC header & `SYS` entry | *"Analyze BASIC"*, *"Decode BASIC header"* |
 | `r2000-analyze-blocks` | Macro partitioning into code, text, and tables | *"Analyze blocks"*, *"Classify the program"* |
 | `r2000-analyze-routine` | Single subroutine control flow and header comments | *"Analyze this routine"*, *"What does this function do?"* |
@@ -175,13 +175,13 @@ Run the four individual skills in order—or launch **`r2000-analyze-program`** 
 /// details | Skill details: `r2000-analyze-program`
     type: note
 
-Coordinates BASIC decoding, block classification, and parallel subagent analysis of routines and symbols:
+Coordinates BASIC decoding, block classification, relocated-region discovery, and parallel subagent analysis of routines and symbols:
 
-1. **Phase 0 — Gather Context:** Reads binary metadata, entropy, existing blocks, symbols, and comments.
-2. **Phase 1 — Decode BASIC & Classify Blocks:** Runs `r2000-analyze-basic` on BASIC headers and `r2000-analyze-blocks` across undefined regions.
-3. **Phase 2 — Analyze Routines:** Collects unanalyzed subroutines (`s_XXXX`, uncommented `JSR` targets, `p_XXXX` pointers inside `Code` blocks, and `start`) and spawns parallel subagents running `r2000-analyze-routine`.
-4. **Phase 3 — Analyze Symbols:** Collects unanalyzed data symbols (`zpp_`, `zpf_`, `zpa_`, `p_`, `f_`, `a_`) and spawns parallel subagents running `r2000-analyze-symbol`.
-5. **Phase 4 — Save & Report:** Saves the project and summarizes analyzed routines, renamed symbols, and ambiguous regions.
+1. **Phase 0 — Gather Context:** Reads binary metadata, entropy, existing Address Regions (`r2000_list_regions`), blocks, symbols, and comments.
+2. **Phase 1 — Decode BASIC & Classify Blocks:** Runs `r2000-analyze-basic` on BASIC headers and `r2000-analyze-blocks` across undefined byte-offset slices. Creates relocated Address Regions when workers detect copy loops.
+3. **Phase 2 — Analyze Routines:** Collects unanalyzed subroutines (`s_XXXX`, uncommented `JSR` targets, `p_XXXX` pointers in `Code` blocks, and `start`) keyed by `(region_id, address)` or `offset`. Spawns parallel subagents running `r2000-analyze-routine`.
+4. **Phase 3 — Analyze Symbols:** Collects unanalyzed data symbols (`zpp_`, `zpf_`, `zpa_`, `p_`, `f_`, `a_`, `e_`) grouped within the same region or space. Spawns parallel subagents running `r2000-analyze-symbol`.
+5. **Phase 4 — Save & Report:** Saves the project and summarizes analyzed routines, Address Regions, renamed symbols, and ambiguous regions.
 ///
 
 /// details | Skill details: `r2000-analyze-basic`
@@ -200,21 +200,21 @@ Decodes tokenized Commodore BASIC lines at the system BASIC start address:
 
 Scans a memory range (or the full binary) and converts regions into block types:
 
-1. Reads the target address range via `r2000_get_binary_info` and existing blocks via `r2000_get_blocks`.
-2. Traces code from entry points, locates text strings, detects data tables, and classifies remaining regions.
-3. Applies block conversions in batches via `r2000_batch_execute`.
+1. Reads the target address/offset range via `r2000_get_binary_info`, `r2000_list_regions`, and `r2000_get_blocks`.
+2. Traces code from entry points, locates text strings, detects data tables, and classifies remaining blocks. Maps copied code spans with `r2000_set_region` and pins ambiguous targets with `r2000_set_target_region`.
+3. Applies block conversions in batches via `r2000_batch_execute` (disambiguating overlays via `start_offset`/`end_offset` or `region_id`).
 4. Inserts splitters via `r2000_toggle_splitter` to separate adjacent tables of the same type.
-5. Labels and comments notable regions (entry points, strings, jump tables), then summarizes classified blocks and flags ambiguous ranges.
+5. Labels and comments notable regions (entry points, strings, jump tables), then summarizes classified blocks, created regions, and flags ambiguous ranges.
 ///
 
 /// details | Skill details: `r2000-analyze-routine`
     type: note
 
-Documents a single subroutine by inspecting instructions, cross-references, and memory accesses:
+Documents a single subroutine by inspecting instructions, cross-references, and memory accesses (scoped by `region_id`/`offset` when inside an overlay):
 
-1. Identifies start and end addresses (entry point to `RTS`, `JMP`, or `RTI`).
-2. Decodes instruction flow, loops, KERNAL calls, and hardware register accesses.
-3. Inspects cross-references to determine call context.
+1. Identifies start and end addresses (entry point to `RTS`, `JMP`, or `RTI`) and checks `r2000_list_regions` when needed.
+2. Decodes instruction flow, loops (including copy-and-relocate loops mapped via `r2000_set_region`), KERNAL calls, and hardware register accesses.
+3. Inspects cross-references to determine call context and pins ambiguous overlay targets with `r2000_set_target_region`.
 4. Analyzes zero-page variables and memory operands.
 5. Summarizes purpose, inputs, outputs, and side effects, then adds a header line comment and renames the routine label.
 ///
@@ -222,11 +222,11 @@ Documents a single subroutine by inspecting instructions, cross-references, and 
 /// details | Skill details: `r2000-analyze-symbol`
     type: note
 
-Determines the role of a memory address or label from its cross-references and usage patterns:
+Determines the role of a memory address or label from its cross-references and usage patterns (supporting `region_id`/`offset` scoping):
 
-1. Identifies target address, current label, and target platform.
-2. Checks whether the address maps to a hardware register or ROM entry point.
-3. Inspects cross-references to classify read, write, and read-modify-write patterns.
+1. Identifies target address (and optional `region_id`/`offset`), current label, and target platform.
+2. Checks whether the address maps to a hardware register, ROM entry point, isolated external symbol, or relocated `PreLabel` physical source (`r2000_set_region`).
+3. Inspects cross-references to classify read, write, and read-modify-write patterns and pins ambiguous overlay callers via `r2000_set_target_region`.
 4. Classifies the symbol as a pointer, flag, loop counter, or state variable.
 5. Renames variables (`snake_case`) or constants (`UPPER_CASE`) and documents data flow via `r2000_set_comment`.
 ///
@@ -248,7 +248,7 @@ Determines the role of a memory address or label from its cross-references and u
 
 ## Available Tools
 
-The server exposes **33** tools across **6** categories. Expand any tool below to inspect its full description and argument schema.
+Expand any tool below to inspect its full description and argument schema.
 
 ### Inspection & Reading
 

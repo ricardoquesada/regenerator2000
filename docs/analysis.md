@@ -1,6 +1,6 @@
 ---
 icon: material/graph-outline
-description: Understand the five-pass auto-analyzer, addressing-mode label prefixes, typed cross-reference badges, and system address exclusions.
+description: Understand the multi-pass auto-analyzer, addressing-mode label prefixes, typed cross-reference badges, and system address exclusions.
 ---
 
 # Analysis
@@ -18,7 +18,7 @@ User-defined labels and comments are never overwritten—renaming any address lo
 
 ## How It Works
 
-The analyzer scans the binary in five deterministic passes:
+The analyzer scans the binary in deterministic passes:
 
 ```mermaid
 flowchart LR
@@ -66,7 +66,7 @@ Every operand in a **Code** block is classified by its 6502 addressing mode:
 
 ### 4. Cross-Reference Building
 
-Each reference records a typed `XRef` classified into one of six badges:
+Each reference records a typed `XRef` classified by badge:
 
 | Badge | Kind | Source Instructions and Blocks |
 | :--- | :--- | :--- |
@@ -82,6 +82,15 @@ The Disassembly View summarizes sources inline (`; x-ref: $xxxx, $yyyy`). Press 
 ### 5. Indirect Jump Resolution
 
 In the final pass, `JMP ($xxxx)` instructions pointing at an internal **Address** block resolve their 16-bit vector and record a `[J]` jump cross-reference at the indirect destination.
+
+### Address Regions & Isolated Spaces
+
+When a project defines relocated overlays or non-addressable spans ([Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
+
+- **Region boundaries:** Static flow analysis stops at Address Region boundaries rather than bleeding across distinct physical/runtime spaces.
+- **Colliding auto-labels:** Auto-generated labels sharing a runtime address across multiple overlays receive deterministic region suffixes (for example, `s_0334_r1`).
+- **Inward / outward isolation:** Isolated secondary-CPU regions (such as 1541 drive code) block inward references from outside spaces. Outward hardware and ROM references stay in a separate external namespace so host registers (`$1800`, `$D020`) never collide.
+- **Pre-label references:** References targeting a region's physical storage address record `[O]` / read cross-references against its `PreLabel`.
 
 ---
 

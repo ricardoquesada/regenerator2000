@@ -5,7 +5,7 @@ description: Export and roundtrip-verify byte-identical 6502 assembly for 64tass
 
 # Supported Assemblers
 
-Regenerator 2000 exports ready-to-assemble source code for four 6502 assemblers—and can verify byte-for-byte parity against your original binary automatically.
+Regenerator 2000 exports ready-to-assemble source code for multiple 6502 assemblers—and can verify byte-for-byte parity against your original binary automatically.
 
 | Assembler | Build Command | Notes |
 | :--- | :--- | :--- |
@@ -139,11 +139,22 @@ Scopes isolate local label names inside subroutines (see [Block Types — Scopes
 | **ca65** | `.proc` | `.endproc` | Unnamed scopes default to `unnamed_scope` |
 | **KickAssembler** | `{` | `}` | Scope label precedes `{` |
 
+### Relocated / Pseudo-PC Directives
+
+Address Regions emit native pseudo-PC directives with optional physical pre-labels (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
+
+| Assembler | Start Directive | End Directive | Notes |
+| :--- | :--- | :--- | :--- |
+| **64tass** | `.logical $XXXX` | `.endlogical` | Preserves `.cwarn` / physical pre-label outside block |
+| **ACME** | `!pseudopc $XXXX {` | `}` | Wraps relocated span in braces |
+| **ca65** | `.org $XXXX` | `.reloc` + `.org` | Restores physical program counter after `.reloc` |
+| **KickAssembler** | `.pseudopc $XXXX {` | `}` | Optional physical pre-label precedes `.pseudopc` |
+
 ---
 
 ## Verifying Exports (`--verify`)
 
-Run roundtrip verification to export your `.regen2000proj` to every installed assembler, reassemble each file, and verify byte-for-byte parity with the original binary:
+Run roundtrip verification to export your `.regen2000proj` to every installed assembler, reassemble each file, and verify byte-for-byte parity. Verification supports binaries up to 64 KB, including relocated Address Regions and non-addressable gaps:
 
 ```bash
 regenerator2000 --verify my_project.regen2000proj

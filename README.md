@@ -56,7 +56,7 @@ Regenerator 2000 provides the following features for 6502 disassembly:
     - T64: Tape images.
     - VSF: VICE snapshot files.
     - RAW / BIN: Raw binary files with cartridge header detection (CBM80, Ultimax, A0CBM, CBM).
-    - DIS65: 6502bench project files.
+    - DIS65: 6502bench project files (including relocated and non-addressable regions).
     - REGEN2000PROJ: Regenerator 2000 project files.
 - **Binary Unpacker**: Emulates a cycle-accurate 6502 sandbox to decompress packed programs automatically.
 - **Export**: Exports projects to `.asm` or HTML for the following assemblers:
@@ -71,6 +71,8 @@ Regenerator 2000 provides the following features for 6502 disassembly:
     - **Enums**: Defines and applies System, Global, and Project value-to-name mappings to replace numeric literals with semantic names.
     - **Comments**: Adds side comments and line comments.
     - **Origin**: Changes the load address (origin) of the binary.
+    - **Address Regions (Relocated / Pseudo-PC)**: Maps relocated overlays, non-addressable gaps, physical pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware) with `Shift+R`. Pins target regions per site across overlays.
+    - **Routine Scopes**: Creates, edits, relabels, resizes, and removes lexical subroutine scopes (`r`).
     - **Data Types**: Converts regions to Code, Byte, Word, Address, Lo/Hi Address, Hi/Lo Address, Lo/Hi Word, Hi/Lo Word, PETSCII Text, Screencode Text, External File, or Undefined.
     - **Undo/Redo**: Tracks full history for all actions.
 - **Navigation**:
@@ -86,9 +88,9 @@ Regenerator 2000 provides the following features for 6502 disassembly:
 - **MCP Server**:
     - Provides Model Context Protocol (MCP) server support for programmatic access.
     - Supports HTTP and stdio transport modes.
-    - Exposes tools for disassembly manipulation, memory search, and block operations.
+    - Exposes tools for disassembly manipulation, memory search, block operations, and relocated Address Regions.
     - Exposes resources to access binary data and views.
-    - Includes analysis skills that automate block classification, routine tracing, and symbol naming.
+    - Includes analysis skills that automate block classification, relocated payload mapping, routine tracing, and symbol naming.
 
 ![hexdump screenshot](docs/regenerator2000_hexdump_screenshot.png)
 ![charset screenshot](docs/regenerator2000_charset_screenshot.png)

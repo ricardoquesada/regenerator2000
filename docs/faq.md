@@ -129,6 +129,12 @@ Left-margin arrows visualize jump and branch targets (adjust width via **Arrow C
 6502 hardware treats `BRK` as 2 bytes, though most C64 code treats it as 1 byte (`BRK single byte` enabled by default). Disable **BRK single byte** and enable **Patch BRK** when your binary relies on 2-byte `BRK` signatures so assemblers emit an explicit padding `.byte`. See [Settings — BRK Handling](settings.md#brk-handling).
 ///
 
+/// details | How do I disassemble relocated code (pseudo-PC or 1541 drive code)?
+    type: question
+
+Select the embedded byte span in Visual Mode (++shift+v++) and press ++shift+r++ (**Edit → Relocate (Pseudo-PC)...**). Enter the **Runtime Origin** and an optional **Name**. Enable **Isolate (e.g. 1541 drive code)** for secondary-CPU code so its registers and labels stay separate from host RAM. Press ++l++ on the region header to set a physical pre-label for copy loops. See [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code).
+///
+
 ---
 
 ## Labels, Comments & Scopes
@@ -152,7 +158,7 @@ Left-margin arrows visualize jump and branch targets (adjust width via **Arrow C
 /// details | How do scopes work, and which assemblers support them?
     type: question
 
-Select a range in Visual Mode (++shift+v++) and press ++r++ to isolate local labels inside a routine; press ++delete++ on a scope boundary to remove it. Supported by **64tass** (`.block`/`.bend`), **KickAssembler** (`{`/`}`), and **ca65** (`.proc`/`.endproc`); omitted on **ACME** exports. See [Block Types — Scopes](blocks.md#scopes).
+Select a range in Visual Mode (++shift+v++) and press ++r++ to isolate local labels inside a routine. Press ++r++ again inside an existing scope to rename, resize, or delete it in the **Edit Routine (Scope)** dialog. You can also press ++delete++ on a scope boundary to delete it. **64tass** (`.block`/`.bend`), **KickAssembler** (`{`/`}`), and **ca65** (`.proc`/`.endproc`) export scopes, while **ACME** omits them. See [Block Types — Scopes](blocks.md#scopes).
 ///
 
 ---
@@ -191,5 +197,5 @@ Start VICE with `x64 -binarymonitor my_program.prg`, launch Regenerator 2000 wit
 /// details | How do I connect an AI assistant via MCP?
     type: question
 
-Start Regenerator 2000 with `--mcp-server` (HTTP/SSE on port `3000`, live alongside the TUI) or `--mcp-server-stdio` (headless subprocess), then register `http://127.0.0.1:3000/mcp` in Claude Code or Antigravity. See [MCP Integration](mcp.md) for all 33 tools and analysis skills.
+Start Regenerator 2000 with `--mcp-server` (HTTP/SSE on port `3000`, live alongside the TUI) or `--mcp-server-stdio` (headless subprocess), then register `http://127.0.0.1:3000/mcp` in Claude Code or Antigravity. See [MCP Integration](mcp.md) for the available tools and analysis skills.
 ///

@@ -1,11 +1,11 @@
 ---
 icon: material/palette-outline
-description: Preview all 9 built-in 24-bit color themes and build partial or custom TOML palettes for Regenerator 2000.
+description: Preview the built-in 24-bit color themes and build partial or custom TOML palettes for Regenerator 2000.
 ---
 
 # Themes
 
-Regenerator 2000 ships with **9 built-in 24-bit color themes**—switch anytime in **File → Settings** (++alt+p++ or ++ctrl+comma++).
+Regenerator 2000 ships with **built-in 24-bit color themes**—switch anytime in **File → Settings** (++alt+p++ or ++ctrl+comma++).
 
 ## Built-in Themes
 

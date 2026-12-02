@@ -24,7 +24,7 @@ Regenerator 2000 is an interactive 6502 disassembler written in Rust for 8-bit C
 
 ## Workspace Crates
 
-The Cargo workspace enforces strict one-way dependencies across four published crates (plus an internal corpus test crate), with `mos6502` isolated beneath the unpacker:
+The Cargo workspace enforces strict one-way dependencies across published crates (plus an internal corpus test crate), with `mos6502` isolated beneath the unpacker:
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ flowchart LR
 | `regenerator2000` | `src/` | Parses CLI flags and launches the TUI or headless/MCP runners. |
 | `regenerator2000-tui` | `crates/regenerator2000-tui/` | Renders the terminal UI and translates keyboard/mouse events into actions. |
 | `regenerator2000-core` | `crates/regenerator2000-core/` | Owns state, analysis, disassembly, parsers, exporters, MCP, and VICE. |
-| `regenerator2000-unpacker` | `crates/regenerator2000-unpacker/` | Runs the 2-phase 6502 emulation unpacker and 26-family packer detector. |
+| `regenerator2000-unpacker` | `crates/regenerator2000-unpacker/` | Runs the 2-phase 6502 emulation unpacker and built-in packer detector. |
 | `regenerator2000-unpacker-corpus` | `crates/regenerator2000-unpacker-corpus/` | Runs internal differential corpus checks and the `unpacker_compare_all` CLI (`publish = false`). |
 
 ---
@@ -91,7 +91,7 @@ MCP tools invoke the exact same `AppState` methods to push `Command` entries ont
 
 ### State and View Separation
 
-`AppState` holds all persistent project data (`raw_data`, block classifications, labels, cross-references, and settings), while `AnnotationManager` stores sparse per-address metadata (comments, symbolic offsets, immediate formats, bookmarks, scopes, and enum usages).
+`AppState` holds persistent project data: `raw_data`, `AddressMap` (`AddressRegion` overlays and non-addressable spans), block types, `Location`-keyed labels, cross-references, and settings. `Location` keys span file `Offset` entries and `External` addresses in `Base` or `Isolated` spaces. `AnnotationManager` stores sparse per-location metadata: comments, symbolic offsets, immediate formats, bookmarks, scopes, `target_region` pins, and enum usages.
 
 `CoreViewState` tracks transient navigation state (active pane, cursor position, selection range, scroll offset, and jump history) without terminal dependencies.
 
@@ -106,7 +106,7 @@ flowchart LR
     IR --> Outputs["ASM / HTML / Roundtrip Check"]
 ```
 
-Symbol resolution evaluates five priority levels from highest to lowest:
+Symbol resolution evaluates priority levels from highest to lowest:
 
 | Priority | Source |
 | :---: | :--- |
@@ -146,16 +146,16 @@ Every TUI view and modal implements `Widget`, while companion right-pane [views]
 
 ## Project Persistence (`.regen2000proj`)
 
-Project files serialize cleanly as deterministic JSON using four storage rules:
+Project files serialize as deterministic v2 JSON using these storage rules. Loading a v1 project migrates it automatically without data loss.
 
 **Compressed binary payload**
 :   Compresses `raw_data` with gzip and encodes it in Base64.
 
-**Run-length block ranges**
-:   Collapses contiguous bytes sharing a `BlockType` into `{start, end, type_, collapsed}` spans.
+**Address regions & run-length block ranges**
+:   Stores explicit relocated and non-addressable `address_regions`. Collapses contiguous bytes with the same `BlockType` into `{start, end, type_, collapsed}` spans.
 
-**Sparse address metadata**
-:   Writes one JSON entry per annotated address while omitting transient ROM comments.
+**Sparse offset & space metadata**
+:   Writes one JSON entry per annotated byte offset or external space (`annotations`, `target_region` pins, `labels`). Omits transient ROM comments.
 
 **Deterministic ordering**
 :   Backs address maps with `BTreeMap` and `BTreeSet` so project saves yield clean Git diffs.

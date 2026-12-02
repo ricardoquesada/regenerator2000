@@ -220,17 +220,21 @@ Switch to any companion view in the right pane (++tab++ moves focus between pane
 
 ---
 
-## Phase 7: Scopes, Splitters & Collapsed Blocks
+## Phase 7: Address Regions, Scopes, Splitters & Collapsed Blocks
 
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 
 /// caption
-The Blocks View (Alt+1) maps every Code, Data, Undefined, Scope, and Splitter region across your binary.
+The Blocks View (Alt+1) maps every Code, Data, Undefined, Address Region, Scope, and Splitter span across your binary.
 ///
 
-### Scopes
+### Relocated Code (++shift+r++)
 
-Press ++r++ (on a line or Visual selection) to wrap a routine in a lexical scope (`.block`/`.bend` in 64tass, `.proc`/`.endproc` in ca65, `{`/`}` in KickAssembler), keeping local labels isolated. Press ++delete++ at a scope boundary to remove it.
+Some binaries embed code copied to another runtime address (such as `$0334`, Zero Page, or 1541 drive RAM). Select the embedded bytes in Visual Mode (++shift+v++) and press ++shift+r++ to define a relocated **Address Region**. Enable **Isolate** for secondary-CPU code. Press ++l++ on the region banner to add a physical pre-label for copy loops (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)).
+
+### Scopes (++r++)
+
+Press ++r++ on a line or Visual selection to wrap a routine in a lexical scope. Scopes emit `.block`/`.bend` (64tass), `.proc`/`.endproc` (ca65), or `{`/`}` (KickAssembler) to isolate local labels. Press ++r++ inside an existing scope to rename, resize, or remove it, or press ++delete++ at a scope boundary.
 
 ### Splitters
 
@@ -289,7 +293,7 @@ Live Debugger View (Alt+6) showing CPU registers, stack, VIC-II/CIA hardware chi
 
 ## Phase 10: AI-Assisted Analysis (MCP)
 
-Launch Regenerator 2000 with `--mcp-server` and point Claude Code or Antigravity at `http://127.0.0.1:3000/mcp` to let an AI assistant decode BASIC headers, partition unknown blocks, trace routines, and rename variables right inside your live TUI. See [MCP Integration](mcp.md) for setup and the 5 analysis skills.
+Launch Regenerator 2000 with `--mcp-server` and point Claude Code or Antigravity at `http://127.0.0.1:3000/mcp` to let an AI assistant decode BASIC headers, partition unknown blocks, trace routines, and rename variables right inside your live TUI. See [MCP Integration](mcp.md) for setup and the analysis skills.
 
 ---
 

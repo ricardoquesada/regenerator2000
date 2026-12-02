@@ -1,6 +1,6 @@
 ---
 icon: material/package-up
-description: Automatically decompress packed Commodore 8-bit PRG binaries inside a sandboxed 6502 CPU supporting 26 built-in packer families and custom stubs.
+description: Automatically decompress packed Commodore 8-bit PRG binaries inside a sandboxed 6502 CPU supporting built-in packer families and custom stubs.
 ---
 
 # Binary Unpacker
@@ -69,9 +69,9 @@ flowchart LR
 
 ## Supported Packers
 
-Regenerator 2000 includes signature detectors and hooks for **26 built-in packer families**:
+Regenerator 2000 includes signature detectors and hooks for **built-in packer families**:
 
-/// details | All 26 Built-in Packer Families
+/// details | Built-in Packer Families
     type: info
 
 | Family (A–D) | Family (E–S) | Family (T–Z) |

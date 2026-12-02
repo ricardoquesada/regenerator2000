@@ -1,6 +1,6 @@
 ---
 icon: material/eye-outline
-description: "Explore all seven workspace views: Disassembly, Blocks, Hexdump, Sprites, Charset, Bitmap, and the live VICE Debugger pane."
+description: "Explore the workspace views: Disassembly, Blocks, Hexdump, Sprites, Charset, Bitmap, and the live VICE Debugger pane."
 ---
 
 # Views
@@ -23,8 +23,8 @@ All scrollable views share standard cursor navigation:
 
 The **Disassembly View** is your primary workspace for decoding instructions, defining data blocks, adding comments, and tracing control flow:
 
-- **Control-Flow Margin:** Draws jump and branch arrows alongside the listing and dims unreferenced code blocks for visual contrast.
-- **Interactive Minimap:** Displays block classification across the entire address space just below the menu bar—click anywhere on it to jump directly.
+- **Control-Flow Margin:** Draws jump and branch arrows, marks active Address Region boundaries (`R1`, `R2`), and dims unreferenced code blocks.
+- **Interactive Minimap:** Displays block classification and Address Region markers across the entire binary just below the menu bar—click anywhere on it to jump directly.
 
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 
@@ -47,7 +47,7 @@ Column breakdown (`a`–`h`) in the Disassembly View.
 :   Jump and branch paths rendered along the left margin.
 
 `c` — **Address**
-:   Hexadecimal memory address (`$XXXX`).
+:   Hexadecimal memory address (`$XXXX`), or `----` followed by a `+$XXXX` file offset inside non-addressable regions.
 
 `d` — **Raw bytes**
 :   Hexadecimal machine bytes for the instruction or data row.
@@ -124,7 +124,7 @@ Column breakdown (`a`–`h`) in the Disassembly View.
 Press ++enter++ (or **Jump → Jump to Operand**) in the Disassembly View to follow an operand:
 
 - **Single target (`1`):** Jumps immediately and saves history (++backspace++ returns). Works on instructions with an address, branch, or `#<`/`#>` label operand, redirected external equates, and single-target `Address` / split-table rows.
-- **Multiple distinct targets (`2+`):** Opens the **Jump to Operand** picker (`Jump to Operand from $XXXX`) for multi-entry **Address** rows and split address tables (`.byte <...` / `.byte >...`), listed left to right and deduplicated by resolved address.
+- **Multiple distinct targets (`2+`):** Opens the **Jump to Operand** picker (`Jump to Operand from $XXXX`) for multi-entry **Address** rows and split address tables (`.byte <...` / `.byte >...`). Entries appear left to right and deduplicate by resolved address. When relocated overlays share an address, pickers (**Jump to Operand**, **Go to Symbol**, **Find References**, **Bookmarks**) display space badges (`R1`, `R2`, `Base`). Press ++ctrl+g++ to jump directly to a region pre-label.
 - **No navigable target (`0`):** Displays `"No valid operand to jump to"` in the status bar.
 
 *(For incoming `; x-ref:` callers instead of outgoing operands, press ++ctrl+x++ for **Find Cross References**.)*
@@ -143,7 +143,7 @@ The modal shows `Jump to Operand from $XXXX` (with `[current/total]` if scrollab
 
 ## Blocks View
 
-Toggle with ++alt+1++ (or ++ctrl+1++). Displays your project's macro layout—**Code** (Blue), **Data** (Green/Yellow), **Undefined** (Grey), **Scopes** (`Scope: $XXXX - $XXXX [name]`), **Splitters**, and **Collapsed blocks** (`+`). Click any entry or press ++enter++ to jump there in the Disassembly View.
+Toggle with ++alt+1++ (or ++ctrl+1++). Displays your project's macro layout: **Code** (Blue), **Data** (Green/Yellow), **Undefined** (Grey), **Scopes** (`Scope: $XXXX - $XXXX [name]`), **Splitters**, and **Collapsed blocks** (`+`). Groups relocated overlays and non-addressable spans under **Address Regions**. Click any entry or press ++enter++ to jump there in the Disassembly View.
 
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 
