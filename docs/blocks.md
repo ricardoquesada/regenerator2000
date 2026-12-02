@@ -11,21 +11,21 @@ Press any block shortcut on the current line—or press ++shift+v++ first to ent
 
 ## Quick Reference
 
-| Key | Block Type | Labels & X-Refs? | Best Used For |
-| :--- | :--- | :---: | :--- |
-| ++d++ | [Disassemble Address (Flow)](#disassemble-address-flow-analysis) | Yes | Tracing entry points and subroutines automatically |
-| ++c++ | [Code](#code) | Yes | Forcing 6502 instruction decoding on a fixed range |
-| ++b++ | [Data Byte](#data-byte) | — | Sprite/charset bytes, lookup tables, single-byte variables |
-| ++w++ | [Data Word](#data-word) | — | 16-bit numeric counters and non-pointer constants |
-| ++a++ | [Address](#address) | Yes | Jump tables and 16-bit pointer arrays |
-| ++p++ | [PETSCII Text](#petscii-text) | — | `CHROUT` strings, menus, high-score text |
-| ++s++ | [Screencode Text](#screencode-text) | — | Strings copied straight into Screen RAM (e.g. `$0400`) |
-| ++less-than++ | [Lo/Hi Address Table](#split-lohi-hilo-tables) | Yes | Split pointer tables (low bytes first, high bytes second) |
-| ++greater-than++ | [Hi/Lo Address Table](#split-lohi-hilo-tables) | Yes | Split pointer tables (high bytes first, low bytes second) |
-| ++comma++ | [Lo/Hi Word Table](#split-lohi-hilo-tables) | — | Split 16-bit numeric tables (e.g. SID frequency tables) |
-| ++period++ | [Hi/Lo Word Table](#split-lohi-hilo-tables) | — | Split 16-bit numeric tables stored high-byte first |
-| ++shift+e++ | [External File](#external-file) | — | Large binary blobs (SID music, bitmaps) exported to `.bin` |
-| ++question-mark++ | [Undefined](#undefined) | — | Clearing classifications back to unexplored bytes |
+| Key               | Block Type                                                       | Labels & X-Refs? | Best Used For                                              |
+| :---------------- | :--------------------------------------------------------------- | :--------------: | :--------------------------------------------------------- |
+| ++d++             | [Disassemble Address (Flow)](#disassemble-address-flow-analysis) |       Yes        | Tracing entry points and subroutines automatically         |
+| ++c++             | [Code](#code)                                                    |       Yes        | Forcing 6502 instruction decoding on a fixed range         |
+| ++b++             | [Data Byte](#data-byte)                                          |        —         | Sprite/charset bytes, lookup tables, single-byte variables |
+| ++w++             | [Data Word](#data-word)                                          |        —         | 16-bit numeric counters and non-pointer constants          |
+| ++a++             | [Address](#address)                                              |       Yes        | Jump tables and 16-bit pointer arrays                      |
+| ++p++             | [PETSCII Text](#petscii-text)                                    |        —         | `CHROUT` strings, menus, high-score text                   |
+| ++s++             | [Screencode Text](#screencode-text)                              |        —         | Strings copied straight into Screen RAM (e.g. `$0400`)     |
+| ++less-than++     | [Lo/Hi Address Table](#split-lohi-hilo-tables)                   |       Yes        | Split pointer tables (low bytes first, high bytes second)  |
+| ++greater-than++  | [Hi/Lo Address Table](#split-lohi-hilo-tables)                   |       Yes        | Split pointer tables (high bytes first, low bytes second)  |
+| ++comma++         | [Lo/Hi Word Table](#split-lohi-hilo-tables)                      |        —         | Split 16-bit numeric tables (e.g. SID frequency tables)    |
+| ++period++        | [Hi/Lo Word Table](#split-lohi-hilo-tables)                      |        —         | Split 16-bit numeric tables stored high-byte first         |
+| ++shift+e++       | [External File](#external-file)                                  |        —         | Large binary blobs (SID music, bitmaps) exported to `.bin` |
+| ++question-mark++ | [Undefined](#undefined)                                          |        —         | Clearing classifications back to unexplored bytes          |
 
 !!! info "Assembler Directive Conventions"
 
@@ -187,12 +187,12 @@ Decodes bytes as Commodore video-matrix screen codes for buffers written directl
 
 6502 programs frequently store 16-bit tables as two separate parallel arrays indexed by `X` or `Y` (`LDA table_lo,X` / `LDA table_hi,X`). Select an **even number of bytes** in Visual Mode and choose one of the split formats:
 
-| Key | Block Type | First Half | Second Half | Labels & X-Refs? | Typical Use |
-| :--- | :--- | :--- | :--- | :---: | :--- |
-| ++less-than++ | **Lo/Hi Address** | Low bytes | High bytes | Yes | Split jump/RTS/pointer tables (low first) |
-| ++greater-than++ | **Hi/Lo Address** | High bytes | Low bytes | Yes | Split jump/RTS/pointer tables (high first) |
-| ++comma++ | **Lo/Hi Word** | Low bytes | High bytes | — | Split numeric tables like SID frequencies |
-| ++period++ | **Hi/Lo Word** | High bytes | Low bytes | — | Split numeric tables stored high-byte first |
+| Key              | Block Type        | First Half | Second Half | Labels & X-Refs? | Typical Use                                 |
+| :--------------- | :---------------- | :--------- | :---------- | :--------------: | :------------------------------------------ |
+| ++less-than++    | **Lo/Hi Address** | Low bytes  | High bytes  |       Yes        | Split jump/RTS/pointer tables (low first)   |
+| ++greater-than++ | **Hi/Lo Address** | High bytes | Low bytes   |       Yes        | Split jump/RTS/pointer tables (high first)  |
+| ++comma++        | **Lo/Hi Word**    | Low bytes  | High bytes  |        —         | Split numeric tables like SID frequencies   |
+| ++period++       | **Hi/Lo Word**    | High bytes | Low bytes   |        —         | Split numeric tables stored high-byte first |
 
 Here is how the exact same 8 raw bytes (`$00, $01, $02, $03, $c0, $d1, $e2, $f3`) decode under each split block type:
 
@@ -288,14 +288,14 @@ Clears manual block classifications back to unexplored single-byte lines:
 
 Cycles the immediate operand under the cursor across supported representations—handy when a bitmask reads better in binary or a counter reads better in decimal:
 
-| Disassembly Output | Format |
-| :--- | :--- |
-| `lda #$d2` | Hexadecimal |
-| `lda #~$2d` | Inverse Hexadecimal |
-| `lda #210` | Decimal |
-| `lda #-46` | Inverse Decimal |
-| `lda #%11010010` | Binary |
-| `lda #~%00101101` | Inverse Binary |
+| Disassembly Output | Format              |
+| :----------------- | :------------------ |
+| `lda #$d2`         | Hexadecimal         |
+| `lda #~$2d`        | Inverse Hexadecimal |
+| `lda #210`         | Decimal             |
+| `lda #-46`         | Inverse Decimal     |
+| `lda #%11010010`   | Binary              |
+| `lda #~%00101101`  | Inverse Binary      |
 
 ### Pack Lo/Hi or Hi/Lo Immediate Addresses
 
@@ -492,9 +492,9 @@ When creating a relocated block with **Edit -> Relocate (Pseudo-PC)...** (++shif
 
 ### Region Modes
 
-| Mode | Behavior |
-| :--- | :--- |
-| **Relocated** | Decodes bytes at `runtime_origin` instead of `base_origin + offset`, wrapping exported assembly in the target assembler's pseudo-PC directive. |
+| Mode                | Behavior                                                                                                                                                                                                         |
+| :------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Relocated**       | Decodes bytes at `runtime_origin` instead of `base_origin + offset`, wrapping exported assembly in the target assembler's pseudo-PC directive.                                                                   |
 | **Non-Addressable** | Marks header or padding bytes as raw data with no 16-bit CPU address (`----` in the address column) and emits raw `.byte` directives without labels or cross-references (configured via `.dis65` import or MCP). |
 
 ### Cross-Assembler Directives
@@ -542,6 +542,6 @@ When creating a relocated block with **Edit -> Relocate (Pseudo-PC)...** (++shif
 
 ### Region Options & Disambiguation
 
-- **Pre-Label:** Optional label emitted at the physical storage address immediately *outside* the pseudo-PC directive so copy loops (for example, `lda stub_src,x` or `lda stub_src - 1,x`) reference the source bytes cleanly. Press ++l++ directly on a region's opening directive line (or on its existing pre-label banner) to set or clear its pre-label.
+- **Pre-Label:** Optional label emitted at the physical storage address immediately _outside_ the pseudo-PC directive so copy loops (for example, `lda stub_src,x` or `lda stub_src - 1,x`) reference the source bytes cleanly. Press ++l++ directly on a region's opening directive line (or on its existing pre-label banner) to set or clear its pre-label.
 - **Isolate (Disallow Inward & Outward):** Checking **Isolate** in the ++shift+r++ dialog enables both `disallow_inward` (prevents references outside the region from resolving into it) and `disallow_outward` (isolates outward references into a separate external namespace so host labels/registers do not collide with secondary-CPU code such as 1541 floppy-drive firmware). Separate inward/outward flags can still be set individually via `.dis65` import or MCP.
 - **Target Region Pin:** When two overlays share the same runtime address, pin an instruction or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`, etc.) so flow analysis, labels, and cross-references resolve deterministically.

@@ -7,12 +7,12 @@ description: Export and roundtrip-verify byte-identical 6502 assembly for 64tass
 
 Regenerator 2000 exports ready-to-assemble source code for multiple 6502 assemblers—and can verify byte-for-byte parity against your original binary automatically.
 
-| Assembler | Build Command | Notes |
-| :--- | :--- | :--- |
-| **[64tass][tass_url]** | `64tass -o output.prg input.asm` | Supports scopes (`.block`) and `.encode` directives |
-| **[ACME][acme_url]** | `acme -f cbm -o output.prg input.asm` | `-f cbm` prepends the 2-byte PRG load address |
-| **[KickAssembler][kick_url]** | `java -jar kickass.jar input.asm` | Requires JRE; set `KICKASS_JAR` for `--verify` |
-| **[ca65 (cc65)][ca65_url]** | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801` |
+| Assembler                     | Build Command                                        | Notes                                               |
+| :---------------------------- | :--------------------------------------------------- | :-------------------------------------------------- |
+| **[64tass][tass_url]**        | `64tass -o output.prg input.asm`                     | Supports scopes (`.block`) and `.encode` directives |
+| **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address       |
+| **[KickAssembler][kick_url]** | `java -jar kickass.jar input.asm`                    | Requires JRE; set `KICKASS_JAR` for `--verify`      |
+| **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801`     |
 
 [tass_url]: https://sourceforge.net/projects/tass64/
 [acme_url]: https://sourceforge.net/projects/acme-crossass/
@@ -121,34 +121,34 @@ Regenerator 2000 exports ready-to-assemble source code for multiple 6502 assembl
 
 Contiguous runs of identical bytes meeting the **Fill run threshold** in [Document Settings](settings.md) emit fill directives:
 
-| Assembler | Directive | Example (`10` zero bytes) |
-| :--- | :--- | :--- |
-| **64tass** | `.fill` | `.fill 10, $00` |
-| **ACME** | `!fill` | `!fill 10, $00` |
-| **ca65** | `.res` | `.res 10, $00` |
-| **KickAssembler** | `.fill` | `.fill 10, $00` |
+| Assembler         | Directive | Example (`10` zero bytes) |
+| :---------------- | :-------- | :------------------------ |
+| **64tass**        | `.fill`   | `.fill 10, $00`           |
+| **ACME**          | `!fill`   | `!fill 10, $00`           |
+| **ca65**          | `.res`    | `.res 10, $00`            |
+| **KickAssembler** | `.fill`   | `.fill 10, $00`           |
 
 ### Scope Directives
 
 Scopes isolate local label names inside subroutines (see [Block Types — Scopes](blocks.md#scopes)):
 
-| Assembler | Start Directive | End Directive | Notes |
-| :--- | :--- | :--- | :--- |
-| **64tass** | `.block` | `.bend` | Scope label precedes `.block` |
-| **ACME** | — | — | Not supported (omitted on export) |
-| **ca65** | `.proc` | `.endproc` | Unnamed scopes default to `unnamed_scope` |
-| **KickAssembler** | `{` | `}` | Scope label precedes `{` |
+| Assembler         | Start Directive | End Directive | Notes                                     |
+| :---------------- | :-------------- | :------------ | :---------------------------------------- |
+| **64tass**        | `.block`        | `.bend`       | Scope label precedes `.block`             |
+| **ACME**          | —               | —             | Not supported (omitted on export)         |
+| **ca65**          | `.proc`         | `.endproc`    | Unnamed scopes default to `unnamed_scope` |
+| **KickAssembler** | `{`             | `}`           | Scope label precedes `{`                  |
 
 ### Relocated / Pseudo-PC Directives
 
 Address Regions emit native pseudo-PC directives with optional physical pre-labels (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
 
-| Assembler | Start Directive | End Directive | Notes |
-| :--- | :--- | :--- | :--- |
-| **64tass** | `.logical $XXXX` | `.endlogical` | Preserves `.cwarn` / physical pre-label outside block |
-| **ACME** | `!pseudopc $XXXX {` | `}` | Wraps relocated span in braces |
-| **ca65** | `.org $XXXX` | `.reloc` + `.org` | Restores physical program counter after `.reloc` |
-| **KickAssembler** | `.pseudopc $XXXX {` | `}` | Optional physical pre-label precedes `.pseudopc` |
+| Assembler         | Start Directive     | End Directive     | Notes                                                 |
+| :---------------- | :------------------ | :---------------- | :---------------------------------------------------- |
+| **64tass**        | `.logical $XXXX`    | `.endlogical`     | Preserves `.cwarn` / physical pre-label outside block |
+| **ACME**          | `!pseudopc $XXXX {` | `}`               | Wraps relocated span in braces                        |
+| **ca65**          | `.org $XXXX`        | `.reloc` + `.org` | Restores physical program counter after `.reloc`      |
+| **KickAssembler** | `.pseudopc $XXXX {` | `}`               | Optional physical pre-label precedes `.pseudopc`      |
 
 ---
 
@@ -160,7 +160,7 @@ Run roundtrip verification to export your `.regen2000proj` to every installed as
 regenerator2000 --verify my_project.regen2000proj
 ```
 
-*(Enables `--headless` automatically. Any assembler missing from `PATH`—`64tass`, `acme`, `cl65`, or `KICKASS_JAR`—is skipped cleanly as long as at least one assembler runs.)*
+_(Enables `--headless` automatically. Any assembler missing from `PATH`—`64tass`, `acme`, `cl65`, or `KICKASS_JAR`—is skipped cleanly as long as at least one assembler runs.)_
 
 ```text title="Sample output"
 Roundtrip Export Verification

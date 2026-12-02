@@ -9,13 +9,13 @@ Regenerator 2000 splits the workspace into the **Disassembly View** on the left 
 
 All scrollable views share standard cursor navigation:
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Move Cursor** | ++up++ / ++down++ / ++j++ / ++k++ |
-| **Page Up / Down** | ++page-up++ / ++page-down++ or ++ctrl+u++ / ++ctrl+d++ |
-| **Start / End** | ++home++ / ++end++ |
-| **Jump to Item / End** | number + ++shift+g++ |
-| **Switch Pane** | ++tab++ |
+| Action                 | Shortcut                                               |
+| :--------------------- | :----------------------------------------------------- |
+| **Move Cursor**        | ++up++ / ++down++ / ++j++ / ++k++                      |
+| **Page Up / Down**     | ++page-up++ / ++page-down++ or ++ctrl+u++ / ++ctrl+d++ |
+| **Start / End**        | ++home++ / ++end++                                     |
+| **Jump to Item / End** | number + ++shift+g++                                   |
+| **Switch Pane**        | ++tab++                                                |
 
 ---
 
@@ -41,81 +41,81 @@ Column breakdown (`a`–`h`) in the Disassembly View.
 ///
 
 `a` — **Line number**
-:   Decimal row index used for line-number jumps.
+: Decimal row index used for line-number jumps.
 
 `b` — **Flow arrows**
-:   Jump and branch paths rendered along the left margin.
+: Jump and branch paths rendered along the left margin.
 
 `c` — **Address**
-:   Hexadecimal memory address (`$XXXX`), or `----` followed by a `+$XXXX` file offset inside non-addressable regions.
+: Hexadecimal memory address (`$XXXX`), or `----` followed by a `+$XXXX` file offset inside non-addressable regions.
 
 `d` — **Raw bytes**
-:   Hexadecimal machine bytes for the instruction or data row.
+: Hexadecimal machine bytes for the instruction or data row.
 
 `e` — **Label**
-:   Optional symbol with auto-prefix (`s_`, `j_`, `a_`, etc.; see [Analysis — Label Prefixes](analysis.md#label-prefixes)).
+: Optional symbol with auto-prefix (`s_`, `j_`, `a_`, etc.; see [Analysis — Label Prefixes](analysis.md#label-prefixes)).
 
 `f` — **Mnemonic**
-:   Decoded 6502 instruction or assembler directive.
+: Decoded 6502 instruction or assembler directive.
 
 `g` — **Operand**
-:   Target address, immediate constant, enum constant, or data values.
+: Target address, immediate constant, enum constant, or data values.
 
 `h` — **Side comment**
-:   Inline user comment, system register note, or `; x-ref:` callers.
+: Inline user comment, system register note, or `; x-ref:` callers.
 
 /// details | Disassembly View Keyboard Shortcuts
-    type: tip
+type: tip
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Disassemble Address (flow analysis)** | ++d++ |
-| **Convert to Code** | ++c++ |
-| **Convert to Byte** | ++b++ |
-| **Convert to Word** | ++w++ |
-| **Convert to Address** | ++a++ |
-| **Convert to PETSCII Text** | ++p++ |
-| **Convert to Screencode Text** | ++s++ |
-| **Convert to External File** | ++shift+e++ |
-| **Convert to Undefined** | ++question-mark++ |
-| **Set Lo/Hi Address Table** | ++less-than++ |
-| **Set Hi/Lo Address Table** | ++greater-than++ |
-| **Set Lo/Hi Word Table** | ++comma++ |
-| **Set Hi/Lo Word Table** | ++period++ |
-| **Routine (Scope)** | ++r++ |
-| **Relocate (Pseudo-PC)** | ++shift+r++ |
-| **Remove Scope / Exclude External Address** | ++delete++ |
-| **Nudge Scope Boundary** | ++alt+up++ / ++alt+down++ |
-| **Set Label** | ++l++ |
-| **Set Symbolic Offset** | ++o++ |
-| **Increment/Decrement Symbolic Offset** | ++plus++ / ++minus++ |
-| **Add Side Comment** | ++semicolon++ |
-| **Add Line Comment** | ++colon++ |
-| **Next/Prev Immediate Format** | ++i++ / ++shift+i++ |
-| **Apply Enum** | ++e++ |
-| **Pack Lo/Hi Address** | ++open-bracket++ |
-| **Pack Hi/Lo Address** | ++close-bracket++ |
-| **Toggle Visual Mode** | ++shift+v++ |
-| **Select Text** | ++shift+up++ / ++shift+down++ |
-| **Clear Selection** | ++escape++ |
-| **Toggle Splitter** | ++pipe++ |
-| **Toggle Collapsed Block** | ++ctrl+k++ |
-| **Toggle Bookmark** | ++ctrl+b++ |
-| **List Bookmarks** | ++ctrl+shift+b++ or ++alt+b++ |
-| **Analyze** | ++ctrl+a++ |
-| **Jump to Address** | ++ctrl+g++ or ++alt+g++ |
-| **Jump to Line** | ++ctrl+shift+g++ or ++alt+shift+g++ |
-| **Jump to Line / End of File** | number + ++shift+g++ |
-| **Jump to Operand** | ++enter++ |
-| **Jump Back (History)** | ++backspace++ |
-| **Next Unexplored Block** | ++ctrl+n++ |
-| **Prev Unexplored Block** | ++ctrl+shift+n++ |
-| **Vim Search** | ++slash++ |
-| **Search Dialog** | ++ctrl+f++ |
-| **Find Next** | ++n++ or ++f3++ |
-| **Find Previous** | ++shift+n++ or ++shift+f3++ |
-| **Go to Symbol** | ++ctrl+p++ |
-| **Find Cross References** | ++ctrl+x++ |
+| Action                                      | Shortcut                            |
+| :------------------------------------------ | :---------------------------------- |
+| **Disassemble Address (flow analysis)**     | ++d++                               |
+| **Convert to Code**                         | ++c++                               |
+| **Convert to Byte**                         | ++b++                               |
+| **Convert to Word**                         | ++w++                               |
+| **Convert to Address**                      | ++a++                               |
+| **Convert to PETSCII Text**                 | ++p++                               |
+| **Convert to Screencode Text**              | ++s++                               |
+| **Convert to External File**                | ++shift+e++                         |
+| **Convert to Undefined**                    | ++question-mark++                   |
+| **Set Lo/Hi Address Table**                 | ++less-than++                       |
+| **Set Hi/Lo Address Table**                 | ++greater-than++                    |
+| **Set Lo/Hi Word Table**                    | ++comma++                           |
+| **Set Hi/Lo Word Table**                    | ++period++                          |
+| **Routine (Scope)**                         | ++r++                               |
+| **Relocate (Pseudo-PC)**                    | ++shift+r++                         |
+| **Remove Scope / Exclude External Address** | ++delete++                          |
+| **Nudge Scope Boundary**                    | ++alt+up++ / ++alt+down++           |
+| **Set Label**                               | ++l++                               |
+| **Set Symbolic Offset**                     | ++o++                               |
+| **Increment/Decrement Symbolic Offset**     | ++plus++ / ++minus++                |
+| **Add Side Comment**                        | ++semicolon++                       |
+| **Add Line Comment**                        | ++colon++                           |
+| **Next/Prev Immediate Format**              | ++i++ / ++shift+i++                 |
+| **Apply Enum**                              | ++e++                               |
+| **Pack Lo/Hi Address**                      | ++open-bracket++                    |
+| **Pack Hi/Lo Address**                      | ++close-bracket++                   |
+| **Toggle Visual Mode**                      | ++shift+v++                         |
+| **Select Text**                             | ++shift+up++ / ++shift+down++       |
+| **Clear Selection**                         | ++escape++                          |
+| **Toggle Splitter**                         | ++pipe++                            |
+| **Toggle Collapsed Block**                  | ++ctrl+k++                          |
+| **Toggle Bookmark**                         | ++ctrl+b++                          |
+| **List Bookmarks**                          | ++ctrl+shift+b++ or ++alt+b++       |
+| **Analyze**                                 | ++ctrl+a++                          |
+| **Jump to Address**                         | ++ctrl+g++ or ++alt+g++             |
+| **Jump to Line**                            | ++ctrl+shift+g++ or ++alt+shift+g++ |
+| **Jump to Line / End of File**              | number + ++shift+g++                |
+| **Jump to Operand**                         | ++enter++                           |
+| **Jump Back (History)**                     | ++backspace++                       |
+| **Next Unexplored Block**                   | ++ctrl+n++                          |
+| **Prev Unexplored Block**                   | ++ctrl+shift+n++                    |
+| **Vim Search**                              | ++slash++                           |
+| **Search Dialog**                           | ++ctrl+f++                          |
+| **Find Next**                               | ++n++ or ++f3++                     |
+| **Find Previous**                           | ++shift+n++ or ++shift+f3++         |
+| **Go to Symbol**                            | ++ctrl+p++                          |
+| **Find Cross References**                   | ++ctrl+x++                          |
 
 ///
 
@@ -127,17 +127,17 @@ Press ++enter++ (or **Jump → Jump to Operand**) in the Disassembly View to fol
 - **Multiple distinct targets (`2+`):** Opens the **Jump to Operand** picker (`Jump to Operand from $XXXX`) for multi-entry **Address** rows and split address tables (`.byte <...` / `.byte >...`). Entries appear left to right and deduplicate by resolved address. When relocated overlays share an address, pickers (**Jump to Operand**, **Go to Symbol**, **Find References**, **Bookmarks**) display space badges (`R1`, `R2`, `Base`). Press ++ctrl+g++ to jump directly to a region pre-label.
 - **No navigable target (`0`):** Displays `"No valid operand to jump to"` in the status bar.
 
-*(For incoming `; x-ref:` callers instead of outgoing operands, press ++ctrl+x++ for **Find Cross References**.)*
+_(For incoming `; x-ref:` callers instead of outgoing operands, press ++ctrl+x++ for **Find Cross References**.)_
 
 /// details | Picker Dialog Controls
-    type: info
+type: info
 
 The modal shows `Jump to Operand from $XXXX` (with `[current/total]` if scrollable), `[1]`–`[9]` hotkey badges, `$XXXX` target addresses, operand text, and disassembly previews (or `(out of range)` for external targets):
 
 - **Move Selection:** ++up++ / ++k++, ++down++ / ++j++ (wraps at ends), ++page-up++ / ++page-down++, ++home++ / ++end++, or mouse wheel.
 - **Jump:** Press `1`–`9` for targets 1–9, press ++enter++ on the active row, or left-click any row.
 - **Cancel:** Press ++escape++, click `[x]`, or click outside the modal.
-///
+  ///
 
 ---
 
@@ -147,11 +147,11 @@ Toggle with ++alt+1++ (or ++ctrl+1++). Displays your project's macro layout: **C
 
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Toggle view** | ++alt+1++ or ++ctrl+1++ |
-| **Toggle Collapsed Block** | ++ctrl+k++ |
-| **Jump to Disassembly** | ++enter++ |
+| Action                     | Shortcut                |
+| :------------------------- | :---------------------- |
+| **Toggle view**            | ++alt+1++ or ++ctrl+1++ |
+| **Toggle Collapsed Block** | ++ctrl+k++              |
+| **Jump to Disassembly**    | ++enter++               |
 
 ---
 
@@ -173,16 +173,16 @@ Press ++alt+2++ (or ++ctrl+2++) to cycle **16-byte wide → 8-byte narrow → hi
 Hexdump columns: `a` row address · `b` 8/16 raw hex bytes · `c` Screencode/PETSCII text preview.
 ///
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Cycle view** *(16-byte, 8-byte, hidden)* | ++alt+2++ or ++ctrl+2++ |
-| **Column Navigation** | ++left++ / ++right++ / ++h++ / ++l++ |
-| **Toggle Visual Mode** | ++shift+v++ |
-| **Select Bytes** | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
-| **Clear Selection** | ++escape++ |
-| **Convert to Byte** | ++b++ |
-| **Next / Prev Text Mode** *(Screencode / PETSCII)* | ++m++ / ++shift+m++ |
-| **Jump to Disassembly** | ++enter++ |
+| Action                                             | Shortcut                                                         |
+| :------------------------------------------------- | :--------------------------------------------------------------- |
+| **Cycle view** _(16-byte, 8-byte, hidden)_         | ++alt+2++ or ++ctrl+2++                                          |
+| **Column Navigation**                              | ++left++ / ++right++ / ++h++ / ++l++                             |
+| **Toggle Visual Mode**                             | ++shift+v++                                                      |
+| **Select Bytes**                                   | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                                | ++escape++                                                       |
+| **Convert to Byte**                                | ++b++                                                            |
+| **Next / Prev Text Mode** _(Screencode / PETSCII)_ | ++m++ / ++shift+m++                                              |
+| **Jump to Disassembly**                            | ++enter++                                                        |
 
 ---
 
@@ -198,16 +198,16 @@ Press ++alt+3++ (or ++ctrl+3++) to cycle **2-sprites wide → 1-sprite narrow �
 
     ![Sprites 1-sprite View](regenerator2000_sprites_narrow_screenshot.png){ loading=lazy }
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Cycle view** *(2-sprites, 1-sprite, hidden)* | ++alt+3++ or ++ctrl+3++ |
-| **Column Navigation** *(2-sprites mode)* | ++left++ / ++right++ / ++h++ / ++l++ |
-| **Toggle Visual Mode** | ++shift+v++ |
-| **Select Sprites** | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
-| **Clear Selection** | ++escape++ |
-| **Convert to Byte** | ++b++ |
-| **Toggle Multicolor** | ++m++ |
-| **Jump to Disassembly** | ++enter++ |
+| Action                                         | Shortcut                                                         |
+| :--------------------------------------------- | :--------------------------------------------------------------- |
+| **Cycle view** _(2-sprites, 1-sprite, hidden)_ | ++alt+3++ or ++ctrl+3++                                          |
+| **Column Navigation** _(2-sprites mode)_       | ++left++ / ++right++ / ++h++ / ++l++                             |
+| **Toggle Visual Mode**                         | ++shift+v++                                                      |
+| **Select Sprites**                             | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                            | ++escape++                                                       |
+| **Convert to Byte**                            | ++b++                                                            |
+| **Toggle Multicolor**                          | ++m++                                                            |
+| **Jump to Disassembly**                        | ++enter++                                                        |
 
 ---
 
@@ -223,16 +223,16 @@ Press ++alt+4++ (or ++ctrl+4++) to cycle **8-chars wide → 4-chars narrow → h
 
     ![Charset 4-chars View](regenerator2000_charset_narrow_screenshot.png){ loading=lazy }
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Cycle view** *(8-chars, 4-chars, hidden)* | ++alt+4++ or ++ctrl+4++ |
-| **Column Navigation** | ++left++ / ++right++ / ++h++ / ++l++ |
-| **Toggle Visual Mode** | ++shift+v++ |
-| **Select Characters** | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
-| **Clear Selection** | ++escape++ |
-| **Convert to Byte** | ++b++ |
-| **Toggle Multicolor** | ++m++ |
-| **Jump to Disassembly** | ++enter++ |
+| Action                                      | Shortcut                                                         |
+| :------------------------------------------ | :--------------------------------------------------------------- |
+| **Cycle view** _(8-chars, 4-chars, hidden)_ | ++alt+4++ or ++ctrl+4++                                          |
+| **Column Navigation**                       | ++left++ / ++right++ / ++h++ / ++l++                             |
+| **Toggle Visual Mode**                      | ++shift+v++                                                      |
+| **Select Characters**                       | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                         | ++escape++                                                       |
+| **Convert to Byte**                         | ++b++                                                            |
+| **Toggle Multicolor**                       | ++m++                                                            |
+| **Jump to Disassembly**                     | ++enter++                                                        |
 
 ---
 
@@ -252,17 +252,17 @@ Press ++alt+5++ (or ++ctrl+5++) to toggle full-screen 320×200 / 160×200 bitmap
 Bitmap View elements: `a` mode & terminal renderer · `b` bitmap & Screen RAM addresses · `c` rendered canvas · `d` Screen RAM selector.
 ///
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Toggle view** | ++alt+5++ or ++ctrl+5++ |
-| **Toggle Visual Mode** | ++shift+v++ |
-| **Select Bitmaps** | ++shift+up++ / ++shift+down++ |
-| **Clear Selection** | ++escape++ |
-| **Convert to Byte** | ++b++ |
-| **Toggle Multicolor** | ++m++ |
-| **Next / Previous Screen RAM** | ++s++ / ++shift+s++ |
-| **Screen RAM after Bitmap (`+8000`)** | ++x++ |
-| **Jump to Disassembly** | ++enter++ |
+| Action                                | Shortcut                      |
+| :------------------------------------ | :---------------------------- |
+| **Toggle view**                       | ++alt+5++ or ++ctrl+5++       |
+| **Toggle Visual Mode**                | ++shift+v++                   |
+| **Select Bitmaps**                    | ++shift+up++ / ++shift+down++ |
+| **Clear Selection**                   | ++escape++                    |
+| **Convert to Byte**                   | ++b++                         |
+| **Toggle Multicolor**                 | ++m++                         |
+| **Next / Previous Screen RAM**        | ++s++ / ++shift+s++           |
+| **Screen RAM after Bitmap (`+8000`)** | ++x++                         |
+| **Jump to Disassembly**               | ++enter++                     |
 
 ---
 
@@ -280,15 +280,15 @@ Single-column Debugger View (wide terminals arrange Stack and Hardware Registers
 
 See [Live Debugger (VICE)](debugger.md) for connection instructions and full details.
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Toggle view** | ++alt+6++ or ++ctrl+6++ |
-| **Toggle Breakpoint** | ++f2++ |
-| **Toggle Breakpoint...** | ++shift+f2++ |
-| **Run to Cursor** | ++f4++ |
-| **Watchpoint** | ++f6++ |
-| **Memory Dump...** | ++m++ |
-| **Step Instruction** | ++f7++ |
-| **Step Over** | ++f8++ |
-| **Step Out** | ++shift+f8++ |
-| **Run / Continue** | ++f9++ |
+| Action                   | Shortcut                |
+| :----------------------- | :---------------------- |
+| **Toggle view**          | ++alt+6++ or ++ctrl+6++ |
+| **Toggle Breakpoint**    | ++f2++                  |
+| **Toggle Breakpoint...** | ++shift+f2++            |
+| **Run to Cursor**        | ++f4++                  |
+| **Watchpoint**           | ++f6++                  |
+| **Memory Dump...**       | ++m++                   |
+| **Step Instruction**     | ++f7++                  |
+| **Step Over**            | ++f8++                  |
+| **Step Out**             | ++shift+f8++            |
+| **Run / Continue**       | ++f9++                  |
