@@ -6,6 +6,32 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta2] - 2026-12-02
+
+### Features
+
+- **Address Regions (`Shift+R`)**: Map relocated code (such as overlays,
+  zero-page routines, or 1541 drive code) to its runtime address. Mark
+  non-addressable gaps and isolate secondary-CPU spaces. Export pseudo-PC
+  directives for 64tass, ACME, ca65, and KickAssembler. Import `.dis65` address
+  maps and track active overlays in the VICE debugger.
+- **Routine Scopes (`r`)**: Press `r` on or inside a scope to rename, resize, or
+  delete it.
+- **MCP Server & Skills**: Add MCP tools for Address Regions and hex wildcard
+  search. Update `r2000-analyze-*` skills to detect and map relocated code.
+- **Project Format v2**: Upgrade v1 `.regen2000proj` files to v2 on load without
+  data loss.
+
+### Fixes
+
+- **Update Checks**: Compare pre-release versions at startup (for example,
+  `1.0.0-beta10` over `1.0.0-beta2`). Rank stable releases above pre-releases.
+
+### Documentation
+
+- **Docs**: Add guides for Address Regions and routine scopes. Fix Markdown
+  tables and simplify `README.md` and `docs/`.
+
 ## [1.0.0-beta1] - 2026-11-29
 
 ### Features

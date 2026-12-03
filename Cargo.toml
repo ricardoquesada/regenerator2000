@@ -23,7 +23,7 @@ missing_panics_doc = "warn"
 authors = ["Ricardo Quesada <ricardoquesada@gmail.com>"]
 description = "An interactive disassembler for the CPU 6502, focused mostly on Commodore 8-bit computers."
 name = "regenerator2000"
-version = "1.0.0-beta1"
+version = "1.0.0-beta2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ricardoquesada/regenerator2000"
@@ -41,8 +41,8 @@ exclude = [
 ]
 
 [dependencies]
-regenerator2000-core = { version = "1.0.0-beta1", path = "crates/regenerator2000-core", features = ["mcp"] }
-regenerator2000-tui = { version = "1.0.0-beta1", path = "crates/regenerator2000-tui" }
+regenerator2000-core = { version = "1.0.0-beta2", path = "crates/regenerator2000-core", features = ["mcp"] }
+regenerator2000-tui = { version = "1.0.0-beta2", path = "crates/regenerator2000-tui" }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1.0"
 serde_json = "1.0"
@@ -59,7 +59,7 @@ anyhow = "1.0"
 vergen-gitcl = "9.1"
 
 [dev-dependencies]
-regenerator2000-unpacker = { version = "1.0.0-beta1", path = "crates/regenerator2000-unpacker" }
+regenerator2000-unpacker = { version = "1.0.0-beta2", path = "crates/regenerator2000-unpacker" }
 toml = "1.1"
 
 [lints]
