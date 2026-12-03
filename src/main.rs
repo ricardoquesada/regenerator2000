@@ -600,7 +600,7 @@ fn apply_initial_load_result(
                 ui_state.restore_session(&loaded.data, &core.state);
                 // Sync the restored view state back to Core so it's not overwritten by run_app
                 core.view = ui_state.core.clone();
-                if !file_was_specified {
+                if !file_was_specified && loaded.data.migrated_from_version.is_none() {
                     ui_state
                         .set_status_message(format!("Loaded recent project: {:?}", loaded.path));
                 }

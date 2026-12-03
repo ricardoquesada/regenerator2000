@@ -125,7 +125,7 @@ fn save_project_impl(
     }
 
     let ctx = navigation::create_save_context(app_state, view_state);
-    app_state
+    let outcome = app_state
         .save_project(ctx, GlobalConfigUpdate::Update)
         .map_err(|e| make_mcp_error(-32603, format!("Failed to save project: {e}")))?;
 
@@ -134,10 +134,20 @@ fn save_project_impl(
         .as_ref()
         .map_or_else(|| "<unknown>".to_string(), |p| p.display().to_string());
 
+    let message = if let Some(backup) = &outcome.backup {
+        format!(
+            "Project saved to {path_str} (v{} backup saved to {})",
+            backup.version,
+            backup.path.display()
+        )
+    } else {
+        format!("Project saved to {path_str}")
+    };
+
     Ok(json!({
         "content": [{
             "type": "text",
-            "text": format!("Project saved to {path_str}")
+            "text": message
         }]
     }))
 }
@@ -261,5 +271,54 @@ mod tests {
             "unexpected error message: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn mcp_save_project_reports_v1_backup_path() {
+        use crate::state::encode_raw_data_to_base64;
+        use std::env;
+        use std::fs;
+        use std::process;
+
+        let dir = env::temp_dir().join(format!("r2000_mcp_backup_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        let project_path = dir.join("legacy.regen2000proj");
+        let raw_base64 = encode_raw_data_to_base64(&[0xEA]).expect("encode NOP");
+        let v1_json = format!(
+            "{{\"version\": 1, \"origin\": 4096, \"raw_data_base64\": \"{raw_base64}\", \"blocks\": [{{\"start\":0,\"end\":0,\"type_\":\"Code\"}}]}}"
+        );
+        fs::write(&project_path, &v1_json).expect("write v1 project");
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_project(&project_path)
+            .expect("load v1 project");
+        let mut view_state = make_view_state();
+
+        let res = handle_call(
+            "r2000_save_project",
+            &json!({}),
+            &mut app_state,
+            &mut view_state,
+        )
+        .expect("handler should match r2000_save_project")
+        .expect("save should succeed");
+
+        let text = res["content"][0]["text"]
+            .as_str()
+            .expect("response text must be a string");
+        let expected_backup = dir.join("legacy.regen2000proj.v1.bak");
+        assert!(
+            text.contains("v1 backup saved to")
+                && text.contains(&expected_backup.display().to_string()),
+            "MCP save response must report v1 backup path: {text}"
+        );
+        assert_eq!(
+            fs::read_to_string(&expected_backup).expect("read backup file"),
+            v1_json
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

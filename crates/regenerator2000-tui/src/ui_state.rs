@@ -1,6 +1,8 @@
 //! Transient TUI-only view state, layout hit-test rectangles, and graphics caches.
 
-use crate::state::{Addr, AppState, BlockItem, EntryAnalysisMode, LoadedProjectData};
+use crate::state::{
+    Addr, AppState, BlockItem, EntryAnalysisMode, LoadedProjectData, PROJECT_FORMAT_VERSION,
+};
 use crate::terminal_graphics::{self, TerminalImageProtocol};
 use crate::theme::Theme;
 use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
@@ -13,8 +15,10 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 use ratatui_image::picker::Picker;
 use regenerator2000_core::disassembler::DisassemblyLine;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
@@ -478,6 +482,15 @@ impl UIState {
                     cartridge_hint: loaded_data.cartridge_hint.as_deref(),
                 },
             )));
+        } else if let Some(from_version) = loaded_data.migrated_from_version {
+            let filename = app_state
+                .project_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or(Cow::Borrowed("project"), OsStr::to_string_lossy);
+            self.set_status_message(format!(
+                "Loaded v{from_version} project: {filename} (will back up before upgrading to v{PROJECT_FORMAT_VERSION} on save)"
+            ));
         }
     }
 }
@@ -539,6 +552,7 @@ mod tests {
             detected_packer: None,
             suggested_import_profile: ImportProfile::Standard,
             cartridge_hint: None,
+            migrated_from_version: None,
         };
 
         ui_state.restore_session(&loaded, &app_state);

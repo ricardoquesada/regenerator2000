@@ -7,9 +7,14 @@ mod tests {
         RegionId, RegionKind, SymbolicOffset, SymbolicOffsetBase, TargetSpace,
         encode_raw_data_to_base64,
     };
+    use regenerator2000_core::{CoreError, ProjectError};
     use serde_json::{Value, json};
     use std::env;
     use std::fs;
+    #[cfg(unix)]
+    use std::fs::{OpenOptions, Permissions};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use std::process;
 
     fn make_test_json(include_version: Option<u32>) -> String {
@@ -34,11 +39,13 @@ mod tests {
         fs::write(&path, json).expect("write versionless test project");
 
         let mut app_state = AppState::new();
-        let result = app_state.load_project(path.clone());
-        assert!(
-            result.is_ok(),
-            "Should load project without version field: {:?}",
-            result.err()
+        let loaded = app_state
+            .load_project(&path)
+            .expect("Should load project without version field");
+        assert_eq!(
+            loaded.migrated_from_version,
+            Some(1),
+            "Versionless project should report migration from v1"
         );
 
         // Cleanup
@@ -109,6 +116,11 @@ mod tests {
             let loaded = app_state
                 .load_project(fixture)
                 .unwrap_or_else(|e| panic!("failed to load v1 fixture {fixture}: {e}"));
+            assert_eq!(
+                loaded.migrated_from_version,
+                Some(1),
+                "v1 fixture {fixture} must report migrated_from_version == Some(1)"
+            );
             assert!(
                 !app_state.raw_data.is_empty(),
                 "fixture {fixture} should have raw_data"
@@ -150,9 +162,13 @@ mod tests {
             );
 
             let mut reloaded = AppState::new();
-            reloaded
+            let reloaded_data = reloaded
                 .load_project(&out_path)
                 .unwrap_or_else(|e| panic!("failed to reload v2 {fixture}: {e}"));
+            assert_eq!(
+                reloaded_data.migrated_from_version, None,
+                "v2 project {fixture} must not report migrated_from_version"
+            );
             assert_eq!(
                 reloaded.raw_data, app_state.raw_data,
                 "{fixture}: raw_data mismatch after v2 reload"
@@ -343,5 +359,213 @@ mod tests {
 
         // Cleanup
         let _ = fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn test_v1_load_does_not_create_backup_and_first_save_backs_up_idempotently() {
+        let dir = env::temp_dir().join(format!("r2000_v1_backup_idempotent_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Dotted stem ensures `with_extension` bugs cannot corrupt the backup filename.
+        let project_path = dir.join("c64_mule.dali.regen2000proj");
+        let original_v1_bytes =
+            fs::read("tests/6502/rq_intro_01.regen2000proj").expect("read golden v1 fixture bytes");
+        fs::write(&project_path, &original_v1_bytes).expect("write v1 project copy");
+
+        let mut app_state = AppState::new();
+        let loaded = app_state
+            .load_project(&project_path)
+            .expect("load v1 project copy");
+        assert_eq!(loaded.migrated_from_version, Some(1));
+
+        let expected_backup = dir.join("c64_mule.dali.regen2000proj.v1.bak");
+        assert!(
+            !expected_backup.exists(),
+            "loading a v1 project must remain read-only and not create a backup"
+        );
+
+        let save_context = ProjectSaveContext {
+            cursor_address: loaded.cursor_address,
+            cursor_offset: loaded.cursor_offset,
+            hexdump_view_mode: loaded.hexdump_view_mode,
+            splitters: app_state.splitters.clone(),
+            ..Default::default()
+        };
+
+        // First save: upgrades on-disk v1 -> v2 and creates `.v1.bak` byte-for-byte.
+        let outcome1 = app_state
+            .save_project(save_context.clone(), GlobalConfigUpdate::Skip)
+            .expect("first save upgrading v1 -> v2 should succeed");
+        let backup1 = outcome1
+            .backup
+            .as_ref()
+            .expect("first save upgrading v1 must report backup metadata");
+        assert_eq!(backup1.version, 1);
+        assert_eq!(backup1.path, expected_backup);
+        assert_eq!(
+            fs::read(&expected_backup).expect("read .v1.bak bytes"),
+            original_v1_bytes,
+            "backup file must be byte-identical to original v1 project"
+        );
+
+        let saved_json: Value =
+            serde_json::from_str(&fs::read_to_string(&project_path).expect("read upgraded v2"))
+                .expect("parse upgraded v2 JSON");
+        assert_eq!(saved_json["version"], json!(PROJECT_FORMAT_VERSION));
+
+        // Second save: file on disk is already v2, so no new backup is created.
+        let outcome2 = app_state
+            .save_project(save_context, GlobalConfigUpdate::Skip)
+            .expect("second save of v2 project should succeed");
+        assert_eq!(outcome2.backup, None);
+        assert!(
+            !dir.join("c64_mule.dali.regen2000proj.v1.1.bak").exists(),
+            "second save must not create collision backup"
+        );
+        assert_eq!(
+            fs::read(&expected_backup).expect("re-read .v1.bak"),
+            original_v1_bytes,
+            "original .v1.bak must remain untouched on subsequent saves"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v1_backup_uses_collision_suffix_when_bak_already_exists() {
+        let dir = env::temp_dir().join(format!("r2000_v1_backup_collision_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let project_path = dir.join("collision.regen2000proj");
+        let v1_json = make_test_json(None); // versionless v1
+        fs::write(&project_path, &v1_json).expect("write v1 project");
+
+        let existing_backup = dir.join("collision.regen2000proj.v1.bak");
+        let sentinel = b"keep-existing-sentinel-backup";
+        fs::write(&existing_backup, sentinel).expect("write sentinel .v1.bak");
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_project(&project_path)
+            .expect("load v1 project");
+        let outcome = app_state
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+            .expect("save should pick collision-safe .v1.1.bak");
+
+        let expected_collision_backup = dir.join("collision.regen2000proj.v1.1.bak");
+        let backup = outcome
+            .backup
+            .as_ref()
+            .expect("collision save must report backup metadata");
+        assert_eq!(backup.version, 1);
+        assert_eq!(backup.path, expected_collision_backup);
+        assert_eq!(
+            fs::read(&existing_backup).expect("read sentinel .v1.bak"),
+            sentinel,
+            "existing .v1.bak must never be overwritten"
+        );
+        assert_eq!(
+            fs::read_to_string(&expected_collision_backup).expect("read .v1.1.bak"),
+            v1_json,
+            ".v1.1.bak must contain the exact original v1 bytes"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_as_over_existing_v1_file_backs_up_target() {
+        let dir = env::temp_dir().join(format!("r2000_save_as_over_v1_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let target_path = dir.join("target.regen2000proj");
+        let existing_v1 = make_test_json(Some(1));
+        fs::write(&target_path, &existing_v1).expect("write pre-existing v1 target");
+
+        let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x1000));
+        app_state.raw_data = vec![0x60];
+        app_state.block_types = vec![BlockType::Code];
+        app_state.project_path = Some(target_path);
+
+        let outcome = app_state
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+            .expect("Save As over existing v1 file should succeed");
+
+        let expected_backup = dir.join("target.regen2000proj.v1.bak");
+        let backup = outcome
+            .backup
+            .as_ref()
+            .expect("Save As over v1 must report backup metadata");
+        assert_eq!(backup.version, 1);
+        assert_eq!(backup.path, expected_backup);
+        assert_eq!(
+            fs::read_to_string(&expected_backup).expect("read backup of overwritten v1"),
+            existing_v1
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_v1_backup_failure_aborts_save_and_preserves_original_file() {
+        let dir = env::temp_dir().join(format!("r2000_v1_backup_fail_closed_{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let project_path = dir.join("readonly_dir_proj.regen2000proj");
+        let v1_json = make_test_json(Some(1));
+        fs::write(&project_path, &v1_json).expect("write v1 project");
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_project(&project_path)
+            .expect("load v1 project before locking directory");
+
+        // Make parent directory read-only so creating `.v1.bak` fails.
+        fs::set_permissions(&dir, Permissions::from_mode(0o555)).expect("set directory read-only");
+
+        // If running as root, OS bypasses 0o555 write restriction; skip gracefully.
+        let probe_path = dir.join(".root_probe");
+        let can_bypass = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe_path)
+            .is_ok();
+        if can_bypass {
+            let _ = fs::remove_file(&probe_path);
+            let _ = fs::set_permissions(&dir, Permissions::from_mode(0o755));
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let err = app_state
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+            .expect_err("save_project must fail closed when backup creation fails");
+
+        // Restore permissions immediately so cleanup always succeeds even if assertions fail.
+        let _ = fs::set_permissions(&dir, Permissions::from_mode(0o755));
+
+        match err {
+            CoreError::Project(ProjectError::BackupFailed { backup_path, .. }) => {
+                assert_eq!(
+                    backup_path,
+                    dir.join("readonly_dir_proj.regen2000proj.v1.bak")
+                );
+            }
+            other => panic!("Expected ProjectError::BackupFailed, got {other:?}"),
+        }
+
+        assert_eq!(
+            fs::read_to_string(&project_path).expect("read original v1 after failed save"),
+            v1_json,
+            "original v1 file must remain untouched when backup fails"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

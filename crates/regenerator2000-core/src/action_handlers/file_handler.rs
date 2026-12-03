@@ -100,10 +100,11 @@ impl DomainActionHandler for FileActionHandler {
                 if let Some(path) = ctx.state.project_path.clone() {
                     let context = navigation::create_save_context(ctx.state, ctx.view);
                     match ctx.state.save_project(context, GlobalConfigUpdate::Update) {
-                        Ok(_) => {
+                        Ok(outcome) => {
                             let filename = path.file_name().unwrap_or_default().to_string_lossy();
-                            ctx.events
-                                .push(CoreEvent::StatusMessage(format!("Saved: {filename}")));
+                            ctx.events.push(CoreEvent::StatusMessage(
+                                outcome.format_saved_message(&filename),
+                            ));
                         }
                         Err(e) => {
                             ctx.events

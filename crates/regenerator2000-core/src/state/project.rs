@@ -22,6 +22,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
+use std::path::PathBuf;
 
 /// Current project file format version.
 /// Increment this constant for breaking changes and add a migration in [`migrate_v1_to_v2`].
@@ -565,6 +566,45 @@ pub struct LoadedProjectData {
     pub suggested_import_profile: ImportProfile,
     /// Human-readable cartridge hardware or vector diagnostic hint for `ImportContextDialog`.
     pub cartridge_hint: Option<String>,
+    /// Original schema version (`Some(v)`) when migrated in memory from `v < `[`PROJECT_FORMAT_VERSION`].
+    pub migrated_from_version: Option<u32>,
+}
+
+/// Metadata describing the backup created before upgrading a legacy `.regen2000proj` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LegacyProjectBackup {
+    /// Destination path where the original legacy bytes were preserved.
+    pub path: PathBuf,
+    /// Schema version of the backed-up project file (for example, `1`).
+    pub version: u32,
+}
+
+/// Result metadata returned by [`AppState::save_project`](super::app_state::AppState::save_project).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SaveProjectOutcome {
+    /// Backup created before overwriting an older schema file on disk, if any.
+    pub backup: Option<LegacyProjectBackup>,
+}
+
+impl SaveProjectOutcome {
+    /// Formats a concise user-facing status bar message for a completed project save.
+    #[must_use]
+    pub fn format_saved_message(&self, filename: &str) -> String {
+        let Some(backup) = &self.backup else {
+            return format!("Saved: {filename}");
+        };
+        let backup_name = backup
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        format!(
+            "Saved: {filename} (v{} backup: {backup_name})",
+            backup.version
+        )
+    }
 }
 
 /// Snapshot of transient UI cursor and view settings captured when saving a `.regen2000proj` file.
@@ -1297,5 +1337,25 @@ mod serialization_tests {
         assert_eq!(entry.bookmark.as_deref(), Some(""));
         assert_eq!(entry.enum_usage.as_deref(), Some("VicIIColors"));
         assert_eq!(entry.user_side_comment.as_deref(), Some("entry"));
+    }
+
+    #[test]
+    fn test_save_project_outcome_format_saved_message() {
+        let plain = SaveProjectOutcome::default();
+        assert_eq!(
+            plain.format_saved_message("demo.regen2000proj"),
+            "Saved: demo.regen2000proj"
+        );
+
+        let with_backup = SaveProjectOutcome {
+            backup: Some(LegacyProjectBackup {
+                path: PathBuf::from("/tmp/demo.regen2000proj.v1.bak"),
+                version: 1,
+            }),
+        };
+        assert_eq!(
+            with_backup.format_saved_message("demo.regen2000proj"),
+            "Saved: demo.regen2000proj (v1 backup: demo.regen2000proj.v1.bak)"
+        );
     }
 }

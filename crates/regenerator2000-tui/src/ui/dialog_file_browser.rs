@@ -476,10 +476,10 @@ impl FileBrowserDialog {
                 let old_project_path = app_state.project_path.replace(path.clone());
 
                 match app_state.save_project(ctx, GlobalConfigUpdate::Update) {
-                    Ok(()) => {
+                    Ok(outcome) => {
                         app_state.project_path = Some(path);
                         app_state.last_save_as_filename = Some(filename);
-                        ui_state.set_status_message(format!("Project saved: {saved_filename}"));
+                        ui_state.set_status_message(outcome.format_saved_message(&saved_filename));
                         WidgetResult::Close
                     }
                     Err(e) => {

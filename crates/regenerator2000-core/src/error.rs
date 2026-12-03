@@ -188,6 +188,16 @@ pub enum ProjectError {
     /// Indicates that no project path is set for the save operation.
     #[error("No project path set for save operation")]
     NoProjectPath,
+
+    /// Indicates that backing up a legacy project file before upgrading failed.
+    #[error("Failed to back up legacy project to '{backup_path}': {source}")]
+    BackupFailed {
+        /// Destination path where the backup could not be created.
+        backup_path: PathBuf,
+        /// Underlying standard I/O error.
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// Appends file path context to a [`std::io::Result`].

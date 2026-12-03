@@ -3,9 +3,9 @@
 use super::address_map::{AddressMap, ExternalSpace, Location, RegionKind, TargetSpace};
 use super::app_state::AppState;
 use super::project::{
-    Label, LoadedProjectData, PROJECT_FORMAT_VERSION, ProjectSaveContext, ProjectState,
-    ProjectStateV1, compress_block_types, decode_raw_data_from_base64, encode_raw_data_to_base64,
-    expand_blocks, migrate_v1_to_v2,
+    Label, LegacyProjectBackup, LoadedProjectData, PROJECT_FORMAT_VERSION, ProjectSaveContext,
+    ProjectState, ProjectStateV1, SaveProjectOutcome, compress_block_types,
+    decode_raw_data_from_base64, encode_raw_data_to_base64, expand_blocks, migrate_v1_to_v2,
 };
 use super::settings::DocumentSettings;
 use super::types::{
@@ -30,11 +30,14 @@ use regenerator2000_unpacker::{ExitReason, UnpackResult};
 use serde_json::Value;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt::{self, Display};
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Side comment attached to the PETSCII `"CBM80"` signature at `$8004`.
 const CBM80_SIGNATURE_COMMENT: &str = "CBM80 cartridge signature";
@@ -356,6 +359,7 @@ impl AppState {
             detected_packer: self.file_info().packer_name.map(String::from),
             suggested_import_profile: view.detection.profile,
             cartridge_hint: view.detection.summary.clone(),
+            migrated_from_version: None,
         })
     }
 
@@ -602,6 +606,7 @@ impl AppState {
             detected_packer: self.file_info().packer_name.map(String::from),
             suggested_import_profile: request.suggested_import_profile,
             cartridge_hint: request.cartridge_hint,
+            migrated_from_version: None,
         }
     }
 
@@ -651,6 +656,7 @@ impl AppState {
             detected_packer: self.file_info().packer_name.map(String::from),
             suggested_import_profile: ImportProfile::Standard,
             cartridge_hint: None,
+            migrated_from_version: None,
         })
     }
 
@@ -738,6 +744,7 @@ impl AppState {
             detected_packer: self.file_info().packer_name.map(String::from),
             suggested_import_profile: ImportProfile::Standard,
             cartridge_hint: None,
+            migrated_from_version: None,
         })
     }
 
@@ -1719,6 +1726,8 @@ impl AppState {
             detected_packer: None,
             suggested_import_profile: self.import_profile,
             cartridge_hint: None,
+            migrated_from_version: (probed_version < PROJECT_FORMAT_VERSION)
+                .then_some(probed_version),
         })
     }
 
@@ -1929,88 +1938,107 @@ impl AppState {
             detected_packer: self.file_info().packer_name.map(String::from),
             suggested_import_profile: ImportProfile::Standard,
             cartridge_hint: None,
+            migrated_from_version: None,
         })
     }
 
     /// Saves the current project state to [`AppState::project_path`].
     ///
+    /// If the destination already contains a legacy schema `.regen2000proj` file
+    /// (`version < PROJECT_FORMAT_VERSION`), copies the original raw bytes to a
+    /// collision-safe `.v<N>.bak` sibling before overwriting the project file atomically.
+    ///
     /// # Errors
-    /// Returns an error if [`AppState::project_path`] is `None` or if writing the file fails.
+    /// Returns an error if [`AppState::project_path`] is `None`, JSON serialization fails,
+    /// backing up an existing legacy project fails, or writing the file fails.
     pub fn save_project(
         &mut self,
         ctx: ProjectSaveContext,
         config_update: GlobalConfigUpdate,
-    ) -> Result<()> {
-        if let Some(path) = &self.project_path {
-            let project = ProjectState {
-                version: PROJECT_FORMAT_VERSION,
-                origin: self.origin(),
-                address_regions: self.address_map.regions().to_vec(),
-                raw_data: encode_raw_data_to_base64(&self.raw_data).map_err(|e| {
-                    CoreError::ParseFailed {
-                        format: "base64".to_string(),
-                        message: format!("{e:#}"),
-                    }
-                })?,
-                blocks: compress_block_types(&self.block_types, &self.collapsed_blocks),
-                labels: self
-                    .labels
-                    .iter()
-                    .map(|(k, v)| {
-                        let mut user_labels: Vec<_> = v
-                            .iter()
-                            .filter(|label| label.kind == LabelKind::User)
-                            .cloned()
-                            .collect();
-                        user_labels.sort_by(|a, b| a.name.cmp(&b.name));
-                        (*k, user_labels)
-                    })
-                    .filter(|(_, v)| !v.is_empty())
-                    .collect(),
-                annotations: self.annotations.clone(),
-                settings: self.settings.clone(),
-                cursor_address: ctx.cursor_address,
-                cursor_offset: ctx.cursor_offset,
-                hex_dump_cursor_address: ctx.hex_dump_cursor_address,
-                hex_dump_cursor_offset: ctx.hex_dump_cursor_offset,
-                sprites_cursor_address: ctx.sprites_cursor_address,
-                sprites_cursor_offset: ctx.sprites_cursor_offset,
-                right_pane_visible: ctx.right_pane_visible,
-                charset_cursor_address: ctx.charset_cursor_address,
-                charset_cursor_offset: ctx.charset_cursor_offset,
-                bitmap_cursor_address: ctx.bitmap_cursor_address,
-                bitmap_cursor_offset: ctx.bitmap_cursor_offset,
-                sprite_multicolor_mode: ctx.sprite_multicolor_mode,
-                charset_multicolor_mode: ctx.charset_multicolor_mode,
-                bitmap_multicolor_mode: ctx.bitmap_multicolor_mode,
-                hexdump_view_mode: ctx.hexdump_view_mode,
+    ) -> Result<SaveProjectOutcome> {
+        let Some(path) = self.project_path.as_deref() else {
+            return Err(ProjectError::NoProjectPath.into());
+        };
 
-                splitters: ctx.splitters,
-                blocks_view_cursor: ctx.blocks_view_cursor,
-                enums: self.enums.clone(),
-                user_excluded_addresses: self.user_excluded_addresses.clone(),
-                import_profile: self.import_profile,
-            };
-            let data = serde_json::to_string_pretty(&project).map_err(|source| {
-                ProjectError::InvalidJson {
-                    path: path.clone(),
-                    source,
+        let project = ProjectState {
+            version: PROJECT_FORMAT_VERSION,
+            origin: self.origin(),
+            address_regions: self.address_map.regions().to_vec(),
+            raw_data: encode_raw_data_to_base64(&self.raw_data).map_err(|e| {
+                CoreError::ParseFailed {
+                    format: "base64".to_string(),
+                    message: format!("{e:#}"),
                 }
+            })?,
+            blocks: compress_block_types(&self.block_types, &self.collapsed_blocks),
+            labels: self
+                .labels
+                .iter()
+                .map(|(k, v)| {
+                    let mut user_labels: Vec<_> = v
+                        .iter()
+                        .filter(|label| label.kind == LabelKind::User)
+                        .cloned()
+                        .collect();
+                    user_labels.sort_by(|a, b| a.name.cmp(&b.name));
+                    (*k, user_labels)
+                })
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
+            annotations: self.annotations.clone(),
+            settings: self.settings.clone(),
+            cursor_address: ctx.cursor_address,
+            cursor_offset: ctx.cursor_offset,
+            hex_dump_cursor_address: ctx.hex_dump_cursor_address,
+            hex_dump_cursor_offset: ctx.hex_dump_cursor_offset,
+            sprites_cursor_address: ctx.sprites_cursor_address,
+            sprites_cursor_offset: ctx.sprites_cursor_offset,
+            right_pane_visible: ctx.right_pane_visible,
+            charset_cursor_address: ctx.charset_cursor_address,
+            charset_cursor_offset: ctx.charset_cursor_offset,
+            bitmap_cursor_address: ctx.bitmap_cursor_address,
+            bitmap_cursor_offset: ctx.bitmap_cursor_offset,
+            sprite_multicolor_mode: ctx.sprite_multicolor_mode,
+            charset_multicolor_mode: ctx.charset_multicolor_mode,
+            bitmap_multicolor_mode: ctx.bitmap_multicolor_mode,
+            hexdump_view_mode: ctx.hexdump_view_mode,
+
+            splitters: ctx.splitters,
+            blocks_view_cursor: ctx.blocks_view_cursor,
+            enums: self.enums.clone(),
+            user_excluded_addresses: self.user_excluded_addresses.clone(),
+            import_profile: self.import_profile,
+        };
+        let data =
+            serde_json::to_string_pretty(&project).map_err(|source| ProjectError::InvalidJson {
+                path: path.to_path_buf(),
+                source,
             })?;
-            fs::write(path, data).with_path(path)?;
-            self.last_saved_pointer = self.undo_stack.pointer();
 
-            if config_update == GlobalConfigUpdate::Update {
-                let abs_path = fs::canonicalize(path).unwrap_or(path.clone());
-                self.system_config.last_project_path = Some(abs_path.clone());
-                self.system_config.add_recent_project(abs_path);
-                let _ = self.system_config.save();
+        let backup = match probe_legacy_project(path)? {
+            Some(snapshot) => {
+                let backup_path = write_legacy_backup(path, snapshot.version, &snapshot.raw_bytes)?;
+                Some(LegacyProjectBackup {
+                    path: backup_path,
+                    version: snapshot.version,
+                })
             }
+            None => None,
+        };
 
-            Ok(())
-        } else {
-            Err(ProjectError::NoProjectPath.into())
+        write_file_atomically(path, data.as_bytes())?;
+        let canonical_path = (config_update == GlobalConfigUpdate::Update)
+            .then(|| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+
+        self.last_saved_pointer = self.undo_stack.pointer();
+
+        if let Some(abs_path) = canonical_path {
+            self.system_config.last_project_path = Some(abs_path.clone());
+            self.system_config.add_recent_project(abs_path);
+            let _ = self.system_config.save();
         }
+
+        Ok(SaveProjectOutcome { backup })
     }
 
     /// Imports VICE labels from a file.
@@ -2142,6 +2170,167 @@ impl AppState {
         fs::write(path, content).with_path(path)?;
         Ok(format!("Labels exported to {path:?}"))
     }
+}
+
+/// Raw bytes and detected schema version of an existing legacy project file on disk.
+struct LegacyProjectSnapshot {
+    version: u32,
+    raw_bytes: Vec<u8>,
+}
+
+/// Builds a collision-safe legacy backup filename by appending `.v<version>.bak`
+/// (or `.v<version>.<collision_index>.bak`) directly to `path`, preserving dotted stems.
+#[must_use]
+fn build_legacy_backup_path(path: &Path, version: u32, collision_index: usize) -> PathBuf {
+    let mut os_path = OsString::from(path.as_os_str());
+    if collision_index == 0 {
+        os_path.push(format!(".v{version}.bak"));
+    } else {
+        os_path.push(format!(".v{version}.{collision_index}.bak"));
+    }
+    PathBuf::from(os_path)
+}
+
+/// Probes `path` on disk and returns a [`LegacyProjectSnapshot`] if an existing
+/// `.regen2000proj` file uses a schema version older than [`PROJECT_FORMAT_VERSION`].
+fn probe_legacy_project(path: &Path) -> Result<Option<LegacyProjectSnapshot>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(CoreError::Io {
+                path: path.to_path_buf(),
+                source: e,
+            });
+        }
+    };
+
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+
+    let probed_version = match map.get("version") {
+        None | Some(Value::Null) => {
+            // Require characteristic project keys so unrelated JSON files are not treated as v1.
+            if map.contains_key("raw_data_base64") || map.contains_key("origin") {
+                1u32
+            } else {
+                return Ok(None);
+            }
+        }
+        Some(v) => {
+            let Some(raw_version) = v.as_u64() else {
+                return Ok(None);
+            };
+            u32::try_from(raw_version).unwrap_or(u32::MAX)
+        }
+    };
+
+    if probed_version < PROJECT_FORMAT_VERSION {
+        Ok(Some(LegacyProjectSnapshot {
+            version: probed_version,
+            raw_bytes: bytes,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Writes `raw_bytes` exclusively to a non-colliding `.v<version>.bak` sibling path.
+fn write_legacy_backup(path: &Path, version: u32, raw_bytes: &[u8]) -> Result<PathBuf> {
+    const MAX_BACKUP_SLOTS: usize = 1000;
+    for collision_index in 0..MAX_BACKUP_SLOTS {
+        let candidate = build_legacy_backup_path(path, version, collision_index);
+        let file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(ProjectError::BackupFailed {
+                    backup_path: candidate,
+                    source,
+                }
+                .into());
+            }
+        };
+
+        let write_result = {
+            let mut writer = file;
+            writer.write_all(raw_bytes).and_then(|()| writer.flush())
+        };
+        if let Err(source) = write_result {
+            let _ = fs::remove_file(&candidate);
+            return Err(ProjectError::BackupFailed {
+                backup_path: candidate,
+                source,
+            }
+            .into());
+        }
+
+        return Ok(candidate);
+    }
+
+    Err(ProjectError::BackupFailed {
+        backup_path: build_legacy_backup_path(path, version, MAX_BACKUP_SLOTS - 1),
+        source: io::Error::new(ErrorKind::AlreadyExists, "exhausted backup filename slots"),
+    }
+    .into())
+}
+
+/// Writes `data` to `path` via a sibling temp file and atomic rename.
+fn write_file_atomically(path: &Path, data: &[u8]) -> Result<()> {
+    static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    const MAX_TEMP_ATTEMPTS: usize = 64;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project");
+    let process_id = process::id();
+
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let sequence = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(".{file_name}.{process_id}.{sequence}.tmp"));
+        let file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_path(&temp_path),
+        };
+
+        // Close the file handle before `fs::rename` (required on Windows).
+        let write_result = {
+            let mut writer = file;
+            writer.write_all(data).and_then(|()| writer.flush())
+        };
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e).with_path(&temp_path);
+        }
+
+        if let Err(e) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e).with_path(path);
+        }
+
+        return Ok(());
+    }
+
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "exhausted temporary filename slots for atomic write",
+    ))
+    .with_path(path)
 }
 
 #[cfg(test)]
