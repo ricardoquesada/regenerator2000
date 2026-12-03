@@ -7,6 +7,7 @@ mod tests {
         RegionId, RegionKind, SymbolicOffset, SymbolicOffsetBase, TargetSpace,
         encode_raw_data_to_base64,
     };
+    #[cfg(unix)]
     use regenerator2000_core::{CoreError, ProjectError};
     use serde_json::{Value, json};
     use std::env;
