@@ -1783,8 +1783,8 @@ fn is_body_disassembly_line(line: &DisassemblyLine) -> bool {
     }
 }
 
-/// Generates complete disassembly text for the `disassembly://current` MCP resource without
-/// filtering by Base Space `binary_address_bounds`.
+/// Generates complete disassembly text for the `disassembly://current` MCP resource,
+/// including all body lines across Base Space and regions while excluding top-of-file equates and enums.
 #[must_use]
 pub(crate) fn get_full_disassembly_text(app_state: &AppState) -> String {
     format_disassembly_lines(

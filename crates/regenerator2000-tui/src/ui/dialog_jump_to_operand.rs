@@ -29,7 +29,7 @@ const FIXED_ROW_OVERHEAD: usize = 34;
 /// `highlight (4) + badge (4) + addr (5) + divider (3)`.
 const NO_EXPR_PREVIEW_PREFIX: usize = 16;
 
-/// Prefix character width before the expression column when rows show the expression column:
+/// Fixed non-expression, non-preview character overhead when rows show the expression column:
 /// `highlight (4) + badge (4) + addr (5) + gap (2) + divider (3)`.
 const EXPR_FIXED_OVERHEAD: usize = 18;
 
@@ -298,7 +298,7 @@ impl Widget for JumpToOperandDialog {
         let theme = &ui_state.theme;
         let dialog_area = self.compute_dialog_rect(area);
         // Mirror `dialog_area` into both `self` and `ui_state` so outside-click bounds and `[x]`
-        // close-button hit-testing in `events.rs` stay synchronized.
+        // close-button hit-testing in `events/runner.rs` stay synchronized.
         self.dialog_area.set(dialog_area);
         ui_state.active_dialog_area = dialog_area;
 
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn render_displays_title_hotkey_badges_unselected_tenth_blank_spacer_and_footer() {
-        // 3 targets on 80x24: modal width [64..=96], height = 7, list height = 4 (3 items + spacer).
+        // 3 targets on 80x24: modal width [64..=96], height = 7, list height = 3 (plus 1 spacer row and 1 footer row).
         let targets = vec![
             OperandJumpTarget::new(
                 Addr(0x0835),

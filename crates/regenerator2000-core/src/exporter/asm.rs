@@ -925,7 +925,7 @@ mod tests {
     }
 
     /// Labels defined inside an `ExternalFile` block must appear in the exported
-    /// ASM as constant definitions (under "EXTERNAL FILE LABELS"), since the
+    /// ASM as constant definitions (under "EXTERNAL LABELS"), since the
     /// exporter replaces those bytes with a .binary directive and the label
     /// definitions are never written inline.
     #[test]

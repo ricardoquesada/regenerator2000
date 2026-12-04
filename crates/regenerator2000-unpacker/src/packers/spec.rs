@@ -1499,7 +1499,7 @@ mod tests {
         // Descending scan finds the higher address ($08D0) first.
         assert_eq!(sig.find_first(&image), Some(0x08D0));
 
-        // A match further back than `max_offset` ($08FD - $80 = $087D) is not reached.
+        // A match further back than `max_offset` ($08FC - $80 = $087C) is not reached.
         mem.fill(0);
         mem[0x0850..0x0854].copy_from_slice(&[0xC8, 0xC0, 0x34, 0xD0]);
         let image = LoadedImage::for_c64(&mem, 0x0801, 0x0900);

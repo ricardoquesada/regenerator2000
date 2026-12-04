@@ -447,7 +447,7 @@ impl ManageEnumsDialog {
                     ]),
                 ];
 
-                // Description (with wrapping)
+                // Description
                 detail_lines.push(Line::from(Span::styled(
                     " Description: ",
                     Style::default().fg(theme.highlight_fg),

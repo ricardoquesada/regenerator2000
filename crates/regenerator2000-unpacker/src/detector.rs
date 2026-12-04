@@ -759,7 +759,7 @@ mod tests {
             })
         );
 
-        // Part 3: `skip_trim` bypasses `trim_trailing_clusters`.
+        // Part 3: `TrimMode::KeepTrailing` bypasses `trim_trailing_clusters`.
         let (mut mem, snapshot, mut written) = blank_state();
         mark_diff_range(&mut mem, &snapshot, &mut written, 0x0801..=0x1000);
         mark_diff_range(&mut mem, &snapshot, &mut written, 0x1010..=0x1015);

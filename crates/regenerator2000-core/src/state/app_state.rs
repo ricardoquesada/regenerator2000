@@ -2748,7 +2748,7 @@ impl AppState {
         self.effective_targets_with_pair_in_offset_range(start_pc, end_pc)
     }
 
-    /// Extracts `(site_addr, raw_target, is_zero_page_mode)` tuples across `start_addr..=end_addr`.
+    /// Extracts [`EffectiveTarget`] records across `start_addr..=end_addr`.
     ///
     /// # Examples
     ///
@@ -3299,8 +3299,9 @@ impl AppState {
         )
     }
 
-    /// Range-optimized variant of [`AppState::parse_symbolic_offset_input`] sharing `cache` across
-    /// consecutive addresses in `disassembly_handler` and MCP range loops.
+    /// Test-only range-optimized variant of [`AppState::parse_symbolic_offset_input`] sharing `cache`
+    /// across consecutive addresses (production callers use
+    /// [`AppState::parse_symbolic_offset_input_at_cached`]).
     #[cfg(test)]
     pub(crate) fn parse_symbolic_offset_input_cached(
         &self,
@@ -4864,7 +4865,7 @@ mod tests {
     fn test_file_info_with_sys_stub() {
         let mut app_state = AppState::new();
         app_state.set_origin(Addr(0x0801));
-        // 10 SYS 2061 (header: $0801: 0B 08 0A 00 9E 20 32 30 36 31 00 00 00)
+        // 10 SYS 2061 (header: $0801: 0E 08 0A 00 9E 20 32 30 36 31 00 00 00)
         app_state.raw_data = vec![
             0x0E, 0x08, 0x0A, 0x00, 0x9E, 0x20, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00,
         ];
@@ -4980,7 +4981,7 @@ mod tests {
         let spec_count = registry::PACKERS.len();
         assert!(spec_count >= 21);
 
-        // 1. Direct `registry::detect` across all 21 specs on an unpacked 64 KB image performs
+        // 1. Direct `registry::detect` across all registered specs on an unpacked 64 KB image performs
         // zero heap allocations.
         let mem = vec![0xEAu8; 0x10000];
         let image = LoadedImage::new(&mem, 0x0801, 0x2000, TargetMachine::C64);
@@ -6470,7 +6471,7 @@ mod tests {
             .annotations
             .update(Location::Offset(0), |e| e.scope = Some(0x20));
 
-        // 1. Corrupt plain global labels (`is_local = false`) rejected by both validator & mutator
+        // 1. Corrupt plain global labels (`LabelLocality::Global`) rejected by both validator & mutator
         for bad_global in [
             "(foo)",
             "foo:bar",
@@ -8539,7 +8540,7 @@ mod tests {
         let mut state = AppState::new();
         // 16 bytes @ $FFF0: [0..4) NonAddressable header, [4..16) Base Space ($FFF4..$FFFF, wraps past $FFFF at len=16 -> $FFF4..=$FFFF, or test len=24 -> $FFF0 + 16 = $0000..$0007).
         let mut raw = vec![0x00; 4];
-        // Base Space at offset 4 ($FFF4): JMP $0002 (3 bytes at offset 4..=6) .. NOPs .. RTS
+        // Base Space at offset 4 ($FFF4): 16 NOPs at offsets 4..20 ($FFF4..=$0003), then JMP $0000 (20..=22) and RTS (23)
         raw.extend_from_slice(&[0xEA; 16]);
         // Wait: 16 bytes at offset 4..20: offset 4=$FFF4 .. offset 15=$FFFF, offset 16=$0000 .. offset 19=$0003.
         raw.extend_from_slice(&[0x4C, 0x00, 0x00, 0x60]);

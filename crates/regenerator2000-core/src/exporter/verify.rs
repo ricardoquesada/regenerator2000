@@ -179,7 +179,8 @@ fn compare_assembled_prg(
 
     let assembled_origin = u16::from_le_bytes([assembled_bytes[0], assembled_bytes[1]]);
     // In 64tass, ACME, and KickAssembler, the origin directive sets the 2-byte PRG header.
-    // In ca65, `c64-asm.cfg` always writes its default `$0801` linker start address.
+    // In ca65, the verification linker config (`verify_ca65.cfg`, derived from `c64-asm.cfg`)
+    // always writes its default `$0801` linker start address.
     let origin_matches = assembler == Assembler::Ca65 || assembled_origin == origin.0;
     let payload = &assembled_bytes[2..];
     let diff_count = count_diffs(expected, payload);

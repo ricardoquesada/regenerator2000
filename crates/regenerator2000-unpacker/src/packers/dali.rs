@@ -69,7 +69,7 @@ const BASE_HINTS: Hints = Hints {
     dep_addr: Some(AddrSource::Const(0x0003)),
     // No start override. Dali rewrites the whole original image, including its first
     // byte one below the BASIC start (`$0800` on the C64). The generic output detector
-    // scans from `System::ram_start()` and finds the original load address.
+    // scans from `TargetMachine::ram_start()` and finds the original load address.
     start_addr: None,
     entry_point: Some(AddrSource::OperandLe { from_match: 0xFE }),
     ..Hints::NONE

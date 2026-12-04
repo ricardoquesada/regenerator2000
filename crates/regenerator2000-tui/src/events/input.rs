@@ -1,6 +1,6 @@
 //! Global keyboard shortcut fallback handler (Layer 1 of the keyboard shortcut architecture).
 //!
-//! `events::handle_key_event_active_view` calls [`handle_global_input`] when the active pane
+//! `events::runner::handle_key_event_active_view` calls [`handle_global_input`] when the active pane
 //! returns [`crate::ui::widget::WidgetResult::Ignored`]. This module handles application-wide
 //! shortcuts (`Ctrl+*`, `Alt+*`, `F2`–`F10`, `Tab`, `Esc`, and `u`) across all 7 panes.
 

@@ -38,7 +38,8 @@ impl DisassemblyActionHandler {
     }
 }
 
-/// Opens the side or line comment dialog when the cursor sits on an addressable row or equate.
+/// Opens the side or line comment dialog when the cursor sits on a binary row (including
+/// non-addressable bytes) or an equate.
 fn handle_comment_dialog(ctx: &mut ActionContext<'_>, kind: CommentKind) {
     let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
         return;
@@ -3635,7 +3636,7 @@ mod tests {
         // $1000..=$1005: 3-entry `LoHiAddress` RTS dispatch table ($101F, $1023, $1027)
         //   lo bytes: 1F, 23, 27
         //   hi bytes: 10, 10, 10
-        // $1006..=$100B: unrolled loop `LDA $101F,X` (BD 1F 10), `DEX` (CA), `BNE $1006` (D0 F9)
+        // $1006..=$100B: unrolled loop `LDA $101F,X` (BD 1F 10), `DEX` (CA), `BNE $1005` (D0 F9)
         let mut prg = vec![0xEA; 0x30];
         prg[0..6].copy_from_slice(&[0x1F, 0x23, 0x27, 0x10, 0x10, 0x10]);
         prg[6..12].copy_from_slice(&[0xBD, 0x1F, 0x10, 0xCA, 0xD0, 0xF9]);
@@ -3661,7 +3662,7 @@ mod tests {
         }
         core.state.perform_analysis();
 
-        // Select from first-half `.byte <...` line ($1000) through `BNE $1006` ($100A),
+        // Select from first-half `.byte <...` line ($1000) through `BNE $1005` ($100A),
         // spanning BOTH halves of the LoHiAddress table and the loop!
         let lo_idx = core
             .state
@@ -5862,7 +5863,7 @@ mod tests {
     #[test]
     fn test_symbolic_offset_nudge_and_tier2_handle_pre_label_and_ambiguous_overlays() {
         let mut state = AppState::new();
-        // $0800: LDA $0809,X (BD 09 08) + RTS (60); R1 [4..12) @ $0334 with pre_label `stub_src` ($0804);
+        // $0800: LDA $0805,X (BD 05 08) + RTS (60); R1 [4..12) @ $0334 with pre_label `stub_src` ($0804);
         // R2 [12..20) @ $0334 (creates ambiguous overlay at $0334..=$033B).
         let mut raw = vec![0xBD, 0x05, 0x08, 0x60];
         raw.extend_from_slice(&[0xEA; 16]);
@@ -6016,7 +6017,7 @@ mod tests {
     #[test]
     fn test_nudge_scope_boundary_includes_collapsed_block() {
         let mut core = Core::new();
-        // [0..=2]: NOP, NOP, NOP; [3..=6]: collapsed DataByte; [7]: RTS
+        // [0..=2]: NOP, NOP, NOP; [3..=6]: collapsed DataByte; [7]: NOP
         core.state
             .load_binary(Addr(0x0800), vec![0xEA; 8])
             .expect("load fixture");

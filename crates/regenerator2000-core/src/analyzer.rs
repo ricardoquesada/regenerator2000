@@ -1003,7 +1003,7 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // $1005 is JMP target -> j1005
+        // $1005 is JMP target -> j_1005
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1005))
@@ -1011,7 +1011,7 @@ mod tests {
                 .map(|l| l.name.as_str()),
             Some("j_1005")
         );
-        // $1008 is JSR target -> s1008
+        // $1008 is JSR target -> s_1008
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1008))
@@ -1019,7 +1019,7 @@ mod tests {
                 .map(|l| l.name.as_str()),
             Some("s_1008")
         );
-        // $1000 is accessed via LDA (Absolute) -> a1000
+        // $1000 is accessed via LDA (Absolute) -> a_1000
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1000))
@@ -1033,9 +1033,9 @@ mod tests {
     fn test_priority_override() {
         let mut state = AppState::new();
         state.set_origin(Addr(0x1000));
-        // JMP $2000 (4C 00 20) -> usage j2000 -> external e2000
-        // JSR $2000 (20 00 20) -> usage s2000 -> external e2000
-        // Since both are external, and both allow external prefix, result is e2000.
+        // JMP $2000 (4C 00 20) -> j_2000 -> external
+        // JSR $2000 (20 00 20) -> s_2000 -> external
+        // External control-flow targets resolve to LabelType::ExternalJump (`e_2000`).
         let data = vec![0x4C, 0x00, 0x20, 0x20, 0x00, 0x20];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -1063,7 +1063,7 @@ mod tests {
 
         let result = analyze(&state);
         let labels = result.labels;
-        // ZP access -> ZeroPage Priority -> a10
+        // ZP access -> ZeroPageAbsoluteAddress -> zpa_10
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0010))
@@ -1084,7 +1084,7 @@ mod tests {
 
         let result = analyze(&state);
         let labels = result.labels;
-        // Field usage in ZP -> f50
+        // Field usage in ZP -> zpf_50
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0050))
@@ -1157,7 +1157,7 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Case 1: $1000 -> jump to $1002. Usage: b1002 (Internal)
+        // Case 1: $1000 -> jump to $1002. Usage: b_1002 (Internal)
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1002))
@@ -1166,7 +1166,7 @@ mod tests {
             Some("b_1002")
         );
 
-        // Case 2: $1002 -> jump to $1083. Usage: e1083 (External logic applies to Branch too now)
+        // Case 2: $1002 -> jump to $1083. Usage: e_1083 (External logic applies to Branch too now)
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1083))
@@ -1175,7 +1175,7 @@ mod tests {
             Some("e_1083")
         );
 
-        // Case 3: $1004 -> jump to $0F86. Usage: e0F86
+        // Case 3: $1004 -> jump to $0F86. Usage: e_0F86
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0F86))
@@ -1184,7 +1184,7 @@ mod tests {
             Some("e_0F86")
         );
 
-        // Case 4: $1006 -> jump to $1007. Usage: b1007
+        // Case 4: $1006 -> jump to $1007. Usage: b_1007
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1007))
@@ -1193,7 +1193,7 @@ mod tests {
             Some("b_1007")
         );
 
-        // Case 5: $1008 -> jump to $1008. Usage: b1008
+        // Case 5: $1008 -> jump to $1008. Usage: b_1008
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1008))
@@ -1215,12 +1215,12 @@ mod tests {
         // LDA $1000, Y -> B9 00 10
         // LDA $10, X -> B5 10
         let data = vec![
-            0x6C, 0x00, 0x10, // JMP ($1000) -> Indirect -> p1000
-            0xA1, 0x10, // LDA ($10, X) -> Indirect X -> p10
-            0xB1, 0x20, // LDA ($20), Y -> Indirect Y -> p20
-            0xBD, 0x50, 0x10, // LDA $1050, X -> Absolute X -> f1050
-            0xB9, 0x60, 0x10, // LDA $1060, Y -> Absolute Y -> f1060
-            0xB5, 0x30, // LDA $30, X -> ZeroPage X -> f30
+            0x6C, 0x00, 0x10, // JMP ($1000) -> Indirect -> p_1000
+            0xA1, 0x10, // LDA ($10, X) -> Indirect X -> zpp_10
+            0xB1, 0x20, // LDA ($20), Y -> Indirect Y -> zpp_20
+            0xBD, 0x50, 0x10, // LDA $1050, X -> Absolute X -> f_1050
+            0xB9, 0x60, 0x10, // LDA $1060, Y -> Absolute Y -> f_1060
+            0xB5, 0x30, // LDA $30, X -> ZeroPage X -> zpf_30
         ];
         state.raw_data = data;
         state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -1228,7 +1228,7 @@ mod tests {
         let result = analyze(&state);
         let labels = result.labels;
 
-        // Indirect JMP -> p1000
+        // Indirect JMP -> p_1000
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1000))
@@ -1237,7 +1237,7 @@ mod tests {
             Some("p_1000")
         );
 
-        // Indirect X -> p10
+        // Indirect X -> zpp_10
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0010))
@@ -1246,7 +1246,7 @@ mod tests {
             Some("zpp_10")
         );
 
-        // Indirect Y -> p20
+        // Indirect Y -> zpp_20
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0020))
@@ -1255,7 +1255,7 @@ mod tests {
             Some("zpp_20")
         );
 
-        // Absolute X -> f1050
+        // Absolute X -> f_1050
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1050))
@@ -1264,7 +1264,7 @@ mod tests {
             Some("f_1050")
         );
 
-        // Absolute Y -> f1060
+        // Absolute Y -> f_1060
         assert_eq!(
             labels
                 .get(&loc(&state, 0x1060))
@@ -1273,7 +1273,7 @@ mod tests {
             Some("f_1060")
         );
 
-        // ZeroPage X -> f30
+        // ZeroPage X -> zpf_30
         assert_eq!(
             labels
                 .get(&loc(&state, 0x0030))
@@ -2511,14 +2511,11 @@ mod tests {
         //   0..3: JMP ($0339) -> pointer sits at offset 5..7 ($0339..=$033A)
         //   3..5: RTS ($60), NOP ($EA) -> $0337, $0338
         //   5..7: Address($0337) -> [0x37, 0x03]
-        // R2 [7, 12) @ $0400:
-        //   7..8: BRK ($00) at offset 7? Put BRK at R1? Let's put BRK at offset 6 of R1 in a second check,
-        //         or test BRK at R2.file_end - 1 = offset 10 followed by JSR $2000 at Base [11..14]!
+        // R2 [7, 11) @ $0400:
         //   7..10: NOP, NOP, NOP
         //   10: BRK ($00) at R2.file_end - 1
-        // Base [11, 15):
-        //   11: $EA (if BRK consumed 2 bytes, JSR at 12 wouldn't start at 11; let's put 0x20, 0x00, 0x20 at 12..15 and 0xEA at 11!)
-        //   Wait: if BRK at 10 consumed 11, then JSR at 11 wouldn't decode! Put JSR $2000 starting at offset 11 (20 00 20):
+        // Base [11, 14):
+        //   11..14: JSR $2000 ($20 $00 $20)
         //   If BRK at 10 stayed 1 byte -> offset 11 decodes JSR $2000!
         //   If BRK at 10 consumed 2 bytes (10, 11) -> offset 12 is 0x00 (BRK), NOT JSR $2000!
         state.raw_data = vec![

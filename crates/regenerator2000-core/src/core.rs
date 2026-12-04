@@ -263,7 +263,8 @@ mod tests {
             .load_binary(origin, data)
             .expect("test binary should load");
 
-        // Set block types to DataByte so they show up as individual bytes (1 line per byte)
+        // Set block types to DataByte with 1 byte per line so they show up as 1 line per byte
+        core.state.settings.bytes_per_line = 1;
         core.state.block_types = vec![BlockType::DataByte; 12];
 
         // Disassemble to populate disassembly vector
@@ -283,13 +284,20 @@ mod tests {
 
         let events = core.apply_action(AppAction::SetLoHiAddress);
 
-        // Verify that we did NOT get the error message
+        // Verify that we did NOT get the error message and the conversion applied
         let has_error = events.iter().any(|e| match e {
             CoreEvent::StatusMessage(msg) => msg.contains("requires even number of bytes"),
             _ => false,
         });
 
         assert!(!has_error, "Expected no even byte error, but got one");
+        assert!(
+            core.state
+                .block_types
+                .iter()
+                .all(|b| *b == BlockType::LoHiAddress),
+            "Expected all 12 bytes to be converted to LoHiAddress"
+        );
     }
 
     #[test]

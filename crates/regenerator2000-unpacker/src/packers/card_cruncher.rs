@@ -22,7 +22,7 @@ pub const ACM_SIGNATURE: Signature = Signature {
 
 /// Variant 2 (`1001 CardCruncher v4`) 9-byte signature at `$0815`.
 ///
-/// Matches `STX $01, ..., LDA $082A,Y, STA $FAxx,Y` (`mem[$0815..=$081D]`).
+/// Matches `STX $01, ..., LDA $082A,Y, STA $xxFA,Y` (`mem[$0815..=$081D]`).
 pub const V4_SIGNATURE: Signature = Signature {
     anchor: Anchor::Absolute(0x0815),
     pattern: sig![0x86, 0x01, __, __, __, 0x2A, 0x08, 0x99, 0xFA],

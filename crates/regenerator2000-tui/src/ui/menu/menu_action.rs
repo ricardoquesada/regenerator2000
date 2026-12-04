@@ -484,7 +484,7 @@ mod tests {
         let mut core = Core::new();
         core.state.set_origin(Addr(0x0830));
         // 2-entry LoHiAddress table at $0830 targeting $0836 and $0839.
-        // $0830..$0834: <$0836, <$0839, >$0836, >$0839; $0834..$083C: NOPs + RTS.
+        // $0830..$0834: <$0836, <$0839, >$0836, >$0839; $0834..$083C: 8 NOPs ($EA).
         let mut raw = vec![0x36, 0x39, 0x08, 0x08];
         raw.extend(iter::repeat_n(0xEA, 8));
         core.state.raw_data = raw;

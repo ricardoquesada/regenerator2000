@@ -25,7 +25,8 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 /// Current project file format version.
-/// Increment this constant for breaking changes and add a migration in [`migrate_v1_to_v2`].
+/// Increment this constant for breaking changes and add a versioned migration path (such as
+/// [`migrate_v1_to_v2`]).
 pub const PROJECT_FORMAT_VERSION: u32 = 2;
 
 fn default_project_version() -> u32 {
@@ -36,7 +37,7 @@ fn default_v1_version() -> u32 {
     1
 }
 
-/// A symbolic label attached to an [`Addr`] in [`AppState::labels`](super::app_state::AppState::labels).
+/// A symbolic label attached to a [`Location`] in [`AppState::labels`](super::app_state::AppState::labels).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     /// Symbolic identifier rendered in disassembly output.
@@ -199,7 +200,8 @@ pub struct AddressEntryV1 {
     pub address_offset: Option<SymbolicOffsetV1>,
 }
 
-/// Legacy v1 annotation manager supporting `Direct`, `Structured`, and `RawAnnotations` payloads.
+/// Legacy v1 annotation manager supporting nested `"annotations"`/`"map"` objects, per-category
+/// maps, and flattened [`Addr`]-keyed entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnnotationManagerV1 {
     /// Deserialized v1 entries keyed by [`Addr`].

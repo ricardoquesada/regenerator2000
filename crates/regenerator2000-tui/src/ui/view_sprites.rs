@@ -136,10 +136,10 @@ fn render_single_sprite(
 
     if y_offset + rows_used < visible_rows {
         // Use shorter header in 2-col mode to fit in narrower columns
-        let header = if x_offset > 0 || inner_area.width > 40 {
-            format!("Sprite  {sprite_num:03} / ${sprite_num:02X} @ ${sprite_addr_start:04X}")
-        } else {
+        let header = if ui_state.right_pane == RightPane::Sprites2Col {
             format!("Spr {sprite_num:03}/${sprite_num:02X} @${sprite_addr_start:04X}")
+        } else {
+            format!("Sprite  {sprite_num:03} / ${sprite_num:02X} @ ${sprite_addr_start:04X}")
         };
         let header_width = header
             .len()
@@ -523,5 +523,48 @@ mod tests {
         );
         assert!(ui_state.input_buffer.is_empty());
         assert_eq!(ui_state.sprites_cursor_index, 8);
+    }
+
+    #[test]
+    fn test_sprites_view_header_length_by_column_mode() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x2000), vec![0xEA; 64 * 2])
+            .expect("loading test sprite binary should succeed");
+        let mut ui_state = UIState::new(Theme::default());
+        let view = SpritesView;
+
+        let mut render_text = |pane: RightPane, width: u16| -> String {
+            ui_state.right_pane = pane;
+            let area = Rect::new(0, 0, width, 26);
+            ui_state.right_pane_area = area;
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, 26)).expect("create test terminal");
+            terminal
+                .draw(|f| view.render(f, area, &app_state, &mut ui_state))
+                .expect("render sprites view");
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect()
+        };
+
+        let one_col = render_text(RightPane::Sprites1Col, 36);
+        assert!(
+            one_col.contains("Sprite  129 / $81 @ $2040"),
+            "1-col mode must render full sprite header; got: {one_col}"
+        );
+
+        let two_col = render_text(RightPane::Sprites2Col, 62);
+        assert!(
+            two_col.contains("Spr 129/$81 @$2040"),
+            "2-col mode must render shorter sprite header; got: {two_col}"
+        );
     }
 }

@@ -1,4 +1,4 @@
-//! Modal dialog (`Alt+B` / `Ctrl+B`) for browsing, jumping to, and deleting bookmarks.
+//! Modal dialog (`Ctrl+Shift+B` / `Alt+B`) for browsing, jumping to, and deleting bookmarks.
 
 use crate::state::actions::AppAction;
 use crate::state::{Addr, AppState, ExternalSpace, Location};
@@ -288,7 +288,7 @@ mod tests {
             })
             .expect("add NonAddressable R1")
             .apply(&mut app_state);
-        // Non-addressable bookmark is omitted from BookmarksDialog::collect_bookmarks.
+        // Non-addressable bookmark is omitted from `collect_bookmarks`.
         app_state.set_bookmark_at(Location::Offset(4), Some("NA_BM".to_string()));
         app_state.set_bookmark_at(Location::Offset(0), Some("BM1".to_string()));
         app_state.set_bookmark_at(Location::Offset(2), Some("BM2".to_string()));

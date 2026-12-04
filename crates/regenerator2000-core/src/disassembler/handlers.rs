@@ -311,8 +311,8 @@ mod tests {
     #[test]
     fn test_split_table_pinned_target_region_falls_back_to_second_loc_when_first_has_comment() {
         // 2-byte LoHiAddress split table at offsets [0, 1] referencing $0804 (ambiguous between
-        // Base $0804 and Relocated R1 $0804). Offset 0 has a side comment (`target_region: None`)
-        // and offset 1 carries `target_region: Some(TargetSpace::Region(RegionId(1)))`.
+        // Base $0804 at offset 4 and Relocated R1 $0804 at offset 2). Offset 0 has a side comment
+        // (`target_region: None`) and offset 1 carries `target_region: Some(TargetSpace::Region(RegionId(1)))`.
         let data = vec![0x04, 0x08, 0xEA, 0xEA, 0xEA, 0xEA];
         let block_types = vec![
             BlockType::LoHiAddress,
@@ -326,8 +326,8 @@ mod tests {
             Addr(0x0800),
             vec![AddressRegion {
                 id: RegionId(1),
-                file_start: 4,
-                file_end: 6,
+                file_start: 2,
+                file_end: 4,
                 kind: RegionKind::Relocated {
                     runtime_origin: Addr(0x0804),
                 },
@@ -342,9 +342,17 @@ mod tests {
 
         let mut labels = BTreeMap::new();
         labels.insert(
-            Location::Offset(4),
+            Location::Offset(2),
             vec![Label {
                 name: "r1_target".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::AbsoluteAddress,
+            }],
+        );
+        labels.insert(
+            Location::Offset(4),
+            vec![Label {
+                name: "base_target".to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::AbsoluteAddress,
             }],

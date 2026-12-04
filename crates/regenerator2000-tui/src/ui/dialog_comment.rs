@@ -109,7 +109,7 @@ impl Widget for CommentDialog {
 
         let block = widget::create_dialog_block(title, theme);
 
-        // Fixed height of 10 for multi-line
+        // Adaptive height (40%, minimum 12 rows) for multi-line comments
         let area = match self.comment_type {
             CommentType::Side => utils::centered_rect_adaptive(70, 40, 0, 3, area),
             CommentType::Line => utils::centered_rect_adaptive(70, 40, 40, 12, area),

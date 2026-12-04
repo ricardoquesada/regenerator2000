@@ -126,9 +126,10 @@ impl Widget for DisassemblyView {
         match key.code {
             // Unmodified `Up`/`Down`/`j`/`k` are already handled by `navigable::handle_nav_input`
             // above. Restrict `Down` and `Up` here strictly to `KeyModifiers::SHIFT` so that:
-            // 1. `Shift+Down`/`Shift+Up` extend `ui_state.selection_start` across lines (preserving
-            //    `selection_start` across `move_cursor_down`/`move_cursor_up`, which otherwise clear
-            //    `selection_start` when `!ui_state.is_visual_mode`).
+            // 1. `Shift+Down`/`Shift+Up` extend `ui_state.selection_start` across lines by calling
+            //    `navigation::move_cursor_down`/`navigation::move_cursor_up` directly (rather than
+            //    `DisassemblyView::move_down`/`move_up`, which clear `selection_start` via
+            //    `sync_selection_on_move` when `!ui_state.is_visual_mode`).
             // 2. `Alt+Down` and `Alt+Up` are NOT shadowed and can reach `AppAction::NudgeScopeBoundary`
             //    further down in this match.
             KeyCode::Down if key.modifiers == KeyModifiers::SHIFT => {

@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(line.address, Addr(0xC003));
     }
 
-    /// Regression test: when `all_labels = true` and the third pass of
+    /// Regression test: when `all_labels = true` and the fourth pass of
     /// `line_index_for_address` ("first line with address >= target") is
     /// triggered, it must prefer *content* lines over external-label definition
     /// lines that are prepended at the start of `disassembly` and may have
@@ -1341,8 +1341,8 @@ mod tests {
         app_state.settings.all_labels = true;
         app_state.disassemble();
 
-        // Ask for $3A10 — below origin $3A20, so passes 1 and 2 find nothing.
-        // The third pass must return the first *content* line ($3A20 NOP),
+        // Ask for $3A10 — below origin $3A20, so passes 1, 2, and 3 find nothing.
+        // The fourth pass must return the first *content* line ($3A20 NOP),
         // not the external label definition at $9000.
         let idx = app_state
             .line_index_for_address(Addr(0x3A10))
@@ -1365,7 +1365,7 @@ mod tests {
     fn test_perform_analysis_regenerates_arrows() {
         let mut app_state = AppState::new();
         app_state.set_origin(Addr(0xC000));
-        // beq $C005 ; nop ; nop ; nop ; nop ; rts
+        // beq $C005 ; nop ; nop ; nop ; rts
         app_state.raw_data = vec![0xF0, 0x03, 0xEA, 0xEA, 0xEA, 0x60];
         app_state.block_types = vec![BlockType::Code; 6];
 
@@ -1964,8 +1964,8 @@ mod tests {
     fn core_dis_06_address_word_table_multi_targets_and_symbolic_offset() {
         let mut state = AppState::new();
         state.set_origin(Addr(0x1000));
-        // $1000..=$1003: Address table [$1004, $1006] where $1006 redirects via Tier 1 to $1004 + 2?
-        // Let entry 1 redirect to $1007 - 1 (base $1007, actual raw word $1006 -> `$1007` is $1006+1: nop; rts).
+        // $1000..=$1003: Address table [$1004, $1006] where entry 1 redirects via Tier 1
+        // to $1007 - 1 (base $1007, actual raw word $1006 -> `$1007` is LDA #$01).
         // $1004: RTS (60)
         // $1005: NOP (EA)
         // $1006: NOP (EA)
@@ -2172,7 +2172,7 @@ mod tests {
         );
         assert!(state.resolve_disassembly_jump_targets(lines[1]).is_empty());
 
-        // Synthetic 3-byte row ending at $FFFF extracts only word 0 and clamps cleanly at $FFFF.
+        // Synthetic 2-byte row ending at $FFFF extracts only word 0 and clamps cleanly at $FFFF.
         let line_at_fffe = DisassemblyLine {
             address: Addr(0xFFFE),
             bytes: vec![0x00, 0x10],
@@ -2202,7 +2202,7 @@ mod tests {
             ]
         );
 
-        // Single byte at $FFFF must never overflow or wrap to $0000.
+        // 2-byte row starting at $FFFF must never overflow or wrap to $0000.
         let mut ffff_state = AppState::new();
         ffff_state.set_origin(Addr(0xFFFF));
         ffff_state.raw_data = vec![0x00, 0x10];
@@ -2238,7 +2238,7 @@ mod tests {
         let mut state = AppState::new();
         state.set_origin(Addr(0x1000));
         // 4 bytes Address [$1008, $100A], 4 bytes LoHiAddress [lo($1008, $100A), hi($1008, $100A)],
-        // 2 bytes Code: RTS ($1008), NOP ($1009), RTS ($100A)
+        // 3 bytes Code: RTS ($1008), NOP ($1009), RTS ($100A)
         state.raw_data = vec![
             0x08, 0x10, 0x0A, 0x10, 0x08, 0x0A, 0x10, 0x10, 0x60, 0xEA, 0x60,
         ];

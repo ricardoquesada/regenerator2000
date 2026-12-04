@@ -1262,19 +1262,19 @@ mod tests {
 
         // Layout up to offset 0x1284 so NonAddressable starts at exact offset 0x1280:
         // [0x0000..0x000D): Base ($0801..=$080D):
-        //   0x0000 ($0801): LDA $080D,X  (BD 0D 08) -> R1 PreLabel ("r1_src")
+        //   0x0000 ($0801): LDA $0811,X  (BD 11 08) -> R1 PreLabel ("r1_src")
         //   0x0003 ($0804): JSR $0334    (20 34 03) -> pinned to Region(R1)
         //   0x0006 ($0807): LDA $D020    (AD 20 D0) -> Base External ($D020)
-        //   0x0009 ($080A): LDA $0813,X  (BD 13 08) -> R2 PreLabel ("r2_src")
+        //   0x0009 ($080A): LDA $0817,X  (BD 17 08) -> R2 PreLabel ("r2_src")
         //   0x000C ($080D): RTS          (60)
-        // Wait: make R1 at [0x0010..0x0016), R2 at [0x0016..0x001C), R3 at [0x001C..0x0020),
+        // R1 [0x0010..0x0016), R2 [0x0016..0x001C), R3 [0x001C..0x0020),
         // Base padding [0x0020..0x1280), NonAddressable [0x1280..0x1284).
         let mut raw_data = vec![0xEA; 0x1284];
         raw_data[0x0000..0x000D].copy_from_slice(&[
             0xBD, 0x11, 0x08, // 0x0000 ($0801): LDA $0811,X -> R1 PreLabel
             0x20, 0x34, 0x03, // 0x0003 ($0804): JSR $0334 -> pinned R1
             0xAD, 0x20, 0xD0, // 0x0006 ($0807): LDA $D020 -> Base External
-            0xBD, 0x17, 0x08, // 0x000A ($0809 -> wait: 0x0009!): LDA $0817,X -> R2 PreLabel
+            0xBD, 0x17, 0x08, // 0x0009 ($080A): LDA $0817,X -> R2 PreLabel
             0x60, // 0x000C ($080D): RTS
         ]);
         // Wait: 0x0801 + 0x0010 = 0x0811 (R1 file_start = 0x10), 0x0801 + 0x0016 = 0x0817 (R2 file_start = 0x16).

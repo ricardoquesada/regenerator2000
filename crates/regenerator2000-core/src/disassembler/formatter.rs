@@ -747,7 +747,8 @@ mod tests {
             }
         }
 
-        // Backward reference (site_offset 0x22 > target_offset 0x20) must NOT emit forcing prefix/suffix.
+        // Backward reference (site_offset 0x22 > target_offset 0x20) must NOT emit forward-forcing
+        // prefix/suffix (except ACME, which always emits `+1` on internal ZP symbol references).
         let lda_zp = opcodes[0xA5].as_ref().expect("LDA zp");
         for assembler in Assembler::all() {
             let fmt = Disassembler::formatter(*assembler);

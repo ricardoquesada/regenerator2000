@@ -1111,7 +1111,8 @@ mod tests_regex {
         // bytes = [0xA9] -> hex string "a9"; pattern matches "a" followed by any char
         // But hex scanning is disabled in regex mode, so this should NOT match
         // via hex bytes — only via mnemonic/operand/comment/label.
-        let line = make_line("LDA", "#$09", "", None); // mnemonic won't match "a."
+        let mut line = make_line("LDA", "#$09", "", None); // mnemonic won't match "a."
+        line.bytes = vec![0xA9];
         let re = compile_regex("^a.$").expect("valid regex should compile"); // matches "a9" if hex scan were active
         let filters = SearchFilters {
             instructions: false,
@@ -1255,7 +1256,8 @@ mod tests_string {
             region_id: None,
         };
 
-        // This is what line_matches CURRENTLY does (simplified)
+        // `check_string_pattern` only checks at the line's starting address, whereas
+        // `line_matches` scans every byte offset within `0..line.bytes.len()`.
         let query = "landing";
         let filters = SearchFilters::default();
         let found_at_start = check_string_pattern(line.address, query, &app_state, &filters);
@@ -1264,20 +1266,10 @@ mod tests_string {
             "Should not find at start due to leading 0x00"
         );
 
-        // The bug is that we don't check offsets. This test will help me verify the fix.
-        let mut found_at_any_offset = false;
-        for offset in 0..line.bytes.len() {
-            if check_string_pattern(
-                line.address.wrapping_add(offset as u16),
-                query,
-                &app_state,
-                &filters,
-            ) {
-                found_at_any_offset = true;
-                break;
-            }
-        }
-        assert!(found_at_any_offset, "Should find 'landing' at offset 1");
+        assert!(
+            !line_matches(&line, &app_state, query, None, None, &filters).is_empty(),
+            "line_matches should find 'landing' starting at offset 1"
+        );
     }
 
     #[test]
@@ -1420,7 +1412,7 @@ mod tests_string {
     fn test_search_inside_relocated_and_non_addressable_regions() {
         let mut app_state = AppState::new();
         app_state.set_origin(Addr(0x0800));
-        // 0x00..0x0F: Base Space ($0800..$080E)
+        // 0x00..0x0F: Base Space ($0800..$080F)
         // 0x10..0x17: R1 Relocated ($0334) containing DE AD BE EF + NOPs
         // 0x18..0x1F: R2 Relocated ($0334) containing PETSCII "TEST" + NOPs
         // 0x20..0x27: NonAddressable containing CA FE BA BE

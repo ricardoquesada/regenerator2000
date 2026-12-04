@@ -215,8 +215,8 @@ pub(crate) fn active_tier2_symbolic_offset(
 /// Returns `true` when `loc` carries a valid Tier 2 `address_offset` and is not shadowed by an
 /// explicit [`LabelKind::User`] label at `loc`.
 ///
-/// This predicate drives preamble equate suppression (`blocks.rs`), body/mid-instruction label
-/// suppression (`pipeline.rs`, `disassembler/mod.rs`), and chained `sym.base` hex fallback.
+/// This predicate drives preamble equate suppression (`state/blocks.rs`), body/mid-instruction
+/// label suppression (`pipeline.rs`, `disassembler/line.rs`), and chained `sym.base` hex fallback.
 #[must_use]
 pub(crate) fn has_active_address_offset(
     loc: Location,
@@ -1719,7 +1719,7 @@ mod tests {
         let opcodes = crate::cpu::opcodes();
         let formatter = Disassembler::formatter(Assembler::Tass64);
 
-        // [0..4): Base Space ($0801..=$0804): JSR $0803 / RTS / NOP
+        // [0..4): Base Space ($0801..=$0804): NOP / NOP / NOP / RTS
         // [4..8): R1 ($0334..=$0337): BNE $0336 / NOP / RTS
         let data = vec![0xEA, 0xEA, 0xEA, 0x60, 0xD0, 0x00, 0xEA, 0x60];
         let block_types = vec![BlockType::Code; data.len()];

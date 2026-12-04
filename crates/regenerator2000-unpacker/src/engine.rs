@@ -1997,7 +1997,7 @@ mod tests {
             Setnam,
         };
         // Columns: C64, C128, VIC-20, PET 2001, PET 4000, Plus/4, C16, 1541,
-        // 1571, 1581, Custom("Commodore 64").
+        // 1571, 1581, Custom.
         #[rustfmt::skip]
         let rows: [(u16, u8, [Expect; 11]); 39] = [
             (0x1000, 1, [Ram, Ram, Ram, Ram, Ram, Ram, Ram, Ram, Ram, Ram, Ram]),
@@ -2957,7 +2957,7 @@ mod tests {
 
     /// Verifies that a test-only [`PackerSpec`] whose signature requires the zero-page template
     /// bytes `$00 = $2F, $01 = $37` matches during [`EmulationState::new_with_specs`],
-    /// proving that packer detection runs *after* `init_c64_zero_page`.
+    /// proving that packer detection runs *after* `init_zero_page`.
     #[test]
     fn engine_detection_sees_zero_page_initialized_image() {
         static PATCHES: [MemoryPatch; 1] = [MemoryPatch {
@@ -2994,7 +2994,7 @@ mod tests {
             systems: &[TargetMachine::C64],
             load_addr_max: None,
             signatures: &[
-                // Requires `$00 = $2F` and `$01 = $37` set by `init_c64_zero_page`.
+                // Requires `$00 = $2F` and `$01 = $37` set by `init_zero_page`.
                 Signature {
                     anchor: Anchor::Absolute(0x0000),
                     pattern: sig![0x2F, 0x37],
@@ -3487,7 +3487,7 @@ mod tests {
 
         // 3. LeftLoadedRegion { pc }: force `ret_addr = $3000` (`> OUTPUT_ADDR == $2000`) so
         //    `WrittenCodeReached` (`pc >= ret_addr`) does not fire when Phase 2 jumps to written `$2000`
-        //    outside the loaded region (`$0801..$084B`).
+        //    outside the loaded region (`$0801..$0838`).
         let cfg_left = UnpackConfig {
             forced_ret_addr: Some(0x3000),
             ..budget(SMALL_BUDGET)
@@ -3822,11 +3822,13 @@ mod tests {
         assert_eq!(exit_pc_res.report.entry_source, BoundSource::ExitPc);
 
         // 3. `SnapshotEntry`: Phase 2 exits at `pc == ret_addr` (`$0800`, written) and
-        //    `find_entry_in_snapshot` scans `snapshot` from `load_addr` (`$0801`) for a `JMP`
-        //    (`$4C`) to `$1500` (`>= ret_addr`).
+        //    `find_entry_in_snapshot` scans `snapshot` forward from `ret_addr` (`$0800`, up to
+        //    `ret_addr + $0400` bounded by `load_addr + data_len`) for a `JMP` (`$4C`) to
+        //    `$1500` (`>= ret_addr + $0300` and `< $8000`).
         let mut raw_snap = sys_program(&stage1_installing(&store_and_jump(0x0800)));
         // Append a `JMP $1500` (`4C 00 15`) inside the loaded snapshot so `find_entry_in_snapshot`
-        // (which scans backward from the end of the loaded data) finds `$1500`.
+        // (which scans forward from `ret_addr` for the lowest valid `JMP` target `>= ret_addr + $0300`)
+        // finds `$1500`.
         raw_snap.extend_from_slice(&[0x4C, 0x00, 0x15]);
         let snap_res = run(&raw_snap, PRG_LOAD, &budget(SMALL_BUDGET))
             .expect("snapshot entry scan run should succeed");

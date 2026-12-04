@@ -23,7 +23,7 @@ use std::fmt::Write as _;
 pub struct FindReferencesDialog {
     /// Target memory [`Addr`] for the cross-reference query.
     pub target_address: Addr,
-    /// Optional explicit title override (for `PreLabel` references).
+    /// Optional explicit title override (for region-scoped `Location::Offset` and `PreLabel` references).
     pub custom_title: Option<String>,
     /// Incoming [`XRef`] entries sorted and deduplicated by `(from, from_offset, kind)`.
     pub references: Vec<XRef>,

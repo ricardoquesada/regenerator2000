@@ -235,13 +235,13 @@ impl Widget for HexDumpView {
             // Determine which byte column was clicked.
             // Layout per row (starting at inner_area.x):
             //   [0–6]   address "$XXXX  " (7 chars)
-            //   Hex bytes with 4-byte group separators:
-            //     16-col: 4 groups × 12 chars + 3 gaps = 51 chars (positions 7–57)
-            //      8-col: 2 groups × 12 chars + 1 gap  = 25 chars (positions 7–31)
-            //   Then 2-space separator, then bytes_per_row ASCII chars.
+            //   Hex bytes (`"{b:02X} "`) with 4-byte group separators:
+            //     16-col: 4 groups × 12 chars + 3 gaps = 51 chars (positions 7–57, including byte 15's trailing space)
+            //      8-col: 2 groups × 12 chars + 1 gap  = 25 chars (positions 7–31, including byte 7's trailing space)
+            //   Then 1-space separator, then bytes_per_row ASCII chars.
             let num_groups = bytes_per_row / 4;
             let hex_area_end = 7 + num_groups * 12 + num_groups.saturating_sub(1);
-            let ascii_area_start = hex_area_end + 2;
+            let ascii_area_start = hex_area_end + 1;
             let ascii_area_end = ascii_area_start + bytes_per_row;
             let click_col = (mouse.column as usize).saturating_sub(inner_area.x as usize);
             let byte_col = if click_col >= 7 && click_col < hex_area_end {
@@ -659,18 +659,7 @@ mod tests {
         core.hex_col_cursor = 0; // column 0 → byte address $3A10
         core.cursor_index = 999; // sentinel: must be overwritten
 
-        // We need a UIState, but sync_hex_to_disassembly only touches the
-        // CoreViewState fields — so we can create a minimal UIState via Default
-        // on the TUI wrapper and replace its core.
-        //
-        // Since UIState::new requires a Theme (a lot of colours), we instead
-        // call sync_hex_to_disassembly with a thin stand-in: a UIState whose
-        // fields are all defaulted via a helper that calls CoreViewState::new()
-        // for the non-TUI parts.  The function only reads/writes core fields.
-        //
-        // Because this test lives in the same module as sync_hex_to_disassembly
-        // we can call it with a real UIState too, but constructing one requires
-        // a Theme.  Use Theme::default() if available, otherwise build manually.
+        // Construct a real UIState with Theme::default() and replace its core view state.
         let theme = Theme::default();
         let mut ui_state = UIState::new(theme);
         // Overwrite the core view state with our carefully crafted one.
@@ -1100,5 +1089,68 @@ mod tests {
             disassembly_line_sync_addr(&app_state, r2_banner),
             Some(Addr(0x0828))
         );
+    }
+
+    #[test]
+    fn test_hexdump_mouse_ascii_column_hit_testing() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x2000), (0u8..32).collect())
+            .expect("load 32-byte fixture");
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.active_pane = ActivePane::HexDump;
+        let mut view = HexDumpView;
+
+        for (pane, width, ascii_start_offset, max_col) in [
+            (RightPane::HexDump16, 78u16, 59u16, 15usize),
+            (RightPane::HexDump8, 44u16, 33u16, 7usize),
+        ] {
+            ui_state.right_pane = pane;
+            let area = Rect::new(0, 0, width, 6);
+            ui_state.right_pane_area = area;
+
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, 6)).expect("create test terminal");
+            terminal
+                .draw(|f| view.render(f, area, &app_state, &mut ui_state))
+                .expect("render hexdump");
+
+            let inner_x = area.x + 1;
+            let inner_y = area.y + 1;
+
+            // Clicking the 1st ASCII column must select column 0.
+            let click_first = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: inner_x + ascii_start_offset,
+                row: inner_y,
+                modifiers: KeyModifiers::empty(),
+            };
+            assert_eq!(
+                view.handle_mouse(click_first, &mut app_state, &mut ui_state),
+                WidgetResult::Handled
+            );
+            assert_eq!(
+                ui_state.hex_col_cursor, 0,
+                "{pane:?}: clicking first ASCII column should select col 0"
+            );
+
+            // Clicking the last ASCII column must select max_col.
+            let click_last = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: inner_x + ascii_start_offset + max_col as u16,
+                row: inner_y,
+                modifiers: KeyModifiers::empty(),
+            };
+            assert_eq!(
+                view.handle_mouse(click_last, &mut app_state, &mut ui_state),
+                WidgetResult::Handled
+            );
+            assert_eq!(
+                ui_state.hex_col_cursor, max_col,
+                "{pane:?}: clicking last ASCII column should select col {max_col}"
+            );
+        }
     }
 }

@@ -128,7 +128,7 @@ pub fn detect_all(image: &LoadedImage<'_>) -> Vec<SignatureMatch> {
     detect_all_in_specs(REGISTRY, image)
 }
 
-/// Returns the first matching [`PackerSpec`] in `specs` for `image`.
+/// Returns the [`SignatureMatch`] for the first matching [`PackerSpec`] in `specs` for `image`.
 #[must_use]
 pub fn detect_in_specs(
     specs: &[&'static PackerSpec],
@@ -137,7 +137,8 @@ pub fn detect_in_specs(
     specs.iter().find_map(|spec| spec.detect(image))
 }
 
-/// Returns every matching [`PackerSpec`] in `specs` for `image`, in slice order.
+/// Returns the [`SignatureMatch`] for every matching [`PackerSpec`] in `specs` for `image`, in
+/// slice order.
 #[must_use]
 pub fn detect_all_in_specs(
     specs: &[&'static PackerSpec],
@@ -2997,15 +2998,15 @@ mod tests {
         // Construct a synthetic TSCrunch v1.3+-X2 program loaded at $0801:
         // - $0801..=$080C: BASIC `10 SYS 2061` (`$080D`)
         // - $080D..=$081F: 19-byte TSCrunch v1.3+-X2 signature (`JMP $0100` at $081D..=$081F)
-        //   Modified so that the copy loop (`LDA $0900,X; STA $00FB,X; DEX; BNE`) copies a
-        //   dep_addr stub into `$0100..=$0126` and also writes to `$C000` (simulating Phase 1
-        //   stream relocation at `reloc_start = $C000`).
+        //   Modified so that the copy loop (`LDA $08FF,X; STA $00FF,X; DEX; BNE`) copies a
+        //   dep_addr stub from `$0900..=$092A` into `$0100..=$012A`, and the `$0100` stub writes
+        //   to `$C000..=$C003` before jumping to `$0121` (simulating `reloc_start = $C000`).
         let mut prg = vec![0u8; 0x0200];
         // BASIC line `10 SYS 2061` at $0801..=$080C:
         prg[0..12].copy_from_slice(&[
             0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00,
         ]);
-        // $080D..=$081F: V2_SIGNATURE with LDX #$2B, LDA $08FF,X, STA $00FF,X, DEX, BNE -7, JMP $0100
+        // $080D..=$081F: V2_SIGNATURE with LDX #$2B, LDA $08FF,X, STA $00FF,X, DEX, BNE -9 ($0814), JMP $0100
         // (copies 43 bytes from $0900..=$092A into $0100..=$012A).
         prg[12..31].copy_from_slice(&[
             0x78, 0xA9, 0x34, 0x85, 0x01, 0xA2, 0x2B, 0xBD, 0xFF, 0x08, 0x9D, 0xFF, 0x00, 0xCA,
@@ -4442,8 +4443,9 @@ mod tests {
             ..UnpackConfig::default()
         };
 
-        // 1. 6Pack/G*P: stub at `$080D` runs `JMP $0100` at `$0811..=$0813` to a tiny depacker
-        //    we write at `$0100` (`LDA #$EA; STA $2000; LDA #$10; STA $FA; LDA #$20; STA $FB; JMP $2000`).
+        // 1. 6Pack/G*P: stub at `$080D` runs `JMP $0865` at `$0811..=$0813`, which copies the `$0100`
+        //    depacker stub (`LDA #$EA; STA $2000; STA $2010; LDA #$10; STA $FA; LDA #$20; STA $FB;
+        //    JMP $2000`) from `$0880..=$0892` and jumps to `$0100`.
         let mut gp = sixpack_gp::build_fixture().to_vec();
         let base = 0x0801_usize;
         // Start address via SplitBytes ($084E/$0852) = $2000.

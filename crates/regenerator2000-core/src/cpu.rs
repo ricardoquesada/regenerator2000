@@ -1,8 +1,9 @@
 //! MOS 6502 and 6510 opcode table, addressing modes, and cross-reference classifications.
 //!
-//! Defines all 256 opcode bytes of the MOS 6502/6510 processor (both documented instructions
-//! and undocumented opcodes), their [`AddressingMode`] variants, instruction sizes, cycle counts,
-//! and memory access classifications ([`Opcode::xref_kind`]).
+//! Provides a 256-entry opcode table for the MOS 6502/6510 processor (covering all 151 documented
+//! instructions and 58 undocumented opcodes, with 47 unmapped slots as `None`), their
+//! [`AddressingMode`] variants, instruction sizes, cycle counts, and memory access classifications
+//! ([`Opcode::xref_kind`]).
 
 use crate::state::XRefKind;
 

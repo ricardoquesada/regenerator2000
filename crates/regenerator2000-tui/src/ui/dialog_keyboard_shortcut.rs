@@ -1,4 +1,4 @@
-//! Modal keyboard shortcuts reference dialog (`Help -> Keyboard Shortcuts` / `?`).
+//! Modal keyboard shortcuts reference dialog (`Help -> Keyboard Shortcuts`).
 //!
 //! Defines Layer 3 of the 4-layer keyboard shortcut architecture alongside live key routing,
 //! [`crate::ui::menu::MenuState::new`], and `docs/keyboard_shortcuts.md`.

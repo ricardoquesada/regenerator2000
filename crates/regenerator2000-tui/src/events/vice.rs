@@ -166,7 +166,7 @@ fn handle_vice_registers_get(msg: &ViceMessage, app_state: &mut AppState, ui_sta
 
     // Jump static disassembly cursor + scroll immediately only when PC maps unambiguously to a
     // single file offset (or Base Space). When 2+ non-isolated overlays claim `pc`, defer cursor
-    // and active gutter updates until `MEMORY_GET` (`request_id == 1`) delivers live RAM bytes.
+    // and active gutter updates until `MEMORY_GET` (`pending_live_memory_request_id`) delivers live RAM bytes.
     let pc_addr = Addr(pc);
     let candidates = app_state
         .address_map
@@ -318,7 +318,7 @@ fn handle_vice_memory_get(msg: &ViceMessage, app_state: &mut AppState, ui_state:
             app_state.vice_state.stack_memory = Some(resp.bytes);
         }
         3 => {
-            // I/O block snapshot ($D000–$DFFF)
+            // Hardware I/O register block snapshot ($D000–$DFFF C64/C128, $9000–$900F VIC-20, $FF00–$FF3F Plus/4)
             app_state.vice_state.io_memory = Some(resp.bytes);
         }
         4 => {

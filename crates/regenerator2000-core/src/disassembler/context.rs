@@ -51,7 +51,7 @@ pub struct DisassemblyContext<'app> {
 pub struct HandleArgs<'ctx> {
     /// Current byte offset within [`DisassemblyContext::data`].
     pub pc: usize,
-    /// Current 16-bit memory [`Addr`] (`origin + pc`).
+    /// Current effective 16-bit runtime [`Addr`] resolved via [`AddressMap`] for `pc`.
     pub address: Addr,
     /// Active assembler [`Formatter`] implementation.
     pub formatter: &'ctx dyn Formatter,

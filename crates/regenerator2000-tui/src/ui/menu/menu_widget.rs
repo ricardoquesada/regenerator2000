@@ -244,7 +244,7 @@ mod tests {
         ui_state.menu_area = Rect::new(0, 0, 80, 1);
         ui_state.status_bar_area = Rect::new(0, 23, 80, 1);
 
-        // Select "Edit" category (index 1, 39 items) and select the last item ("Document Settings", index 38)
+        // Select "Edit" category (index 1, 44 items) and select the last item ("Document Settings", index 43)
         ui_state.menu.active = true;
         ui_state.menu.selected_category = 1;
         let last_idx = ui_state.menu.categories[1].items.len() - 1;

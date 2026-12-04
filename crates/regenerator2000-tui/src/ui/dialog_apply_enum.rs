@@ -187,7 +187,7 @@ impl ApplyEnumDialog {
         );
         let block = widget::create_dialog_block(&title, theme);
 
-        // Dialog bounds (Centered, adapt size: Width = 50, Height = 15)
+        // Dialog bounds (Centered, adapt size: 50% width with min 60, min height 16)
         let area = utils::centered_rect_adaptive(50, 60, 0, 16, area);
         ui_state.active_dialog_area = area;
 

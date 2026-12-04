@@ -926,8 +926,8 @@ mod tests {
             .expect("initial Kitty render should emit transmission escape");
         let fg1 = buf1[(rx, ry)].fg;
 
-        // Changing origin directly (as Undo/Redo or MCP does) keeps the same $2000 bucket key
-        // prefix while differentiating cache_key by origin, re-encoding under `id1 ^ 1`.
+        // Changing origin directly (as Undo/Redo or MCP does) aligns slot 0 down to `$0000`
+        // (differentiating `cache_key` by origin and `bitmap_address`), re-encoding under `id1 ^ 1`.
         app_state.set_origin(Addr(0x1F50));
         let mut term2 = Terminal::new(TestBackend::new(80, 30)).expect("create term2");
         term2

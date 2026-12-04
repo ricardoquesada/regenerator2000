@@ -118,8 +118,8 @@ impl Formatter for Ca65Formatter {
                 // Only bytes `$20..=$5A` round-trip accurately:
                 // - `$20..=$40`: Space, digits, punctuation, and `@` match in ASCII and PETSCII.
                 // - `$41..=$5A`: Convert `A-Z` to `a-z` so `ca65` maps `a-z` back to `$41..=$5A`.
-                // Characters `$5B..=$5F` are remapped by the `ca65` C64 character set
-                // (for example, `_` -> `$A4` and `\` -> `$A9`) and must be emitted as raw bytes.
+                // Characters in `$5B..=$5F` include values remapped by the `ca65` C64 character set
+                // (for example, `_` -> `$A4` and `\` -> `$BF`) and are emitted as raw bytes.
                 TextFragment::Text(s) => {
                     for c in s.chars() {
                         let b = c as u8;

@@ -1,4 +1,4 @@
-//! Animated C64-themed About dialog with logo rendering and keyboard easter egg.
+//! Animated C64-themed About dialog with logo rendering and logo-click easter egg.
 
 use crate::events::AppEvent;
 use crate::state::AppState;

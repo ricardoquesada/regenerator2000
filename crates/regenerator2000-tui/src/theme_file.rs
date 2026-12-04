@@ -534,8 +534,8 @@ pub fn find_builtin_theme(name: &str) -> Option<Theme> {
     builtin_themes().iter().find(|t| t.name == name).cloned()
 }
 
-/// Return the display names of all built-in themes, in the order they are
-/// embedded.
+/// Return the display names of all built-in themes in a deterministic,
+/// user-friendly order.
 #[must_use]
 pub fn builtin_theme_names() -> Vec<String> {
     // Return names in a deterministic, user-friendly order.

@@ -600,7 +600,8 @@ pub enum ExportRow {
         /// Formatted origin directive string.
         directive: String,
     },
-    /// Physical storage `PreLabel` emitted immediately before a relocated region's pseudo-PC directive.
+    /// Physical storage `PreLabel` emitted at the start of an [`AddressRegion`](crate::state::AddressRegion)
+    /// (before a relocated region's pseudo-PC directive or a `NonAddressable` region's bytes).
     PreLabel {
         /// Region ID owning this `PreLabel`.
         region_id: RegionId,
@@ -3018,7 +3019,7 @@ mod tests {
 
         // 1. Two scopes defining local `"loop"` must each link to their own scope, without overwriting global `"loop"`.
         let mut state = AppState::new();
-        // $1000: NOP (global `loop`); Scope A [2..=6] (`$1002`: NOP; `$1003`: LDA _loop); Scope B [7..=9] (`$1007`: NOP; `$1008`: RTS)
+        // $1000: NOP (global `loop`); Scope A [2..=6] (`$1002`: NOP; `$1003`: LDA _loop); Scope B [7..=8] (`$1007`: NOP; `$1008`: RTS)
         let raw = vec![
             0xEA, 0xEA, // 0..2
             0xEA, 0xAD, 0x02, 0x10, 0x60, // 2..7: NOP, LDA $1002, RTS

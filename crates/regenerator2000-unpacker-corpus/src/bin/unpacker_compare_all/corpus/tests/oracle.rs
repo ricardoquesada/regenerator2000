@@ -6,7 +6,7 @@ use super::*;
 
 // ─────────────────────────────── helpers ───────────────────────────────
 
-/// Evaluates a single-field divergence where `unp64` covers
+/// Evaluates a divergence with the given `fields` where `unp64` covers
 /// `unp64_start..=unp64_end` and R2000 covers `r2000_start..=r2000_end`.
 fn eval_range_divergence(
     kind: DivergenceKind,

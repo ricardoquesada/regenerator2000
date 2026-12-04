@@ -1027,7 +1027,7 @@ pub fn active_pane_byte_offset_range(
 /// - Returns `None` for external equates, `$0000` preamble lines, splitters, scope delimiters
 ///   (`{` and `}`), and out-of-range addresses.
 /// - For collapsed blocks (`line.is_collapsed`), resolves the full block range from
-///   [`AppState::collapsed_blocks`] or [`AppState::block_range`].
+///   [`AppState::collapsed_blocks`] or [`AppState::block_range_at_offset`].
 /// - Clamps the end offset to `state.raw_data.len()`.
 #[must_use]
 pub fn line_byte_offset_range(state: &AppState, line: &DisassemblyLine) -> Option<Range<usize>> {

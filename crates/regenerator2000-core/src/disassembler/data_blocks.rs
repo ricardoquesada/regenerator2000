@@ -400,8 +400,9 @@ pub fn disassemble_addresses(
     }
 }
 
-/// Converts formatted text directives into [`DisassemblyLine`] items, attaching `bytes`,
-/// `label_name`, `side_comment`, and `line_comment` to the first byte-emitting directive row.
+/// Converts formatted text directives into [`DisassemblyLine`] items, attaching `bytes`
+/// (and `file_offset`) to every byte-emitting directive row and attaching `label_name`,
+/// `side_comment`, and `line_comment` to the first byte-emitting directive row.
 #[allow(clippy::too_many_arguments)]
 fn build_text_disassembly_lines(
     address: Addr,

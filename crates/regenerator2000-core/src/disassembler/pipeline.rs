@@ -1152,9 +1152,8 @@ mod tests {
         }
 
         // Layout:
-        // [0..6):   Base ($0801..=$0806): LDA $0809,X (BD 09 08) [PreLabel], LDA $0334 (AD 34 03) [ambiguous/pinned]
-        // [6..10):  R1 ($0334..=$0337, phys $0807, pre_label = "r1_src"): PETSCII "AB", 0x00 (BRK at end-1) -> wait:
-        //           let's put Code: [4C 00] (incomplete JMP straddling R1 end) or [EA, EA, EA, 00] (BRK at R1 end-1!)
+        // [0..6):   Base ($0801..=$0806): LDA $0807,X (BD 07 08) [PreLabel], LDA $0334 (AD 34 03) [ambiguous/pinned]
+        // [6..10):  R1 ($0334..=$0337, phys $0807, pre_label = "r1_src"): Code [EA, EA, EA, 00] (3x NOP + BRK at R1 end-1)
         // [10..12): R2 ($0334..=$0335): PETSCII "XY"
         // [12..15): R3 NonAddressable: raw bytes [0xDE, 0xAD, 0xBE] (marked BlockType::Code/ExternalFile to verify override!)
         let data = vec![

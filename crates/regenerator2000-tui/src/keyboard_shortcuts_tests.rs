@@ -1592,7 +1592,7 @@ fn test_disassembly_view_shortcuts() {
         "Backspace must navigate back to caller $0804"
     );
 
-    // Enter on JMP $0820 ($0807)
+    // Enter on JSR $0820 ($0807)
     h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0807));
     h.press(KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(
@@ -1719,7 +1719,7 @@ fn test_symbolic_offset_workflow_end_to_end() {
     let mut h = ShortcutTestHarness::new();
     h.set_pane(ActivePane::Disassembly);
 
-    // Prepare $0800..$080B:
+    // Prepare $0800..$080A:
     // $0800: STA $FC (85 FC)
     // $0802: LDA $081F,X (BD 1F 08)
     // $0805: RTS (60)
@@ -3133,7 +3133,7 @@ fn test_blocks_and_debugger_view_shortcuts() {
         start
     );
 
-    // 2. DebuggerView: `m` opens MemoryDumpAddressDialog, while Ctrl+m, Alt+m, and Alt+Enter do not.
+    // 2. DebuggerView: `m` opens PromptDialog (PromptMode::MemoryDumpAddress), while Ctrl+m, Alt+m, and Alt+Enter do not.
     h.set_pane(ActivePane::Debugger);
     h.press(KeyCode::Char('m'), KeyModifiers::CONTROL);
     assert!(
@@ -3198,7 +3198,7 @@ fn test_menu_and_dialog_navigation() {
     assert!(title.contains("About"));
     h.dismiss_dialog();
 
-    // Open menu with F10, navigate to Help -> Keyboard Shortcuts, and press Enter
+    // Open Help -> Keyboard Shortcuts directly with Alt+h, and press Enter
     h.press(KeyCode::Char('h'), KeyModifiers::ALT);
     assert!(h.ui_state.menu.active);
     assert_eq!(h.ui_state.menu.selected_category, 6);
@@ -3736,7 +3736,7 @@ fn test_address_region_dialog_shortcuts() {
     h.ui_state.cursor_index = r_start_idx;
     h.press(KeyCode::Char('V'), KeyModifiers::SHIFT);
     assert!(h.ui_state.is_visual_mode);
-    // Advance 3 lines down (offsets 0x10..=0x13: `A9 01` is 2 bytes at 0x10, then 0x12, 0x13).
+    // Advance 2 lines down to select 3 lines (offsets 0x10..=0x13: `A9 01` is 2 bytes at 0x10, then 0x12, 0x13).
     h.press(KeyCode::Down, KeyModifiers::NONE);
     h.press(KeyCode::Down, KeyModifiers::NONE);
     h.press(KeyCode::Char('R'), KeyModifiers::SHIFT);
@@ -3801,7 +3801,7 @@ fn test_address_region_dialog_shortcuts() {
         Some("stub_src")
     );
 
-    // 3. `o` on `LDA $0810,X` suggests PreLabel `"stub_src"` cleanly.
+    // 3. `o` on `LDA $080F,X` suggests PreLabel `"stub_src - 1"` cleanly.
     let copy_idx = h
         .core
         .state
