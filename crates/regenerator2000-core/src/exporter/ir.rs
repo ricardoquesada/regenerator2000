@@ -2501,6 +2501,16 @@ mod tests {
     fn test_external_file_does_not_swallow_region_end() {
         use crate::state::{AddressMap, AddressRegion};
 
+        struct ExternalFileSummary<'row> {
+            start_address: Addr,
+            end_address: Addr,
+            anchor: HtmlAnchor,
+            bin_filename: &'row str,
+            html_filename: &'row str,
+            raw_bytes: &'row [u8],
+            inner_rows: &'row [ExportRow],
+        }
+
         let mut state = AppState::new();
         state.set_origin(Addr(0x0801));
         // [0..2): Base ($0801..=$0802) NOP, RTS
@@ -2554,16 +2564,6 @@ mod tests {
             state.raw_data.len(),
         )
         .expect("valid address map");
-
-        struct ExternalFileSummary<'row> {
-            start_address: Addr,
-            end_address: Addr,
-            anchor: HtmlAnchor,
-            bin_filename: &'row str,
-            html_filename: &'row str,
-            raw_bytes: &'row [u8],
-            inner_rows: &'row [ExportRow],
-        }
 
         for &asm in Assembler::all() {
             let options = ExportOptions::for_assembler(&state, Path::new("overlay.asm"), asm);
@@ -2901,6 +2901,13 @@ mod tests {
     fn test_external_file_inside_relocated_region_stops_at_block_end() {
         use crate::state::{AddressMap, AddressRegion};
 
+        struct ExternalFileExtract<'row> {
+            start_address: Addr,
+            end_address: Addr,
+            bin_filename: &'row str,
+            raw_bytes: &'row [u8],
+        }
+
         let mut state = AppState::new();
         state
             .load_binary(Addr(0x0800), vec![0xEA, 0xEA, 0x11, 0x22, 0x33, 0x44])
@@ -2931,13 +2938,6 @@ mod tests {
         )
         .expect("valid address map");
         state.perform_analysis();
-
-        struct ExternalFileExtract<'row> {
-            start_address: Addr,
-            end_address: Addr,
-            bin_filename: &'row str,
-            raw_bytes: &'row [u8],
-        }
 
         let options =
             ExportOptions::for_assembler(&state, Path::new("test.asm"), Assembler::Tass64);

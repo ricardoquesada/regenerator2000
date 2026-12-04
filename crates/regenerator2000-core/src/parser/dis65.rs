@@ -88,6 +88,22 @@ impl Dis65Project {
     /// of strictly disjoint [`AddressRegion`] intervals over `0..raw_data_len`.
     #[must_use]
     pub fn to_address_map(&self, raw_data_len: usize) -> AddressMap {
+        #[derive(Clone, Copy)]
+        enum FrameKind {
+            Relocated { base_addr: Addr },
+            NonAddressable,
+        }
+
+        #[derive(Clone)]
+        struct Frame {
+            start: usize,
+            end: usize,
+            kind: FrameKind,
+            pre_label: Option<String>,
+            disallow_inward: bool,
+            disallow_outward: bool,
+        }
+
         // Select `base_origin` from the first addressable root entry within `0..raw_data_len`
         // (skipping leading `NonAddressable` sentinels, `IsRelative` entries, and zero-length
         // entries), falling back to the first valid non-relative entry if none lies in bounds.
@@ -117,22 +133,6 @@ impl Dis65Project {
 
         if raw_data_len == 0 || self.address_map.is_empty() {
             return AddressMap::new(base_origin);
-        }
-
-        #[derive(Clone, Copy)]
-        enum FrameKind {
-            Relocated { base_addr: Addr },
-            NonAddressable,
-        }
-
-        #[derive(Clone)]
-        struct Frame {
-            start: usize,
-            end: usize,
-            kind: FrameKind,
-            pre_label: Option<String>,
-            disallow_inward: bool,
-            disallow_outward: bool,
         }
 
         let mut active: Vec<Frame> = Vec::new();

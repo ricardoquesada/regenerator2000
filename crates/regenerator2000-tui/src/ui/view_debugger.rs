@@ -19,6 +19,8 @@ pub struct DebuggerView;
 
 impl Widget for DebuggerView {
     fn render(&self, f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &mut UIState) {
+        const LIVE_PANEL_HEIGHT: u16 = 12; // rows reserved for live panel
+
         let is_active = ui_state.active_pane == ActivePane::Debugger;
         let theme = &ui_state.theme;
 
@@ -79,7 +81,6 @@ impl Widget for DebuggerView {
         };
 
         // ---- Live Disassembly Panel (if connected and we have memory) ----
-        const LIVE_PANEL_HEIGHT: u16 = 12; // rows reserved for live panel
         let (status_area, live_area, debugger_area) = if vs.live_memory.is_some() && vs.connected {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)

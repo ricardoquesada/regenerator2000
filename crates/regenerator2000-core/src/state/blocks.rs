@@ -510,6 +510,18 @@ impl AppState {
         xrefs: ExternalXRefs,
         formatter: &dyn Formatter,
     ) -> Vec<ExternalLabelLine> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ExtGroup {
+            ZpField,
+            ZpAbs,
+            ZpPtr,
+            Field,
+            Abs,
+            Ptr,
+            ExtJump,
+            Other,
+        }
+
         let mut candidates: Vec<(Location, Addr, LabelType, &String)> = Vec::new();
 
         for (&loc, labels) in &self.labels {
@@ -543,18 +555,6 @@ impl AppState {
 
         // Determine which prefix types are actually present among external labels,
         // then build a merged flat list sorted by address.
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum ExtGroup {
-            ZpField,
-            ZpAbs,
-            ZpPtr,
-            Field,
-            Abs,
-            Ptr,
-            ExtJump,
-            Other,
-        }
-
         let mut flat: Vec<(Location, u16, &String, ExtGroup, bool)> = Vec::new(); // (loc, addr, name, group, is_zp)
         for (loc, addr, l_type, name) in all_externals {
             let (group, is_zp) = match l_type {

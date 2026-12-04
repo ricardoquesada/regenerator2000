@@ -1201,6 +1201,18 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
             Ok(json!({ "content": [{ "type": "text", "text": msg }] }))
         }
         ResolvedSymbolicScope::Address => {
+            struct SymbolicTargetItem {
+                loc: Location,
+                addr: Addr,
+                current_scope: Option<OffsetSpan>,
+                is_zp: bool,
+            }
+            struct TargetOffsetRequest {
+                addr: Addr,
+                site_off: Option<usize>,
+                is_zp: bool,
+            }
+
             let clear_direct_start = spec.is_clear
                 && target_span.is_single()
                 && single_loc.is_some_and(|loc| {
@@ -1227,17 +1239,6 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
                     }
                 });
 
-            struct SymbolicTargetItem {
-                loc: Location,
-                addr: Addr,
-                current_scope: Option<OffsetSpan>,
-                is_zp: bool,
-            }
-            struct TargetOffsetRequest {
-                addr: Addr,
-                site_off: Option<usize>,
-                is_zp: bool,
-            }
             let (items, site_locs): (Vec<SymbolicTargetItem>, Vec<Location>) = if !extracted_targets
                 .is_empty()
                 && !clear_direct_start
@@ -2221,17 +2222,17 @@ fn parse_optional_bool_arg(args: &Value, key: &str) -> Result<Option<bool>, McpE
 /// Returns [`McpError`] (`-32602`) on invalid arguments, missing offsets/origin, validation errors,
 /// pre-label collisions, or external-space migration conflicts.
 fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpError> {
-    let region_id_opt = parse_optional_region_id_arg(args, "region_id")?;
-    let existing = match region_id_opt {
-        Some(rid) => Some(validate_region_exists(app_state, rid)?.clone()),
-        None => None,
-    };
-
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum ParsedRegionKind {
         Relocated,
         NonAddressable,
     }
+
+    let region_id_opt = parse_optional_region_id_arg(args, "region_id")?;
+    let existing = match region_id_opt {
+        Some(rid) => Some(validate_region_exists(app_state, rid)?.clone()),
+        None => None,
+    };
 
     let start_off_opt = parse_optional_usize_arg(args, "start_offset")?;
     let end_off_opt = parse_optional_usize_arg(args, "end_offset")?;

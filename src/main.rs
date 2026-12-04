@@ -1,37 +1,48 @@
+//! Regenerator 2000 CLI and terminal UI entry point.
+
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use regenerator2000_core::Core;
+use anyhow::{Context, Result};
+use clap::{CommandFactory, FromArgMatches, Parser};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use regenerator2000_core::config::SystemConfig;
 use regenerator2000_core::parser::crt::{self, CartridgeLoadSource};
-use regenerator2000_core::state::AppState;
-use regenerator2000_tui::events;
-use regenerator2000_tui::terminal_graphics::Picker;
+use regenerator2000_core::parser::d64::{self, D64FileEntry};
+use regenerator2000_core::parser::t64::{self, T64Entry};
+use regenerator2000_core::state::{AppState, Assembler, InitialLoad};
+use regenerator2000_core::view_state::CoreViewState;
+use regenerator2000_core::{Core, Result as CoreResult, assets, exporter, mcp};
+use regenerator2000_tui::events::{self, AppEvent};
+use regenerator2000_tui::terminal_graphics::{self, Picker};
+use regenerator2000_tui::theme::Theme;
+use regenerator2000_tui::theme_file;
+use regenerator2000_tui::ui::dialog_container_picker::ContainerPickerDialog;
 use regenerator2000_tui::ui::dialog_crt_picker::CrtBankPickerDialog;
 use regenerator2000_tui::ui_state::UIState;
-
-use anyhow::{Context, Result};
-use crossterm::{
-    event::{
-        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-    },
-    execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-};
-use ratatui::{Terminal, backend::CrosstermBackend};
 use reqwest::Client;
 use serde_json::Value;
+use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
 use std::cmp::Ordering;
 use std::env;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::panic;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::Duration;
-
-use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
-
-use clap::Parser;
+use tokio::runtime::Runtime;
 
 /// An interactive disassembler for the MOS 6502, focused on Commodore 8-bit computers.
 #[derive(Parser)]
@@ -145,7 +156,7 @@ fn build_logger_config() -> Config {
 /// which emits a `log::debug!` on every executed 6502 instruction) short-circuit at
 /// the inline `log::max_level()` check without formatting strings or locking the log file.
 fn init_logging() -> Result<()> {
-    let log_path = std::env::temp_dir().join("regenerator2000.log");
+    let log_path = env::temp_dir().join("regenerator2000.log");
     let _ = WriteLogger::init(
         LevelFilter::Info,
         build_logger_config(),
@@ -169,20 +180,20 @@ fn validate_headless_mode(file_str: &str) {
         eprintln!("File provided: {file_str}");
         eprintln!("Reason: Other formats require interactive UI for configuration");
         eprintln!("Solution: Load file in UI mode, configure, then save as .regen2000proj");
-        std::process::exit(1);
+        process::exit(1);
     }
 }
 
 /// Parse an assembler name string into the corresponding `Assembler` enum variant.
-fn parse_assembler_name(name: &str) -> regenerator2000_core::state::Assembler {
+fn parse_assembler_name(name: &str) -> Assembler {
     match name.to_ascii_lowercase().as_str() {
-        "64tass" | "tass64" | "tass" => regenerator2000_core::state::Assembler::Tass64,
-        "acme" => regenerator2000_core::state::Assembler::Acme,
-        "ca65" | "cc65" => regenerator2000_core::state::Assembler::Ca65,
-        "kick" | "kickassembler" | "kickasm" => regenerator2000_core::state::Assembler::Kick,
+        "64tass" | "tass64" | "tass" => Assembler::Tass64,
+        "acme" => Assembler::Acme,
+        "ca65" | "cc65" => Assembler::Ca65,
+        "kick" | "kickassembler" | "kickasm" => Assembler::Kick,
         _ => {
             eprintln!("Error: Unknown assembler '{name}'. Valid values: 64tass, acme, ca65, kick");
-            std::process::exit(1);
+            process::exit(1);
         }
     }
 }
@@ -192,18 +203,10 @@ fn parse_assembler_name(name: &str) -> regenerator2000_core::state::Assembler {
 // ---------------------------------------------------------------------------
 
 /// Parsed data from a disk image (D64/D71/D81).
-type DiskImageData = (
-    Vec<regenerator2000_core::parser::d64::D64FileEntry>,
-    Vec<u8>,
-    PathBuf,
-);
+type DiskImageData = (Vec<D64FileEntry>, Vec<u8>, PathBuf);
 
 /// Parsed data from a tape image (T64).
-type TapeImageData = (
-    Vec<regenerator2000_core::parser::t64::T64Entry>,
-    Vec<u8>,
-    PathBuf,
-);
+type TapeImageData = (Vec<T64Entry>, Vec<u8>, PathBuf);
 
 /// Parsed data from a cartridge image (CRT or magic-verified PRG-headed cartridge).
 type CartImageData = (CartridgeLoadSource, PathBuf);
@@ -212,13 +215,13 @@ type CartImageData = (CartridgeLoadSource, PathBuf);
 /// messages printed to stderr). In headless mode, errors cause `exit(1)`.
 fn load_disk_image(file_str: &str, headless: bool) -> Option<DiskImageData> {
     let path = PathBuf::from(file_str);
-    match std::fs::read(&path) {
-        Ok(data) => match regenerator2000_core::parser::d64::parse_d64_directory(&data) {
+    match fs::read(&path) {
+        Ok(data) => match d64::parse_d64_directory(&data) {
             Ok(files) => Some((files, data, path)),
             Err(e) => {
                 eprintln!("Error parsing D64/D71/D81 file: {e}");
                 if headless {
-                    std::process::exit(1);
+                    process::exit(1);
                 }
                 None
             }
@@ -226,7 +229,7 @@ fn load_disk_image(file_str: &str, headless: bool) -> Option<DiskImageData> {
         Err(e) => {
             eprintln!("Error reading file: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
             None
         }
@@ -236,13 +239,13 @@ fn load_disk_image(file_str: &str, headless: bool) -> Option<DiskImageData> {
 /// Load and parse a T64 tape image.
 fn load_tape_image(file_str: &str, headless: bool) -> Option<TapeImageData> {
     let path = PathBuf::from(file_str);
-    match std::fs::read(&path) {
-        Ok(data) => match regenerator2000_core::parser::t64::parse_t64_directory(&data) {
+    match fs::read(&path) {
+        Ok(data) => match t64::parse_t64_directory(&data) {
             Ok(files) => Some((files, data, path)),
             Err(e) => {
                 eprintln!("Error parsing T64 file: {e}");
                 if headless {
-                    std::process::exit(1);
+                    process::exit(1);
                 }
                 None
             }
@@ -250,7 +253,7 @@ fn load_tape_image(file_str: &str, headless: bool) -> Option<TapeImageData> {
         Err(e) => {
             eprintln!("Error reading file: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
             None
         }
@@ -260,13 +263,13 @@ fn load_tape_image(file_str: &str, headless: bool) -> Option<TapeImageData> {
 /// Load and parse a `.crt` container or magic-verified PRG-headed cartridge image.
 fn load_cart_image(file_str: &str, headless: bool) -> Option<CartImageData> {
     let path = PathBuf::from(file_str);
-    match std::fs::read(&path) {
+    match fs::read(&path) {
         Ok(data) => match crt::parse_crt_or_prg_cartridge(&data) {
             Ok(source) => Some((source, path)),
             Err(e) => {
                 eprintln!("Error parsing CRT file: {e}");
                 if headless {
-                    std::process::exit(1);
+                    process::exit(1);
                 }
                 None
             }
@@ -274,7 +277,7 @@ fn load_cart_image(file_str: &str, headless: bool) -> Option<CartImageData> {
         Err(e) => {
             eprintln!("Error reading file: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
             None
         }
@@ -296,7 +299,7 @@ fn import_labels(app_state: &mut AppState, lbl_path: String, headless: bool, mcp
         Err(e) => {
             eprintln!("Error importing labels: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     }
@@ -314,7 +317,7 @@ fn export_labels(app_state: &mut AppState, path_str: String, headless: bool, mcp
         Err(e) => {
             eprintln!("Error exporting labels: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     }
@@ -323,7 +326,7 @@ fn export_labels(app_state: &mut AppState, path_str: String, headless: bool, mcp
 /// Export assembly source from `app_state` to a file.
 fn export_assembly(app_state: &AppState, path_str: String, headless: bool, mcp_server: bool) {
     let path = PathBuf::from(path_str);
-    match regenerator2000_core::exporter::export_asm(app_state, &path) {
+    match exporter::export_asm(app_state, &path) {
         Ok(()) => {
             if headless && !mcp_server {
                 println!("Assembly exported to {path:?}");
@@ -332,7 +335,7 @@ fn export_assembly(app_state: &AppState, path_str: String, headless: bool, mcp_s
         Err(e) => {
             eprintln!("Error exporting assembly: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     }
@@ -341,7 +344,7 @@ fn export_assembly(app_state: &AppState, path_str: String, headless: bool, mcp_s
 /// Export HTML from `app_state` to a file.
 fn export_html(app_state: &AppState, path_str: String, headless: bool, mcp_server: bool) {
     let path = PathBuf::from(path_str);
-    match regenerator2000_core::exporter::export_html(app_state, &path) {
+    match exporter::export_html(app_state, &path) {
         Ok(()) => {
             if headless && !mcp_server {
                 println!("HTML exported to {path:?}");
@@ -350,7 +353,7 @@ fn export_html(app_state: &AppState, path_str: String, headless: bool, mcp_serve
         Err(e) => {
             eprintln!("Error exporting HTML: {e}");
             if headless {
-                std::process::exit(1);
+                process::exit(1);
             }
         }
     }
@@ -364,34 +367,28 @@ fn export_html(app_state: &AppState, path_str: String, headless: bool, mcp_serve
 fn run_verify(app_state: &AppState) -> Result<()> {
     println!("\nRoundtrip Export Verification");
     println!("=============================");
-    let results = regenerator2000_core::exporter::verify_all_assemblers(app_state);
+    let results = exporter::verify_all_assemblers(app_state);
     let mut all_passed = true;
     let mut any_ran = false;
     for r in &results {
         println!("{r}");
         if r.success {
             any_ran = true;
-        } else {
+        } else if !r.message.contains("not found in PATH") {
             // "not found in PATH" means the assembler simply isn't installed — not a failure
-            if !r.message.contains("not found in PATH") {
-                all_passed = false;
-            }
-            if r.message.contains("not found in PATH") {
-                // skipped
-            } else {
-                any_ran = true;
-            }
+            all_passed = false;
+            any_ran = true;
         }
     }
     if !any_ran {
         eprintln!("\nNo assemblers found — install at least one to verify.");
-        std::process::exit(1);
+        process::exit(1);
     }
     if all_passed {
         println!("\n✓ All roundtrip verifications passed.");
     } else {
         eprintln!("\n✗ Some roundtrip verifications failed.");
-        std::process::exit(1);
+        process::exit(1);
     }
     Ok(())
 }
@@ -403,29 +400,24 @@ fn run_verify(app_state: &AppState) -> Result<()> {
 /// Run the MCP server in headless mode (stdio or HTTP, no TUI).
 fn run_headless_mcp(mut app_state: AppState, use_stdio: bool) -> Result<()> {
     if use_stdio {
-        let _theme = regenerator2000_tui::theme::Theme::from_name(&app_state.system_config.theme);
-        let view_state = regenerator2000_core::view_state::CoreViewState::new();
-        regenerator2000_core::mcp::stdio::run_headless_stdio_loop(app_state, view_state);
+        let _theme = Theme::from_name(&app_state.system_config.theme);
+        let view_state = CoreViewState::new();
+        mcp::stdio::run_headless_stdio_loop(app_state, view_state);
     } else {
-        let mut view_state = regenerator2000_core::view_state::CoreViewState::new();
+        let mut view_state = CoreViewState::new();
         let (mcp_req_tx, mut mcp_req_rx) = tokio::sync::mpsc::channel(100);
 
-        let rt = tokio::runtime::Runtime::new()?;
+        let rt = Runtime::new()?;
         rt.block_on(async {
             tokio::spawn(async move {
-                if let Err(e) = regenerator2000_core::mcp::http::run_server(3000, mcp_req_tx).await
-                {
+                if let Err(e) = mcp::http::run_server(3000, mcp_req_tx).await {
                     eprintln!("Failed to start MCP server: {e}");
-                    std::process::exit(1);
+                    process::exit(1);
                 }
             });
 
             while let Some(req) = mcp_req_rx.recv().await {
-                let response = regenerator2000_core::mcp::handler::handle_request(
-                    &req,
-                    &mut app_state,
-                    &mut view_state,
-                );
+                let response = mcp::handler::handle_request(&req, &mut app_state, &mut view_state);
                 let _ = req.response_sender.send(response);
             }
         });
@@ -487,7 +479,7 @@ fn setup_terminal() -> Result<TerminalSetup> {
 
     // Probe graphics capabilities and cell pixel size before enabling mouse capture,
     // keyboard flags, or the input thread so unsolicited escapes cannot interrupt parsing.
-    let picker = regenerator2000_tui::terminal_graphics::probe_terminal_picker();
+    let picker = terminal_graphics::probe_terminal_picker();
 
     // Enable mouse capture after probing so SGR mouse motion cannot interrupt `cap_parser`.
     execute!(stdout, EnableMouseCapture)?;
@@ -538,16 +530,10 @@ fn open_image_picker_dialog(
     cart_image_data: Option<CartImageData>,
 ) {
     if let Some((files, disk_data, disk_path)) = disk_image_data {
-        let dialog =
-            regenerator2000_tui::ui::dialog_container_picker::ContainerPickerDialog::new_d64(
-                files, disk_data, disk_path,
-            );
+        let dialog = ContainerPickerDialog::new_d64(files, disk_data, disk_path);
         ui_state.active_dialog = Some(Box::new(dialog));
     } else if let Some((files, tape_data, tape_path)) = tape_image_data {
-        let dialog =
-            regenerator2000_tui::ui::dialog_container_picker::ContainerPickerDialog::new_t64(
-                files, tape_data, tape_path,
-            );
+        let dialog = ContainerPickerDialog::new_t64(files, tape_data, tape_path);
         ui_state.active_dialog = Some(Box::new(dialog));
     } else if let Some((cart_source, path)) = cart_image_data {
         let load_result = match cart_source {
@@ -588,10 +574,8 @@ fn open_image_picker_dialog(
 /// restoring the session or setting an error status message.
 fn apply_initial_load_result(
     ui_state: &mut UIState,
-    core: &mut regenerator2000_core::Core,
-    initial_load_result: Option<
-        regenerator2000_core::Result<regenerator2000_core::state::InitialLoad>,
-    >,
+    core: &mut Core,
+    initial_load_result: Option<CoreResult<InitialLoad>>,
     file_was_specified: bool,
 ) {
     if let Some(result) = initial_load_result {
@@ -621,11 +605,11 @@ fn apply_initial_load_result(
 // ---------------------------------------------------------------------------
 
 /// Spawn the TUI input reader thread.
-fn spawn_input_thread(event_tx: &std::sync::mpsc::Sender<events::AppEvent>) {
+fn spawn_input_thread(event_tx: &Sender<AppEvent>) {
     let tui_tx = event_tx.clone();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         while let Ok(event) = crossterm::event::read() {
-            if tui_tx.send(events::AppEvent::Crossterm(event)).is_err() {
+            if tui_tx.send(AppEvent::Crossterm(event)).is_err() {
                 break;
             }
         }
@@ -633,15 +617,15 @@ fn spawn_input_thread(event_tx: &std::sync::mpsc::Sender<events::AppEvent>) {
 }
 
 /// Spawn the version-update check thread (async HTTP call).
-fn spawn_update_check(event_tx: &std::sync::mpsc::Sender<events::AppEvent>) {
+fn spawn_update_check(event_tx: &Sender<AppEvent>) {
     let update_tx = event_tx.clone();
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Runtime::new() else {
+    thread::spawn(move || {
+        let Ok(rt) = Runtime::new() else {
             return;
         };
         rt.block_on(async {
             if let Some(version) = check_for_new_version().await {
-                let _ = update_tx.send(events::AppEvent::UpdateAvailable(version));
+                let _ = update_tx.send(AppEvent::UpdateAvailable(version));
             }
         });
     });
@@ -652,7 +636,7 @@ fn connect_vice(
     app_state: &mut AppState,
     ui_state: &mut UIState,
     vice_addr: &str,
-    event_tx: &std::sync::mpsc::Sender<events::AppEvent>,
+    event_tx: &Sender<AppEvent>,
 ) {
     match events::connect_vice_client(app_state, vice_addr, event_tx) {
         Ok(()) => {
@@ -878,7 +862,7 @@ fn is_newer_version(current: &str, remote: &str) -> bool {
 fn main() -> Result<()> {
     init_logging()?;
 
-    let config_dir_display = regenerator2000_core::assets::user_config_systems_dir().map_or_else(
+    let config_dir_display = assets::user_config_systems_dir().map_or_else(
         || "(could not determine)".to_string(),
         |p| p.display().to_string(),
     );
@@ -886,10 +870,10 @@ fn main() -> Result<()> {
         "Supported file types: .prg, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj\n\nConfig directory: {config_dir_display}"
     );
 
-    let matches = <Cli as clap::CommandFactory>::command()
+    let matches = <Cli as CommandFactory>::command()
         .after_help(after_help)
         .get_matches();
-    let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
+    let cli = match <Cli as FromArgMatches>::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
@@ -905,9 +889,9 @@ fn main() -> Result<()> {
     // Handle --dump-system-config-files early: write files and exit
     if let Some(dest) = cli.dump_system_config_files {
         let dest_path = PathBuf::from(&dest);
-        if let Err(e) = regenerator2000_core::assets::dump_system_config_files(&dest_path) {
+        if let Err(e) = assets::dump_system_config_files(&dest_path) {
             eprintln!("Error: {e}");
-            std::process::exit(1);
+            process::exit(1);
         }
         return Ok(());
     }
@@ -915,9 +899,9 @@ fn main() -> Result<()> {
     // Handle --dump-theme-files early: write files and exit
     if let Some(dest) = cli.dump_theme_files {
         let dest_path = PathBuf::from(&dest);
-        if let Err(e) = regenerator2000_tui::theme_file::dump_theme_files(&dest_path) {
+        if let Err(e) = theme_file::dump_theme_files(&dest_path) {
             eprintln!("Error: {e}");
-            std::process::exit(1);
+            process::exit(1);
         }
         return Ok(());
     }
@@ -925,9 +909,9 @@ fn main() -> Result<()> {
     // Handle --dump-enum-files early: write files and exit
     if let Some(dest) = cli.dump_enum_files {
         let dest_path = PathBuf::from(&dest);
-        if let Err(e) = regenerator2000_core::assets::dump_enum_files(&dest_path) {
+        if let Err(e) = assets::dump_enum_files(&dest_path) {
             eprintln!("Error: {e}");
-            std::process::exit(1);
+            process::exit(1);
         }
         return Ok(());
     }
@@ -942,17 +926,17 @@ fn main() -> Result<()> {
     }
 
     // Create Core and load the real system config from disk
-    let mut core = regenerator2000_core::Core::new();
-    core.state.system_config = regenerator2000_core::config::SystemConfig::load();
+    let mut core = Core::new();
+    core.state.system_config = SystemConfig::load();
     if headless {
         core.state.system_config.config_path_override =
-            Some(std::env::temp_dir().join("regenerator2000_headless_config.toml"));
+            Some(env::temp_dir().join("regenerator2000_headless_config.toml"));
     }
 
     // Load built-in and global enums
-    core.state.builtin_enums = regenerator2000_core::assets::load_builtin_enums();
-    if let Some(dir) = regenerator2000_core::assets::user_config_enums_dir() {
-        core.state.user_global_enums = regenerator2000_core::assets::load_global_enums(&dir);
+    core.state.builtin_enums = assets::load_builtin_enums();
+    if let Some(dir) = assets::user_config_enums_dir() {
+        core.state.user_global_enums = assets::load_global_enums(&dir);
     }
 
     // 1. Load file / project based on detected file type
@@ -983,7 +967,7 @@ fn main() -> Result<()> {
                 if let Some(Err(e)) = &initial_load_result {
                     eprintln!("Error loading file: {e}");
                     if headless || file_to_load.is_some() {
-                        std::process::exit(1);
+                        process::exit(1);
                     }
                 }
             }
@@ -1050,7 +1034,7 @@ fn main() -> Result<()> {
         keyboard_enhancement_result,
     } = setup_terminal()?;
 
-    let theme = regenerator2000_tui::theme::Theme::from_name(&core.state.system_config.theme);
+    let theme = Theme::from_name(&core.state.system_config.theme);
     let mut ui_state = UIState::new(theme);
     // Replace the headless Halfblocks picker with the probed interactive terminal picker.
     ui_state.picker = Some(picker);
@@ -1078,7 +1062,7 @@ fn main() -> Result<()> {
     );
 
     // Unified Event Channel
-    let (event_tx, event_rx) = std::sync::mpsc::channel::<events::AppEvent>();
+    let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
 
     // Spawn background threads
     spawn_input_thread(&event_tx);
@@ -1088,7 +1072,7 @@ fn main() -> Result<()> {
     }
 
     if mcp_server {
-        let _ = event_tx.send(events::AppEvent::McpStartRequested);
+        let _ = event_tx.send(AppEvent::McpStartRequested);
     }
 
     // Auto-connect to VICE if --vice flag provided
@@ -1112,14 +1096,22 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use log::Log;
+    use log::{Level, Log, Metadata, Record};
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell;
+    use regenerator2000_core::parser::cartridge::ImportProfile;
+    use regenerator2000_core::parser::crt::{CrtChip, CrtHeader, CrtMachine};
+    use regenerator2000_core::state::{Addr, System};
     use std::sync::{Arc, Mutex};
 
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);
 
     impl io::Write for SharedBuf {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            self.0
+                .lock()
+                .expect("lock log buffer")
+                .extend_from_slice(buf);
             Ok(buf.len())
         }
 
@@ -1139,51 +1131,43 @@ mod tests {
             SharedBuf(Arc::clone(&sink)),
         );
 
-        let mos_debug = log::Metadata::builder()
-            .level(log::Level::Debug)
+        let mos_debug = Metadata::builder()
+            .level(Level::Debug)
             .target("mos6502::cpu")
             .build();
         assert!(!logger.enabled(&mos_debug));
 
         // Even at Info level, records from `mos6502::*` are filtered out by `build_logger_config()`.
         logger.log(
-            &log::Record::builder()
+            &Record::builder()
                 .metadata(
-                    log::Metadata::builder()
-                        .level(log::Level::Info)
+                    Metadata::builder()
+                        .level(Level::Info)
                         .target("mos6502::cpu")
                         .build(),
                 )
                 .args(format_args!("load A immediate: 32"))
                 .build(),
         );
-        assert!(sink.lock().unwrap().is_empty());
+        assert!(sink.lock().expect("lock log buffer").is_empty());
 
         // Application Info records are written as expected.
         logger.log(
-            &log::Record::builder()
+            &Record::builder()
                 .metadata(
-                    log::Metadata::builder()
-                        .level(log::Level::Info)
+                    Metadata::builder()
+                        .level(Level::Info)
                         .target("regenerator2000")
                         .build(),
                 )
                 .args(format_args!("Regenerator 2000 started"))
                 .build(),
         );
-        assert!(!sink.lock().unwrap().is_empty());
+        assert!(!sink.lock().expect("lock log buffer").is_empty());
     }
 
     #[test]
     fn main_open_image_picker_single_view_crt_syncs_core_view() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use ratatui::buffer::Cell;
-        use regenerator2000_core::parser::cartridge::ImportProfile;
-        use regenerator2000_core::state::Addr;
-        use regenerator2000_tui::theme::Theme;
-        use std::fs;
-
         let frogger_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/6502/c64_frogger.crt");
         let frogger_bytes = fs::read(&frogger_path).expect("read c64_frogger.crt");
         let frogger_source =
@@ -1231,12 +1215,6 @@ mod tests {
 
     #[test]
     fn main_open_image_picker_multi_view_crt_pushes_picker() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use ratatui::buffer::Cell;
-        use regenerator2000_core::parser::crt::{CrtChip, CrtHeader, CrtMachine};
-        use regenerator2000_tui::theme::Theme;
-
         let mut romh = vec![0x00; 0x2000];
         romh[0x0100] = 0x78;
         romh[0x0101] = 0x60;
@@ -1318,15 +1296,6 @@ mod tests {
 
     #[test]
     fn main_open_image_picker_prg_headed_vic20_crt_syncs_core_view_and_rejects_corrupt() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use ratatui::buffer::Cell;
-        use regenerator2000_core::parser::cartridge::ImportProfile;
-        use regenerator2000_core::state::{Addr, System};
-        use regenerator2000_tui::theme::Theme;
-        use std::fs;
-        use std::process;
-
         let omega_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/6502/vic20_omega_race_cart_generic_a000.crt");
         let omega_str = omega_path.to_str().expect("UTF-8 fixture path");

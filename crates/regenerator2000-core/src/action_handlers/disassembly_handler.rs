@@ -4363,7 +4363,7 @@ mod tests {
             radix: OffsetRadix::Decimal,
         };
         core.state.annotations.update(Location::Offset(0), |e| {
-            e.operand_offset = Some(legacy_non_zp)
+            e.operand_offset = Some(legacy_non_zp);
         });
         assert_eq!(
             core.state.suggest_symbolic_offset(

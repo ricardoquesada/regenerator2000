@@ -3292,26 +3292,6 @@ mod tests {
     /// only when `pc` equals the exact target (`known_entry.unwrap_or(ret_addr)`).
     #[test]
     fn engine_exact_return_stops_only_at_exact_address() {
-        // Stage 2 at `STAGE2_ADDR` (`$0340`):
-        // 1. Writes a post-processing subroutine at `$3000..=$3005`:
-        //      LDA #$42 ; STA $2000 ; RTS
-        // 2. Writes initial unpacked byte at `$2001`:
-        //      60 (`RTS`)
-        // 3. Calls `JSR $3000` (which is >= `ret_addr` and outside `[load_addr, load_end)`),
-        //    then executes `JMP $2000`.
-        let stage2: [u8; 39] = [
-            0xA9, 0xA9, 0x8D, 0x00, 0x30, // mem[$3000] = $A9 (LDA #imm)
-            0xA9, 0x42, 0x8D, 0x01, 0x30, // mem[$3001] = $42
-            0xA9, 0x8D, 0x8D, 0x02, 0x30, // mem[$3002] = $8D (STA abs)
-            0xA9, 0x00, 0x8D, 0x03, 0x30, // mem[$3003] = $00
-            0xA9, 0x20, 0x8D, 0x04, 0x30, // mem[$3004] = $20
-            0xA9, 0x60, 0x8D, 0x05, 0x30, // mem[$3005] = $60 (RTS)
-            0x8D, 0x01, 0x20, //             mem[$2001] = $60 (RTS)
-            0x20, 0x00, 0x30, //             JSR $3000
-            0x4C, 0x00, 0x20, //             JMP $2000
-        ];
-        let raw = sys_program(&stage1_installing(&stage2));
-
         static NON_EXACT_SPEC: PackerSpec = PackerSpec {
             id: "test_non_exact_return",
             name: "TestNonExactReturn",
@@ -3381,6 +3361,26 @@ mod tests {
             fixture_load_addr: SYS_ENTRY,
         };
 
+        // Stage 2 at `STAGE2_ADDR` (`$0340`):
+        // 1. Writes a post-processing subroutine at `$3000..=$3005`:
+        //      LDA #$42 ; STA $2000 ; RTS
+        // 2. Writes initial unpacked byte at `$2001`:
+        //      60 (`RTS`)
+        // 3. Calls `JSR $3000` (which is >= `ret_addr` and outside `[load_addr, load_end)`),
+        //    then executes `JMP $2000`.
+        let stage2: [u8; 39] = [
+            0xA9, 0xA9, 0x8D, 0x00, 0x30, // mem[$3000] = $A9 (LDA #imm)
+            0xA9, 0x42, 0x8D, 0x01, 0x30, // mem[$3001] = $42
+            0xA9, 0x8D, 0x8D, 0x02, 0x30, // mem[$3002] = $8D (STA abs)
+            0xA9, 0x00, 0x8D, 0x03, 0x30, // mem[$3003] = $00
+            0xA9, 0x20, 0x8D, 0x04, 0x30, // mem[$3004] = $20
+            0xA9, 0x60, 0x8D, 0x05, 0x30, // mem[$3005] = $60 (RTS)
+            0x8D, 0x01, 0x20, //             mem[$2001] = $60 (RTS)
+            0x20, 0x00, 0x30, //             JSR $3000
+            0x4C, 0x00, 0x20, //             JMP $2000
+        ];
+        let raw = sys_program(&stage1_installing(&stage2));
+
         let cfg = budget(SMALL_BUDGET);
 
         // 1. Without `exact_return`, `JSR $3000` exits immediately on entering written code at `$3000`,
@@ -3440,18 +3440,6 @@ mod tests {
     /// where applicable) for all five exit conditions.
     #[test]
     fn report_records_exit_reason_for_every_variant() {
-        let cfg = budget(SMALL_BUDGET);
-
-        // 1. WrittenCodeReached { pc }
-        let written_res =
-            run(&unpacker_program(&[]), PRG_LOAD, &cfg).expect("unpacker program should succeed");
-        assert_eq!(
-            written_res.report.exit_reason,
-            ExitReason::WrittenCodeReached { pc: OUTPUT_ADDR }
-        );
-
-        // 2. KnownEntryReached { pc }: Phase 2 jumps to an unwritten `known_entry` at `$1800`
-        //    after > 10 instructions.
         const KNOWN_ENTRY: u16 = 0x1800;
         static KNOWN_ENTRY_SPEC: PackerSpec = PackerSpec {
             id: "test_known_entry_exit",
@@ -3473,6 +3461,19 @@ mod tests {
             fixture: &[0xA9],
             fixture_load_addr: SYS_ENTRY,
         };
+
+        let cfg = budget(SMALL_BUDGET);
+
+        // 1. WrittenCodeReached { pc }
+        let written_res =
+            run(&unpacker_program(&[]), PRG_LOAD, &cfg).expect("unpacker program should succeed");
+        assert_eq!(
+            written_res.report.exit_reason,
+            ExitReason::WrittenCodeReached { pc: OUTPUT_ADDR }
+        );
+
+        // 2. KnownEntryReached { pc }: Phase 2 jumps to an unwritten `known_entry` at `$1800`
+        //    after > 10 instructions.
         let raw_known = sys_program(&stage1_installing(&store_and_jump_elsewhere(KNOWN_ENTRY)));
         let mut known_state =
             EmulationState::new_with_specs(&cfg, None, &raw_known, PRG_LOAD, &[&KNOWN_ENTRY_SPEC])

@@ -7,7 +7,9 @@ use crate::disassembler::{DisassemblyLineKind, symbols};
 use crate::event::{CoreEvent, DialogType, FindReferencesTarget};
 use crate::navigation;
 use crate::state::actions::AppAction;
-use crate::state::{Addr, BlockItem, BlockItemTarget, Location, RegionId, SymbolicOffsetBase};
+use crate::state::{
+    Addr, BlockItem, BlockItemTarget, Location, RegionId, SymbolicOffsetBase, search,
+};
 use crate::view_state::{ActivePane, CoreViewState, NavigationTarget, RightPane};
 
 /// Handler for navigation, search, and view management actions.
@@ -452,7 +454,6 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
     }
 
     let start_idx = ctx.view.cursor_index;
-    use crate::state::search;
 
     let regex = if ctx.view.search_filters.use_regex {
         match search::compile_regex(&query) {

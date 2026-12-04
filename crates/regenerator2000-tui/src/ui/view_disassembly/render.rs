@@ -2478,7 +2478,7 @@ mod tests {
             Terminal::new(TestBackend::new(100, 10)).expect("create 100x10 terminal");
         wrapped_terminal
             .draw(|f| {
-                render_disassembly(f, Rect::new(0, 0, 100, 10), &wrapped_state, &mut wrapped_ui)
+                render_disassembly(f, Rect::new(0, 0, 100, 10), &wrapped_state, &mut wrapped_ui);
             })
             .expect("draw wrapped collapsed block frame");
         let wrapped_buffer = wrapped_terminal.backend().buffer();

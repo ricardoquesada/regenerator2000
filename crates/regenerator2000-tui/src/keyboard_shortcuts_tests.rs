@@ -595,7 +595,7 @@ fn test_global_shortcuts_across_all_panes() {
 
         // Seed a named bookmark at $0800 and verify Ctrl+b toggles it off cleanly
         h.core.state.annotations.update(Location::Offset(0), |e| {
-            e.bookmark = Some("Entry".to_string())
+            e.bookmark = Some("Entry".to_string());
         });
         assert!(
             h.core

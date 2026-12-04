@@ -246,11 +246,12 @@ mod tests {
 
     #[test]
     fn test_core_view_state_has_any_and_clear_all_selections() {
+        type SelectionSetter = (&'static str, fn(&mut CoreViewState));
+
         let view = CoreViewState::new();
         assert_eq!(view.bitmap_selection_start, None);
         assert!(!view.has_any_selection());
 
-        type SelectionSetter = (&'static str, fn(&mut CoreViewState));
         let cases: [SelectionSetter; 6] = [
             ("is_visual_mode", |v| v.is_visual_mode = true),
             ("selection_start", |v| v.selection_start = Some(0)),

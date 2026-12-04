@@ -128,9 +128,10 @@ fn eval_exact_unp64_match_passes() {
 
 #[test]
 fn eval_each_field_mismatch_fails_without_divergence() {
+    type Mutation = fn(&mut Unp64Saved);
+
     let image = image(0x0801, 0x2000, 0x080D);
     let base = matching_record(&image);
-    type Mutation = fn(&mut Unp64Saved);
     let rows: [(&str, Mutation, &[&str]); 4] = [
         (
             "start",

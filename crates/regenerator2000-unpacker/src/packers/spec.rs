@@ -1308,6 +1308,8 @@ mod tests {
     #[test]
     fn sig_macro_expands_bytes_and_wildcards() {
         const EAGLE: &[Pat] = sig![0x78 0xA2 __ 0xBD _ __ 0x9D 0x00 0x01 0xD0 0xFC 0x4C 0x00 0x01];
+        const MIXED: &[Pat] = sig![0x78, [0x34, 0x37], (0xFD, 0x84), __];
+
         assert_eq!(
             EAGLE,
             &[
@@ -1328,7 +1330,6 @@ mod tests {
             ]
         );
 
-        const MIXED: &[Pat] = sig![0x78, [0x34, 0x37], (0xFD, 0x84), __];
         assert_eq!(
             MIXED,
             &[

@@ -833,12 +833,12 @@ mod tests {
         let mut annotations = AnnotationManager::default();
         for (addr, comment) in line_comments {
             annotations.update(map_box.addr_to_location_fallback(*addr, data.len()), |e| {
-                e.user_line_comment = Some(comment.clone())
+                e.user_line_comment = Some(comment.clone());
             });
         }
         for (addr, comment) in side_comments {
             annotations.update(map_box.addr_to_location_fallback(*addr, data.len()), |e| {
-                e.user_side_comment = Some(comment.clone())
+                e.user_side_comment = Some(comment.clone());
             });
         }
         let annotations_box: &'static AnnotationManager = Box::leak(Box::new(annotations));

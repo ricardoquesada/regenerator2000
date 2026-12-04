@@ -1019,7 +1019,7 @@ mod tests {
             },
         );
         state.annotations.update(Location::Offset(0), |e| {
-            e.enum_usage = Some("Colors".to_string())
+            e.enum_usage = Some("Colors".to_string());
         });
 
         // 1. 64tass: `.block` and `.bend` lack `=` and must not shift by 20 spaces

@@ -67,9 +67,10 @@ fn baseline_row_captures_every_observable_output() {
 
 #[test]
 fn baseline_compare_detects_each_field_change() {
+    type Mutation = fn(&mut UnpackedImage);
+
     let base_image = image(0x0801, 0x2000, 0x080D);
     let base = Baseline::from_results(&[ok_result("a.prg", base_image.clone())]);
-    type Mutation = fn(&mut UnpackedImage);
     let rows: [(BaselineField, Mutation); 8] = [
         (BaselineField::Start, |i| {
             i.start += 1;

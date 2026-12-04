@@ -616,7 +616,7 @@ mod tests {
             }],
         );
         state.annotations.update(Location::Offset(0), |e| {
-            e.user_line_comment = Some("Load accumulator".to_string())
+            e.user_line_comment = Some("Load accumulator".to_string());
         });
 
         let bundle = render_html(&state, Path::new("test_line_comment_align.html"));
@@ -658,7 +658,7 @@ mod tests {
         state.block_types = vec![BlockType::Code; 1];
 
         state.annotations.update(Location::Offset(0), |e| {
-            e.user_line_comment = Some("Return to caller".to_string())
+            e.user_line_comment = Some("Return to caller".to_string());
         });
 
         let bundle = render_html(&state, Path::new("test_line_comment_space.html"));
@@ -687,7 +687,7 @@ mod tests {
         state.block_types = vec![BlockType::Code; 3];
 
         state.annotations.update(Location::Offset(0), |e| {
-            e.user_side_comment = Some("Store to VIC".to_string())
+            e.user_side_comment = Some("Store to VIC".to_string());
         });
 
         let bundle = render_html(&state, Path::new("test_side_comment_space.html"));
@@ -732,7 +732,7 @@ mod tests {
         state.block_types = vec![BlockType::Code; 3];
 
         state.annotations.update(Location::Offset(0), |e| {
-            e.user_line_comment = Some("First line\nSecond line\nThird line".to_string())
+            e.user_line_comment = Some("First line\nSecond line\nThird line".to_string());
         });
 
         let bundle = render_html(&state, Path::new("test_multiline_comment.html"));

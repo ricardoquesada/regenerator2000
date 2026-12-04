@@ -597,14 +597,14 @@ pub fn search_memory_offsets(
     offset_range: Option<Range<usize>>,
     max_results: usize,
 ) -> Result<Vec<usize>, String> {
-    if query.trim().is_empty() || max_results == 0 || app_state.raw_data.is_empty() {
-        return Ok(Vec::new());
-    }
-
     fn strip_hex_prefix(s: &str) -> &str {
         s.trim_start_matches("0x")
             .trim_start_matches("0X")
             .trim_start_matches('$')
+    }
+
+    if query.trim().is_empty() || max_results == 0 || app_state.raw_data.is_empty() {
+        return Ok(Vec::new());
     }
 
     // Determine mode

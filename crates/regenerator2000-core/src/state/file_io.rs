@@ -1836,7 +1836,7 @@ impl AppState {
                 && offset < self.raw_data.len()
             {
                 self.annotations.update(Location::Offset(offset), |e| {
-                    e.user_side_comment = Some(comment)
+                    e.user_side_comment = Some(comment);
                 });
             }
         }
@@ -1846,7 +1846,7 @@ impl AppState {
                 && offset < self.raw_data.len()
             {
                 self.annotations.update(Location::Offset(offset), |e| {
-                    e.user_line_comment = Some(long_comment.text)
+                    e.user_line_comment = Some(long_comment.text);
                 });
             }
         }
@@ -5068,6 +5068,9 @@ mod cartridge_import_tests {
 
     #[test]
     fn test_dis65_skips_user_labels_in_non_addressable_region_and_vice_skips_pre_label() {
+        use super::super::address_map::TargetSpace;
+        use super::super::project::ProjectSaveContext;
+        use super::super::types::{GlobalConfigUpdate, LabelLocality};
         use crate::state::{AddressRegion, RegionId, RegionKind};
         use crate::utils;
 
@@ -5159,10 +5162,6 @@ mod cartridge_import_tests {
         );
 
         // Verify export -> import roundtrip does NOT duplicate labels in `disallow_inward` host overlays.
-        use super::super::address_map::TargetSpace;
-        use super::super::project::ProjectSaveContext;
-        use super::super::types::{GlobalConfigUpdate, LabelLocality};
-
         let mut asym_state = AppState::new();
         asym_state
             .load_binary(Addr(0x0800), vec![0xEA; 32])

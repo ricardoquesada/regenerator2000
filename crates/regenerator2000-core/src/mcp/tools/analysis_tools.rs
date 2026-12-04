@@ -2732,7 +2732,7 @@ mod tests {
             .annotations
             .update(Location::Offset(6), |e| e.address_offset = Some(anon_sym));
         app_state.annotations.update(Location::Offset(0x1006), |e| {
-            e.address_offset = Some(named_sym)
+            e.address_offset = Some(named_sym);
         });
         app_state.disassemble();
 

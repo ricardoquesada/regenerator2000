@@ -7645,7 +7645,7 @@ mod tests {
             .annotations
             .update(iso_loc, |e| e.target_region = Some(TargetSpace::Base));
         state.annotations.update(base_loc, |e| {
-            e.target_region = Some(TargetSpace::Region(RegionId(3)))
+            e.target_region = Some(TargetSpace::Region(RegionId(3)));
         });
         assert!(
             state.create_update_region_command(r3_open.clone()).is_err(),
