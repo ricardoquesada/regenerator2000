@@ -1,13 +1,14 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use base64::prelude::*;
     use regenerator2000_core::mcp::handler::handle_request;
     use regenerator2000_core::mcp::types::McpRequest;
-    use regenerator2000_core::state::{Addr, AppState};
+    use regenerator2000_core::state::{Addr, AppState, BlockType};
     use regenerator2000_tui::theme::Theme;
     use regenerator2000_tui::ui_state::UIState;
-    use serde_json::json;
+    use serde_json::{Value, json};
+    use std::fs;
     use tokio::sync::oneshot;
 
     #[test]
@@ -15,7 +16,9 @@ mod tests {
         let mut app_state = AppState::default();
         let origin = Addr(0x0801);
         let data = vec![0x00, 0x01, 0x02, 0x03, 0xFF]; // random bytes
-        app_state.load_binary(origin, data.clone()).unwrap();
+        app_state
+            .load_binary(origin, data.clone())
+            .expect("load binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -28,13 +31,12 @@ mod tests {
 
         let response = handle_request(&req, &mut app_state, &mut ui_state);
 
-        assert!(response.result.is_some(), "Response should have a result");
         assert!(
             response.error.is_none(),
             "Response should not have an error"
         );
 
-        let result = response.result.unwrap();
+        let result = response.result.expect("Response should have a result");
         let contents = result
             .get("contents")
             .expect("Should have contents")
@@ -43,8 +45,16 @@ mod tests {
         assert_eq!(contents.len(), 1);
 
         let content = &contents[0];
-        assert_eq!(content.get("uri").unwrap(), "binary://main");
-        assert_eq!(content.get("mimeType").unwrap(), "application/octet-stream");
+        assert_eq!(
+            content.get("uri").expect("content should have uri"),
+            "binary://main"
+        );
+        assert_eq!(
+            content
+                .get("mimeType")
+                .expect("content should have mimeType"),
+            "application/octet-stream"
+        );
 
         let blob_b64 = content
             .get("blob")
@@ -73,7 +83,7 @@ mod tests {
         let mut app_state = AppState::default();
         let origin = Addr(0x1000);
         let data = vec![0xEA; 100]; // 100 NOPs -> very low entropy
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -89,10 +99,9 @@ mod tests {
 
         let response = handle_request(&req, &mut app_state, &mut ui_state);
 
-        assert!(response.result.is_some(), "Response should have a result");
         assert!(response.error.is_none());
 
-        let result = response.result.unwrap();
+        let result = response.result.expect("Response should have a result");
         let content_arr = result
             .get("content")
             .expect("Should have content")
@@ -106,21 +115,26 @@ mod tests {
             .as_str()
             .expect("text should be string");
 
-        let info: serde_json::Value = serde_json::from_str(text_val).unwrap();
-        assert_eq!(info.get("origin").unwrap(), 0x1000);
-        assert_eq!(info.get("size").unwrap(), 100);
-        assert!(info.get("entropy").is_some());
-        let entropy_val = info.get("entropy").unwrap().as_f64().unwrap();
+        let info: Value = serde_json::from_str(text_val).expect("parse binary info JSON");
+        assert_eq!(info.get("origin").expect("origin field"), 0x1000);
+        assert_eq!(info.get("size").expect("size field"), 100);
+        let entropy_val = info
+            .get("entropy")
+            .and_then(Value::as_f64)
+            .expect("entropy should be numeric");
         assert_eq!(entropy_val, 0.0); // 100 identical NOPs has exactly 0 entropy
     }
 
     #[test]
     fn test_unpack_binary_disassembles_and_labels_entry_point() {
         let mut app_state = AppState::default();
-        let prg_data = std::fs::read("tests/6502/c64_moving_tubes_lxt.dali.prg").unwrap();
+        let prg_data =
+            fs::read("tests/6502/c64_moving_tubes_lxt.dali.prg").expect("read Dali PRG fixture");
         let load_addr = u16::from_le_bytes([prg_data[0], prg_data[1]]);
         let raw_data = prg_data[2..].to_vec();
-        app_state.load_binary(Addr(load_addr), raw_data).unwrap();
+        app_state
+            .load_binary(Addr(load_addr), raw_data)
+            .expect("load Dali binary");
 
         let mut ui_state = UIState::new(Theme::default());
         let (tx, _rx) = oneshot::channel();
@@ -146,9 +160,9 @@ mod tests {
         // Verify the entry point is labeled as "start"
         let label = app_state
             .labels
-            .get(&app_state.addr_to_location_fallback(entry_addr));
-        assert!(label.is_some(), "Entry point should have a label");
-        let label_name = &label.unwrap()[0].name;
+            .get(&app_state.addr_to_location_fallback(entry_addr))
+            .expect("Entry point should have a label");
+        let label_name = &label[0].name;
         assert_eq!(label_name, "start", "Entry point label should be 'start'");
 
         // The block type at entry_point should be Code
@@ -156,7 +170,7 @@ mod tests {
         let block_type = app_state.block_types[entry_offset];
         assert_eq!(
             block_type,
-            regenerator2000_core::state::BlockType::Code,
+            BlockType::Code,
             "Block at entry point should be Code"
         );
 

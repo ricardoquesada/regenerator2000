@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::cpu::{self, AddressingMode, Opcode};
 use std::collections::{HashMap, HashSet};
 
@@ -558,7 +558,9 @@ fn test_is_flow_control_with_target_jmp_absolute() {
     let opcodes = cpu::opcodes();
 
     // JMP Absolute ($4C) should return true
-    let jmp_abs = opcodes[0x4C].as_ref().unwrap();
+    let jmp_abs = opcodes[0x4C]
+        .as_ref()
+        .expect("JMP Absolute opcode $4C must be defined");
     assert!(
         jmp_abs.is_flow_control_with_target(),
         "JMP Absolute should be flow control with target"
@@ -570,7 +572,9 @@ fn test_is_flow_control_with_target_jmp_indirect() {
     let opcodes = cpu::opcodes();
 
     // JMP Indirect ($6C) should return false (target is computed)
-    let jmp_ind = opcodes[0x6C].as_ref().unwrap();
+    let jmp_ind = opcodes[0x6C]
+        .as_ref()
+        .expect("JMP Indirect opcode $6C must be defined");
     assert!(
         !jmp_ind.is_flow_control_with_target(),
         "JMP Indirect should NOT be flow control with target"
@@ -582,7 +586,9 @@ fn test_is_flow_control_with_target_jsr() {
     let opcodes = cpu::opcodes();
 
     // JSR ($20) should return true
-    let jsr = opcodes[0x20].as_ref().unwrap();
+    let jsr = opcodes[0x20]
+        .as_ref()
+        .expect("JSR opcode $20 must be defined");
     assert!(
         jsr.is_flow_control_with_target(),
         "JSR should be flow control with target"
@@ -596,7 +602,9 @@ fn test_is_flow_control_with_target_branches() {
     let branch_opcodes = [0x90, 0xB0, 0xF0, 0x30, 0xD0, 0x10, 0x50, 0x70];
 
     for opcode in branch_opcodes {
-        let branch = opcodes[opcode].as_ref().unwrap();
+        let branch = opcodes[opcode]
+            .as_ref()
+            .expect("branch opcode must be defined");
         assert!(
             branch.is_flow_control_with_target(),
             "Branch ${:02X} ({}) should be flow control with target",
@@ -611,13 +619,17 @@ fn test_is_flow_control_with_target_returns_false_for_rts_rti() {
     let opcodes = cpu::opcodes();
 
     // RTS ($60) and RTI ($40) should return false (no target address)
-    let rts = opcodes[0x60].as_ref().unwrap();
+    let rts = opcodes[0x60]
+        .as_ref()
+        .expect("RTS opcode $60 must be defined");
     assert!(
         !rts.is_flow_control_with_target(),
         "RTS should NOT be flow control with target"
     );
 
-    let rti = opcodes[0x40].as_ref().unwrap();
+    let rti = opcodes[0x40]
+        .as_ref()
+        .expect("RTI opcode $40 must be defined");
     assert!(
         !rti.is_flow_control_with_target(),
         "RTI should NOT be flow control with target"
@@ -629,7 +641,9 @@ fn test_is_flow_control_with_target_returns_false_for_brk() {
     let opcodes = cpu::opcodes();
 
     // BRK ($00) should return false
-    let brk = opcodes[0x00].as_ref().unwrap();
+    let brk = opcodes[0x00]
+        .as_ref()
+        .expect("BRK opcode $00 must be defined");
     assert!(
         !brk.is_flow_control_with_target(),
         "BRK should NOT be flow control with target"
@@ -650,7 +664,9 @@ fn test_is_flow_control_with_target_returns_false_for_regular_instructions() {
     ];
 
     for opcode in regular_opcodes {
-        let op = opcodes[opcode].as_ref().unwrap();
+        let op = opcodes[opcode]
+            .as_ref()
+            .expect("regular opcode must be defined");
         assert!(
             !op.is_flow_control_with_target(),
             "Regular instruction ${:02X} ({}) should NOT be flow control with target",
@@ -709,7 +725,9 @@ fn test_specific_cycle_counts() {
     ];
 
     for (opcode, expected, name) in expected_cycles {
-        let op = opcodes[opcode as usize].as_ref().unwrap();
+        let op = opcodes[opcode as usize]
+            .as_ref()
+            .expect("expected cycle-test opcode must be defined");
         assert_eq!(
             op.cycles, expected,
             "{} (${:02X}) should take {} cycles but takes {}",
@@ -860,7 +878,9 @@ fn test_no_duplicate_mnemonic_mode_combinations() {
             if let Some(&prev_opcode) = seen.get(&key) {
                 // Some opcodes legitimately have duplicates (e.g., ANC at $0B and $2B)
                 // Only fail if one is legal and the other is illegal
-                let prev = opcodes[prev_opcode as usize].as_ref().unwrap();
+                let prev = opcodes[prev_opcode as usize]
+                    .as_ref()
+                    .expect("previously seen opcode index must be defined");
                 if prev.illegal == opcode.illegal {
                     // This is expected for some illegal opcodes like ANC
                     continue;

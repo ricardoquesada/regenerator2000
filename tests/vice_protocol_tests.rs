@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //! VICE binary protocol unit tests
 //!
 //! Tests request encoding, response decoding, edge cases, and error handling
@@ -52,9 +52,9 @@ mod protocol_tests {
         buf.extend_from_slice(&99u32.to_le_bytes()); // [8..12] request_id
         buf.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // [12..15] payload
 
-        let result = ViceMessage::decode(&buf).unwrap();
-        assert!(result.is_some());
-        let packet = result.unwrap();
+        let packet = ViceMessage::decode(&buf)
+            .expect("decode valid VICE message")
+            .expect("buffer contains complete VICE packet");
         assert_eq!(packet.consumed_bytes, 15); // 12 header + 3 payload
         assert_eq!(packet.message.command, ViceCommand::PING);
         assert_eq!(packet.message.error_code, 0x00);
@@ -66,7 +66,7 @@ mod protocol_tests {
     fn decode_too_short_returns_none() {
         // Less than 12 bytes => not enough for header
         let buf = vec![STX, API_VERSION, 0, 0, 0, 0];
-        let result = ViceMessage::decode(&buf).unwrap();
+        let result = ViceMessage::decode(&buf).expect("short buffer should return Ok(None)");
         assert!(result.is_none());
     }
 
@@ -82,7 +82,7 @@ mod protocol_tests {
         buf.extend_from_slice(&0u32.to_le_bytes());
         buf.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // only 3 bytes
 
-        let result = ViceMessage::decode(&buf).unwrap();
+        let result = ViceMessage::decode(&buf).expect("incomplete payload should return Ok(None)");
         assert!(result.is_none()); // need more data
     }
 
@@ -93,9 +93,8 @@ mod protocol_tests {
         // Make it long enough
         buf[2..6].copy_from_slice(&0u32.to_le_bytes());
 
-        let result = ViceMessage::decode(&buf);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Invalid STX"));
+        let err = ViceMessage::decode(&buf).expect_err("invalid STX byte must fail decode");
+        assert!(err.to_string().contains("Invalid STX"));
     }
 
     #[test]
@@ -132,9 +131,9 @@ mod protocol_tests {
         buf.push(0x00); // error
         buf.extend_from_slice(&77u32.to_le_bytes());
 
-        let result = ViceMessage::decode(&buf).unwrap();
-        assert!(result.is_some());
-        let packet = result.unwrap();
+        let packet = ViceMessage::decode(&buf)
+            .expect("decode zero-length VICE message")
+            .expect("buffer contains complete VICE header");
         assert_eq!(packet.consumed_bytes, 12);
         assert_eq!(packet.message.payload.len(), 0);
         assert_eq!(packet.message.command, ViceCommand::EXIT_MONITOR);
@@ -163,14 +162,16 @@ mod protocol_tests {
         buf.extend_from_slice(&[0xDE, 0xAD]);
 
         // Decode first
-        let packet1 = ViceMessage::decode(&buf).unwrap().unwrap();
+        let packet1 = ViceMessage::decode(&buf)
+            .expect("decode first message")
+            .expect("first packet present");
         assert_eq!(packet1.message.command, ViceCommand::PING);
         assert_eq!(packet1.consumed_bytes, 12);
 
         // Decode second
         let packet2 = ViceMessage::decode(&buf[packet1.consumed_bytes..])
-            .unwrap()
-            .unwrap();
+            .expect("decode second message")
+            .expect("second packet present");
         assert_eq!(packet2.message.command, ViceCommand::STOPPED);
         assert_eq!(packet2.consumed_bytes, 14);
         assert_eq!(packet2.message.payload, vec![0xDE, 0xAD]);
@@ -324,23 +325,55 @@ mod vice_state_tests {
 
         // 2. STOPPED occurs
         state.previous = Some(state.snapshot());
-        assert_eq!(state.previous.as_ref().unwrap().a, Some(0x20));
-        assert!(state.previous.as_ref().unwrap().previous.is_none());
+        let prev = state
+            .previous
+            .as_ref()
+            .expect("previous snapshot after first STOPPED");
+        assert_eq!(prev.a, Some(0x20));
+        assert!(prev.previous.is_none());
 
         // 3. REGISTERS_GET occurs
         state.a = Some(0x30);
-        assert_eq!(state.previous.as_ref().unwrap().a, Some(0x20)); // previous stays old
+        assert_eq!(
+            state
+                .previous
+                .as_ref()
+                .expect("previous snapshot stays intact")
+                .a,
+            Some(0x20)
+        ); // previous stays old
 
         // 4. RESUMED occurs
         // (no-op affecting previous)
-        assert_eq!(state.previous.as_ref().unwrap().a, Some(0x20)); // previous still old
+        assert_eq!(
+            state
+                .previous
+                .as_ref()
+                .expect("previous snapshot stays intact on RESUMED")
+                .a,
+            Some(0x20)
+        ); // previous still old
 
         // 5. STOPPED occurs again
         state.previous = Some(state.snapshot());
-        assert_eq!(state.previous.as_ref().unwrap().a, Some(0x30)); // previous becomes the new old
+        assert_eq!(
+            state
+                .previous
+                .as_ref()
+                .expect("previous snapshot updated after second STOPPED")
+                .a,
+            Some(0x30)
+        ); // previous becomes the new old
 
         // 6. REGISTERS_GET occurs again
         state.a = Some(0x40);
-        assert_eq!(state.previous.as_ref().unwrap().a, Some(0x30)); // previous stays old
+        assert_eq!(
+            state
+                .previous
+                .as_ref()
+                .expect("previous snapshot stays at $30")
+                .a,
+            Some(0x30)
+        ); // previous stays old
     }
 }

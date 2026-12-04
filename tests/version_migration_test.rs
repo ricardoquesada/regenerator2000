@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use regenerator2000_core::state::{
@@ -285,10 +285,10 @@ mod tests {
             e.user_side_comment = Some("1541 VIA1 Port B".to_string());
         });
 
-        let mut path = std::env::temp_dir();
+        let mut path = env::temp_dir();
         path.push(format!(
             "test_v2_multi_region_roundtrip_{}.regen2000proj",
-            std::process::id()
+            process::id()
         ));
         app_state.project_path = Some(path.clone());
 

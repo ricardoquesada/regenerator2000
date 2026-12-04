@@ -1,8 +1,11 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use regenerator2000_core::commands::Command;
-    use regenerator2000_core::state::{Addr, AppState, BlockType, Location};
+    use regenerator2000_core::state::project::ProjectSaveContext;
+    use regenerator2000_core::state::{Addr, AppState, BlockType, GlobalConfigUpdate, Location};
+    use std::env;
+    use std::fs;
 
     #[test]
     fn test_bookmark_add_remove() {
@@ -21,19 +24,12 @@ mod tests {
         };
         cmd.apply(&mut app_state);
 
-        assert!(
-            app_state
-                .annotations
-                .get(loc)
-                .and_then(|e| e.bookmark.as_ref())
-                .is_some()
-        );
         assert_eq!(
             app_state
                 .annotations
                 .get(loc)
                 .and_then(|e| e.bookmark.as_deref())
-                .unwrap(),
+                .expect("bookmark should be present after SetBookmark"),
             "TestBookmark"
         );
 
@@ -55,19 +51,12 @@ mod tests {
 
         // 3. Undo Remove
         cmd_remove.undo(&mut app_state);
-        assert!(
-            app_state
-                .annotations
-                .get(loc)
-                .and_then(|e| e.bookmark.as_ref())
-                .is_some()
-        );
         assert_eq!(
             app_state
                 .annotations
                 .get(loc)
                 .and_then(|e| e.bookmark.as_deref())
-                .unwrap(),
+                .expect("bookmark should be restored after undo"),
             "TestBookmark"
         );
     }
@@ -75,7 +64,7 @@ mod tests {
     #[test]
     fn test_bookmark_persistence() {
         let mut app_state = AppState::new();
-        let mut path = std::env::temp_dir();
+        let mut path = env::temp_dir();
         path.push("test_bookmarks.regen2000proj");
         app_state.project_path = Some(path.clone());
 
@@ -85,18 +74,13 @@ mod tests {
 
         // Add bookmark
         app_state.annotations.update(Location::Offset(2), |e| {
-            e.bookmark = Some("MyBookmark".to_string())
+            e.bookmark = Some("MyBookmark".to_string());
         });
 
         // Save
-        let context = regenerator2000_core::state::project::ProjectSaveContext {
-            ..Default::default()
-        };
+        let context = ProjectSaveContext::default();
         app_state
-            .save_project(
-                context,
-                regenerator2000_core::state::GlobalConfigUpdate::Skip,
-            )
+            .save_project(context, GlobalConfigUpdate::Skip)
             .expect("Save failed");
 
         // Load
@@ -105,23 +89,16 @@ mod tests {
             .load_project(path.clone())
             .expect("Load failed");
 
-        assert!(
-            loaded_state
-                .annotations
-                .get(Location::Offset(2))
-                .and_then(|e| e.bookmark.as_ref())
-                .is_some()
-        );
         assert_eq!(
             loaded_state
                 .annotations
                 .get(Location::Offset(2))
                 .and_then(|e| e.bookmark.as_deref())
-                .unwrap(),
+                .expect("loaded project should preserve bookmark"),
             "MyBookmark"
         );
 
         // Clean up
-        let _ = std::fs::remove_file(path);
+        let _ = fs::remove_file(path);
     }
 }

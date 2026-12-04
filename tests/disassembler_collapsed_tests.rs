@@ -1,14 +1,14 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::{AnnotationManager, BlockType, DocumentSettings};
-use std::collections::BTreeMap;
+use regenerator2000_core::state::{Addr, AnnotationManager, BlockType, DocumentSettings};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_collapsed_block_rendering() {
     let settings = DocumentSettings::default();
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 4 NOPs
     let code = vec![0xEA, 0xEA, 0xEA, 0xEA];
@@ -26,7 +26,7 @@ fn test_collapsed_block_rendering() {
         &AnnotationManager::default(),
         &BTreeMap::new(),
         &collapsed_blocks,
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     // Expected:
@@ -36,14 +36,14 @@ fn test_collapsed_block_rendering() {
 
     assert_eq!(lines.len(), 3);
 
-    assert_eq!(lines[0].address, regenerator2000_core::state::Addr(0x1000));
+    assert_eq!(lines[0].address, Addr(0x1000));
     assert_eq!(lines[0].mnemonic, "nop");
 
-    assert_eq!(lines[1].address, regenerator2000_core::state::Addr(0x1001));
+    assert_eq!(lines[1].address, Addr(0x1001));
     assert!(lines[1].mnemonic.contains("Collapsed Code block"));
     // Verify bytes are empty for collapsed block
     assert!(lines[1].bytes.is_empty());
 
-    assert_eq!(lines[2].address, regenerator2000_core::state::Addr(0x1003));
+    assert_eq!(lines[2].address, Addr(0x1003));
     assert_eq!(lines[2].mnemonic, "nop");
 }

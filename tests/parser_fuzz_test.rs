@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //! Fuzz / edge-case tests for file format parsers (CRT, D64, T64, VSF, VICE Labels).
 //!
 //! These tests feed crafted and random-ish data to the parsers to exercise
@@ -8,7 +8,7 @@
 //! 1. **Truncated** – valid header then unexpected EOF
 //! 2. **Corrupt fields** – valid structure but bogus lengths / offsets
 //! 3. **Randomised** – pseudo-random blobs at various sizes
-use regenerator2000_core::parser::{crt, d64, t64, vice_vsf};
+use regenerator2000_core::parser::{crt, d64, t64, vice_lbl, vice_vsf};
 
 // ─────────────────────── helpers ───────────────────────
 
@@ -141,12 +141,9 @@ fn test_t64_entry_offset_out_of_bounds() {
     data[66..68].copy_from_slice(&0x0801u16.to_le_bytes()); // start
     data[68..70].copy_from_slice(&0x0810u16.to_le_bytes()); // end → 15 bytes
     data[72..76].copy_from_slice(&0xFFFFu32.to_le_bytes()); // offset way past end
-    let entries = t64::parse_t64_directory(&data);
-    assert!(entries.is_ok());
+    let entries = t64::parse_t64_directory(&data).expect("T64 directory parsing should succeed");
     // extract_file should fail
-    if let Ok(e) = entries
-        && let Some(entry) = e.first()
-    {
+    if let Some(entry) = entries.first() {
         assert!(t64::extract_file(&data, entry).is_err());
     }
 }
@@ -228,11 +225,8 @@ fn test_d64_corrupt_file_chain() {
     // File at Track 1, Sector 0: points to invalid track
     data[0] = 99; // next_track = 99 (invalid)
     data[1] = 0;
-    let files = d64::parse_d64_directory(&data);
-    assert!(files.is_ok());
-    if let Ok(f) = files
-        && let Some(entry) = f.first()
-    {
+    let files = d64::parse_d64_directory(&data).expect("D64 directory parsing should succeed");
+    if let Some(entry) = files.first() {
         assert!(d64::extract_file(&data, entry).is_err());
     }
 }
@@ -330,26 +324,24 @@ fn test_vsf_random_data() {
 
 #[test]
 fn test_vice_labels_empty() {
-    let result = regenerator2000_core::parser::vice_lbl::parse_vice_labels("");
-    assert!(result.is_ok());
-    assert!(result.unwrap().is_empty());
+    let labels = vice_lbl::parse_vice_labels("").expect("empty VICE label input should parse");
+    assert!(labels.is_empty());
 }
 
 #[test]
 fn test_vice_labels_garbage() {
     let garbage = "this is not a label file\n!@#$%^&*\n\0\0\0";
-    let result = regenerator2000_core::parser::vice_lbl::parse_vice_labels(garbage);
-    assert!(result.is_ok());
-    assert!(result.unwrap().is_empty());
+    let labels =
+        vice_lbl::parse_vice_labels(garbage).expect("garbage VICE label input should parse");
+    assert!(labels.is_empty());
 }
 
 #[test]
 fn test_vice_labels_huge_address() {
     // Address bigger than u16 max — should be silently ignored
     let content = "al $FFFFF .too_big\nal $1000 .valid\n";
-    let result = regenerator2000_core::parser::vice_lbl::parse_vice_labels(content);
-    assert!(result.is_ok());
-    let labels = result.unwrap();
+    let labels = vice_lbl::parse_vice_labels(content)
+        .expect("VICE labels with out-of-range address should parse");
     assert_eq!(labels.len(), 1);
     assert_eq!(labels[0].address, 0x1000);
 }

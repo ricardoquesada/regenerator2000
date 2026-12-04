@@ -5,7 +5,7 @@
 //! quick-jump hotkeys, cursor navigation, `Esc` dismissal, single-target jumps, and `Backspace`
 //! history restoration.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;

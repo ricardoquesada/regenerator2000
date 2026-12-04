@@ -1,6 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::{Assembler, DocumentSettings};
+use regenerator2000_core::disassembler::formatter::{FileDirective, Formatter, TextFragment};
+use regenerator2000_core::disassembler::formatter_ca65::Ca65Formatter;
+use regenerator2000_core::state::{Addr, Assembler, DocumentSettings};
 use symbolic_offset_formatter::format_raw_instruction;
 
 #[test]
@@ -30,10 +32,7 @@ fn test_origin() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    assert_eq!(
-        formatter.format_header_origin(regenerator2000_core::state::Addr(0x1000)),
-        ".org $1000"
-    );
+    assert_eq!(formatter.format_header_origin(Addr(0x1000)), ".org $1000");
 }
 
 #[test]
@@ -78,7 +77,6 @@ fn test_forced_absolute() {
 
 #[test]
 fn test_format_screencode() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
     let settings = DocumentSettings {
         assembler: Assembler::Ca65,
         ..Default::default()
@@ -133,7 +131,6 @@ fn test_format_screencode() {
 
 #[test]
 fn test_format_text_escaping() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
     let settings = DocumentSettings {
         assembler: Assembler::Ca65,
         ..Default::default()
@@ -160,9 +157,6 @@ fn test_format_text_escaping() {
 
 #[test]
 fn test_ca65_format_file_directives_and_header() {
-    use regenerator2000_core::disassembler::formatter::{FileDirective, Formatter};
-    use regenerator2000_core::disassembler::formatter_ca65::Ca65Formatter;
-
     let formatter = Ca65Formatter;
     let directives = formatter.format_file_directives();
     assert_eq!(

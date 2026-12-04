@@ -1,9 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-/// ACME formatter tests — instruction formatting, directives, text/screencode encoding
-///
-/// Mirrors the test structure of `formatter_ca65_tests.rs` and `formatter_kickasm_tests.rs`,
-/// providing equivalent coverage for the ACME assembler output.
+#![allow(clippy::expect_used, clippy::panic)]
+//! ACME formatter tests — instruction formatting, directives, text/screencode encoding.
+//!
+//! Mirrors the test structure of `formatter_ca65_tests.rs` and `formatter_kickasm_tests.rs`,
+//! providing equivalent coverage for the ACME assembler output.
 use regenerator2000_core::disassembler::Disassembler;
+use regenerator2000_core::disassembler::formatter::TextFragment;
 use regenerator2000_core::state::{Addr, Assembler, DocumentSettings};
 use symbolic_offset_formatter::format_raw_instruction;
 
@@ -152,8 +153,6 @@ fn test_file_header() {
 
 #[test]
 fn test_text_formatting() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
-
     let settings = DocumentSettings {
         assembler: Assembler::Acme,
         ..Default::default()
@@ -179,8 +178,6 @@ fn test_text_formatting() {
 
 #[test]
 fn test_text_escaping() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
-
     let settings = DocumentSettings {
         assembler: Assembler::Acme,
         ..Default::default()
@@ -198,8 +195,6 @@ fn test_text_escaping() {
 
 #[test]
 fn test_screencode_formatting() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
-
     let settings = DocumentSettings {
         assembler: Assembler::Acme,
         ..Default::default()
@@ -227,8 +222,6 @@ fn test_screencode_formatting() {
 
 #[test]
 fn test_screencode_bytes() {
-    use regenerator2000_core::disassembler::formatter::TextFragment;
-
     let settings = DocumentSettings {
         assembler: Assembler::Acme,
         ..Default::default()

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //! Roundtrip Assembler Extended Verification Suite
 //!
 //! Verifies byte-identical roundtrip assembly for extended data formats
@@ -9,11 +9,12 @@
 //!   - ca65 (via cl65)
 //!   - `KickAssembler` (via java -jar KickAss.jar)
 
-use regenerator2000_core::exporter::verify_roundtrip;
+use regenerator2000_core::exporter::{ExportOptions, render_asm_with_options, verify_roundtrip};
 use regenerator2000_core::state::{
     Addr, AppState, Assembler, BlockType, ImmediateFormat, Label, LabelKind, LabelType, Location,
-    OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
+    OffsetAddressing, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
+use std::path::Path;
 
 // ════════════════════════════════════════════════════════════════════════════════
 // Test: PETSCII Text Blocks
@@ -377,11 +378,9 @@ fn test_roundtrip_symbolic_offsets_all_assemblers() {
     state.disassemble();
 
     for asm in Assembler::all() {
-        let dummy_path = std::path::Path::new("verify_symbolic_offsets.asm");
-        let opts =
-            regenerator2000_core::exporter::ExportOptions::for_assembler(&state, dummy_path, *asm);
-        let rendered =
-            regenerator2000_core::exporter::render_asm_with_options(&state, dummy_path, &opts);
+        let dummy_path = Path::new("verify_symbolic_offsets.asm");
+        let opts = ExportOptions::for_assembler(&state, dummy_path, *asm);
+        let rendered = render_asm_with_options(&state, dummy_path, &opts);
         assert!(rendered.primary_content.contains("zp_ptr + 1"));
         assert!(rendered.primary_content.contains("SCREEN_RAM + $28"));
         assert!(rendered.primary_content.contains("(sub_1035 - 1)"));
@@ -530,14 +529,10 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1003) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("instruction line at $1003");
     assert_eq!(
         line_1003.operand,
-        state.format_symbolic_offset(
-            t1_d022,
-            Some(Addr(0x1003)),
-            regenerator2000_core::state::OffsetAddressing::Absolute
-        )
+        state.format_symbolic_offset(t1_d022, Some(Addr(0x1003)), OffsetAddressing::Absolute)
     );
     assert_eq!(line_1003.operand, "$d021 + 1");
 
@@ -545,14 +540,10 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1008) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("instruction line at $1008");
     assert_eq!(
         line_1008.operand,
-        state.format_symbolic_offset(
-            t2_00fd,
-            Some(Addr(0x1008)),
-            regenerator2000_core::state::OffsetAddressing::ZeroPage
-        )
+        state.format_symbolic_offset(t2_00fd, Some(Addr(0x1008)), OffsetAddressing::ZeroPage)
     );
     assert_eq!(line_1008.operand, "$fc + 1");
 
@@ -560,15 +551,13 @@ fn test_roundtrip_suppressed_symbolic_offset_bases_all_assemblers() {
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x100D) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("instruction line at $100D");
     assert_eq!(line_100d.operand, "$1013 + 1");
 
     for asm in Assembler::all() {
-        let dummy_path = std::path::Path::new("verify_suppressed_bases.asm");
-        let opts =
-            regenerator2000_core::exporter::ExportOptions::for_assembler(&state, dummy_path, *asm);
-        let rendered =
-            regenerator2000_core::exporter::render_asm_with_options(&state, dummy_path, &opts);
+        let dummy_path = Path::new("verify_suppressed_bases.asm");
+        let opts = ExportOptions::for_assembler(&state, dummy_path, *asm);
+        let rendered = render_asm_with_options(&state, dummy_path, &opts);
         assert!(rendered.primary_content.contains("$d021 + 1"));
         assert!(rendered.primary_content.contains("$fc + 1"));
         assert!(rendered.primary_content.contains("$1013 + 1"));
@@ -645,15 +634,13 @@ fn test_roundtrip_zp_legacy_out_of_bounds_base_defense_in_depth_all_assemblers()
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1004) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("instruction line at $1004");
     assert!(line_1004.operand.contains("table_0100 - 1,x"));
 
     for asm in Assembler::all() {
-        let dummy_path = std::path::Path::new("verify_zp_defense_in_depth.asm");
-        let opts =
-            regenerator2000_core::exporter::ExportOptions::for_assembler(&state, dummy_path, *asm);
-        let rendered =
-            regenerator2000_core::exporter::render_asm_with_options(&state, dummy_path, &opts);
+        let dummy_path = Path::new("verify_zp_defense_in_depth.asm");
+        let opts = ExportOptions::for_assembler(&state, dummy_path, *asm);
+        let rendered = render_asm_with_options(&state, dummy_path, &opts);
         assert!(rendered.primary_content.contains("table_0100 - 1,x"));
 
         let result = verify_roundtrip(&state, *asm);

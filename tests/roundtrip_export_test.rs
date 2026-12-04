@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //! Roundtrip Export Verification Tests
 //!
 //! These tests verify the core promise of Regenerator 2000's disassembler:
@@ -21,8 +21,10 @@ use regenerator2000_core::state::{
     Addr, AddressMap, AddressRegion, AppState, Assembler, BlockType, GlobalConfigUpdate, Location,
     ProjectSaveContext, RegionId, RegionKind, TargetSpace,
 };
+use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
 
 /// Helper: Load a PRG file and set up an `AppState` suitable for verification.
 /// Returns the `AppState` with disassembly populated.
@@ -228,11 +230,11 @@ fn test_cli_verify_v2_multi_region_project() {
     });
     state.perform_analysis();
 
-    let proj_path = std::env::temp_dir().join(format!(
+    let proj_path = env::temp_dir().join(format!(
         "regen2000_cli_verify_v2_regions_{}.regen2000proj",
-        std::process::id()
+        process::id()
     ));
-    let _ = std::fs::remove_file(&proj_path);
+    let _ = fs::remove_file(&proj_path);
     state.project_path = Some(proj_path.clone());
     state
         .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
@@ -244,7 +246,7 @@ fn test_cli_verify_v2_multi_region_project() {
         .output()
         .expect("failed to execute regenerator2000 --verify");
 
-    let _ = std::fs::remove_file(&proj_path);
+    let _ = fs::remove_file(&proj_path);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

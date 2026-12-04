@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]
 mod tests {
@@ -39,7 +39,9 @@ mod tests {
         let content = result["content"]
             .as_array()
             .expect("Expected CallToolResult content array");
-        let text = content[0]["text"].as_str().unwrap();
+        let text = content[0]["text"]
+            .as_str()
+            .expect("Expected tool output text field");
         serde_json::from_str(text).unwrap_or_else(|_| json!(text))
     }
 
@@ -52,7 +54,7 @@ mod tests {
         // STA $D020 (8D 20 D0)
         // JMP $1000 (4C 00 10)
         let data = vec![0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x4C, 0x00, 0x10];
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         // Add some metadata
         app_state.labels.insert(
@@ -64,7 +66,7 @@ mod tests {
             }],
         );
         app_state.annotations.update(Location::Offset(0), |e| {
-            e.user_side_comment = Some("Start of loop".to_string())
+            e.user_side_comment = Some("Start of loop".to_string());
         });
 
         let mut ui_state = UIState::new(Theme::default());
@@ -78,7 +80,7 @@ mod tests {
         );
         println!(
             "Details 1002: {}",
-            serde_json::to_string_pretty(&details).unwrap()
+            serde_json::to_string_pretty(&details).expect("serialize details 1002")
         );
 
         assert_eq!(details["address"], 0x1002);
@@ -95,7 +97,7 @@ mod tests {
         );
         println!(
             "Details 1005: {}",
-            serde_json::to_string_pretty(&details).unwrap()
+            serde_json::to_string_pretty(&details).expect("serialize details 1005")
         );
 
         assert_eq!(details["address"], 0x1005);
@@ -111,21 +113,25 @@ mod tests {
         );
         println!(
             "Details 1000: {}",
-            serde_json::to_string_pretty(&details).unwrap()
+            serde_json::to_string_pretty(&details).expect("serialize details 1000")
         );
 
         assert_eq!(details["address"], 0x1000);
         assert_eq!(details["instruction"]["mnemonic"], "LDA");
 
-        let labels = details["metadata"]["labels"].as_array().unwrap();
+        let labels = details["metadata"]["labels"]
+            .as_array()
+            .expect("labels should be an array");
         assert!(labels.iter().any(|v| v.as_str() == Some("start")));
 
-        let comments = details["metadata"]["comments"].as_array().unwrap();
-        assert!(
-            comments
-                .iter()
-                .any(|v| v.as_str().unwrap().contains("Start of loop"))
-        );
+        let comments = details["metadata"]["comments"]
+            .as_array()
+            .expect("comments should be an array");
+        assert!(comments.iter().any(|v| {
+            v.as_str()
+                .expect("comment entry should be string")
+                .contains("Start of loop")
+        }));
 
         // Check Incoming Refs (JMP $1000 should create a ref to $1000)
         // AppState::load_binary runs perform_analysis() when settings.auto_analyze is true (the default).
@@ -181,7 +187,9 @@ mod tests {
         data[0x0810..0x081E].copy_from_slice(&[
             0xA9, 0x1B, 0x8D, 0x11, 0xD0, 0xA9, 0x00, 0x8D, 0x20, 0xD0, 0x20, 0xD2, 0xFF, 0x60,
         ]);
-        app_state.load_binary(origin, data).unwrap();
+        app_state
+            .load_binary(origin, data)
+            .expect("load 64K binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -223,7 +231,7 @@ mod tests {
         // $1002: LDA $1FFF,X   (BD FF 1F)
         // $1005: RTS           (60)
         let data = vec![0x85, 0xFC, 0xBD, 0xFF, 0x1F, 0x60];
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -414,7 +422,7 @@ mod tests {
             .disassembly
             .iter()
             .position(|l| l.address == Addr(0x1000) && !l.bytes.is_empty())
-            .unwrap();
+            .expect("ZP instruction line at $1000");
         assert!(
             !core.state.disassembly[zp_idx]
                 .comment
@@ -434,7 +442,7 @@ mod tests {
             .disassembly
             .iter()
             .position(|l| l.address == Addr(0x1002) && !l.bytes.is_empty())
-            .unwrap();
+            .expect("AbsoluteX instruction line at $1002");
         assert!(
             core.state.disassembly[abs_idx]
                 .comment

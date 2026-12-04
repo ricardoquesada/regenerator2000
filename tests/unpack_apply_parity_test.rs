@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //! End-to-end parity tests between the TUI unpack completion + `ImportContextDialog`
 //! confirmation flow and the MCP `r2000_unpack_binary` flow.
 
@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use regenerator2000_core::Core;
 use regenerator2000_core::mcp::tools::session_tools;
-use regenerator2000_core::state::AppState;
+use regenerator2000_core::state::actions::AppAction;
+use regenerator2000_core::state::{Addr, AppState, BlockType, EntryAnalysisMode};
 use regenerator2000_core::view_state::CoreViewState;
 use regenerator2000_tui::events::handle_unpack_complete;
 use regenerator2000_tui::theme::Theme;
@@ -165,9 +166,6 @@ fn parity_over_one_file_per_hooked_packer() {
 
 #[test]
 fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
-    use regenerator2000_core::state::actions::AppAction;
-    use regenerator2000_core::state::{Addr, BlockType, EntryAnalysisMode};
-
     let path = fixture_path("c64_poke4k_1_1.alz64.prg");
     let mut core = Core::new();
     let mut ui_state = UIState::new(Theme::default());

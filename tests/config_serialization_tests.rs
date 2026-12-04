@@ -1,10 +1,13 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-/// Config serialization tests
-///
-/// Verifies that `SystemConfig` serializes/deserializes correctly,
-/// handles missing fields with defaults, and survives round-trips.
+#![allow(clippy::expect_used, clippy::panic)]
+//! Config serialization tests.
+//!
+//! Verifies that `SystemConfig` serializes/deserializes correctly,
+//! handles missing fields with defaults, and survives round-trips.
 use regenerator2000_core::config::SystemConfig;
+use std::env;
+use std::fs;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn default_config_values() {
@@ -40,8 +43,9 @@ fn serialize_deserialize_roundtrip_toml() {
         ..Default::default()
     };
 
-    let toml_str = toml::to_string_pretty(&config).unwrap();
-    let deserialized: SystemConfig = toml::from_str(&toml_str).unwrap();
+    let toml_str = toml::to_string_pretty(&config).expect("serialize SystemConfig to TOML");
+    let deserialized: SystemConfig =
+        toml::from_str(&toml_str).expect("deserialize SystemConfig from TOML");
 
     assert_eq!(deserialized.theme, "Nord");
     assert!(!deserialized.open_last_project);
@@ -62,7 +66,8 @@ fn missing_fields_use_defaults() {
         "open_last_project": true,
         "last_project_path": null
     }"#;
-    let config: SystemConfig = serde_json::from_str(json).unwrap();
+    let config: SystemConfig =
+        serde_json::from_str(json).expect("deserialize partial SystemConfig JSON");
     assert_eq!(config.theme, "Dracula");
     assert!(config.sync_blocks_view);
     assert!(config.sync_hex_dump);
@@ -85,7 +90,8 @@ fn unknown_fields_are_ignored() {
         "another_unknown": "hello"
     }"#;
     // Should not panic — serde ignores unknown fields by default
-    let config: SystemConfig = serde_json::from_str(json).unwrap();
+    let config: SystemConfig =
+        serde_json::from_str(json).expect("deserialize SystemConfig JSON with unknown fields");
     assert!(config.open_last_project);
 }
 
@@ -96,25 +102,26 @@ fn config_path_override_is_not_serialized() {
         ..Default::default()
     };
 
-    let toml_str = toml::to_string(&config).unwrap();
+    let toml_str = toml::to_string(&config).expect("serialize SystemConfig with override path");
     assert!(
         !toml_str.contains("config_path_override"),
         "config_path_override should be skipped in serialization"
     );
 
     // And deserialization should set it to None
-    let deserialized: SystemConfig = toml::from_str(&toml_str).unwrap();
+    let deserialized: SystemConfig =
+        toml::from_str(&toml_str).expect("deserialize SystemConfig without override path");
     assert!(deserialized.config_path_override.is_none());
 }
 
 #[test]
 fn save_and_load_with_override_path() {
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let unique_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("r2000_config_test_{unique_id}"));
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = env::temp_dir().join(format!("r2000_config_test_{unique_id}"));
+    let _ = fs::create_dir_all(&dir);
     let config_path = dir.join("test_config.toml");
 
     let config = SystemConfig {
@@ -124,28 +131,27 @@ fn save_and_load_with_override_path() {
         ..Default::default()
     };
 
-    let save_result = config.save();
-    assert!(save_result.is_ok(), "Save failed: {:?}", save_result.err());
+    config.save().expect("save SystemConfig to override path");
 
     // Read back and verify — save() now writes TOML
-    let data = std::fs::read_to_string(&config_path).unwrap();
-    let loaded: SystemConfig = toml::from_str(&data).unwrap();
+    let data = fs::read_to_string(&config_path).expect("read saved config TOML");
+    let loaded: SystemConfig = toml::from_str(&data).expect("parse saved config TOML");
     assert_eq!(loaded.theme, "Monokai");
     assert!(!loaded.open_last_project);
 
     // Cleanup
-    let _ = std::fs::remove_file(&config_path);
-    let _ = std::fs::remove_dir(&dir);
+    let _ = fs::remove_file(&config_path);
+    let _ = fs::remove_dir(&dir);
 }
 
 #[test]
 fn add_recent_project_deduplicates() {
     let mut config = SystemConfig::default();
-    let path = std::env::temp_dir().join("dup_test.regen2000proj");
+    let path = env::temp_dir().join("dup_test.regen2000proj");
 
     config.add_recent_project(path.clone());
     config.add_recent_project(path.clone());
-    config.add_recent_project(path.clone());
+    config.add_recent_project(path);
 
     // Should only appear once
     assert_eq!(config.recent_projects.len(), 1);
@@ -154,16 +160,16 @@ fn add_recent_project_deduplicates() {
 #[test]
 fn add_recent_project_keeps_most_recent_first() {
     let mut config = SystemConfig::default();
-    let path_a = std::env::temp_dir().join("a.regen2000proj");
-    let path_b = std::env::temp_dir().join("b.regen2000proj");
+    let path_a = env::temp_dir().join("a.regen2000proj");
+    let path_b = env::temp_dir().join("b.regen2000proj");
 
-    config.add_recent_project(path_a.clone());
+    config.add_recent_project(path_a);
     config.add_recent_project(path_b.clone());
 
     // Most recently added should be first
     assert_eq!(
         config.recent_projects[0],
-        std::fs::canonicalize(&path_b).unwrap_or(path_b)
+        fs::canonicalize(&path_b).unwrap_or(path_b)
     );
 }
 
@@ -171,7 +177,7 @@ fn add_recent_project_keeps_most_recent_first() {
 fn add_recent_project_truncates_at_20() {
     let mut config = SystemConfig::default();
     for i in 0..25 {
-        let path = std::env::temp_dir().join(format!("proj_{i}.regen2000proj"));
+        let path = env::temp_dir().join(format!("proj_{i}.regen2000proj"));
         config.add_recent_project(path);
     }
     assert!(config.recent_projects.len() <= 20);
@@ -180,7 +186,7 @@ fn add_recent_project_truncates_at_20() {
 #[test]
 fn remove_recent_project() {
     let mut config = SystemConfig::default();
-    let path = std::env::temp_dir().join("remove_test.regen2000proj");
+    let path = env::temp_dir().join("remove_test.regen2000proj");
     config.add_recent_project(path.clone());
     assert!(!config.recent_projects.is_empty());
 
@@ -191,17 +197,17 @@ fn remove_recent_project() {
 #[test]
 fn add_recent_project_filters_non_regen2000proj() {
     let mut config = SystemConfig::default();
-    let path_proj = std::env::temp_dir().join("test.regen2000proj");
-    let path_dis = std::env::temp_dir().join("test.dis65");
+    let path_proj = env::temp_dir().join("test.regen2000proj");
+    let path_dis = env::temp_dir().join("test.dis65");
 
     config.add_recent_project(path_proj.clone());
-    config.add_recent_project(path_dis.clone());
+    config.add_recent_project(path_dis);
 
     // Should only contain the .regen2000proj file
     assert_eq!(config.recent_projects.len(), 1);
     assert_eq!(
         config.recent_projects[0],
-        std::fs::canonicalize(&path_proj).unwrap_or(path_proj)
+        fs::canonicalize(&path_proj).unwrap_or(path_proj)
     );
 }
 
@@ -253,7 +259,8 @@ fn entropy_threshold_serialization() {
         ..Default::default()
     };
 
-    let toml_str = toml::to_string(&config).unwrap();
-    let loaded: SystemConfig = toml::from_str(&toml_str).unwrap();
+    let toml_str = toml::to_string(&config).expect("serialize entropy_threshold to TOML");
+    let loaded: SystemConfig =
+        toml::from_str(&toml_str).expect("deserialize entropy_threshold from TOML");
     assert!((loaded.entropy_threshold - 5.25).abs() < f32::EPSILON);
 }

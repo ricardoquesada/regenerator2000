@@ -1,5 +1,6 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
+use regenerator2000_core::disassembler::formatter::TextFragment;
 use regenerator2000_core::state::{Addr, Assembler, DocumentSettings};
 use symbolic_offset_formatter::format_raw_instruction;
 
@@ -94,9 +95,6 @@ fn test_text_encoding() {
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
 
-    // Test implicitly creates formatter
-    use regenerator2000_core::disassembler::formatter::TextFragment;
-
     // 1. Text Start -> .encoding "petscii_upper" + .text
     let fragments = vec![TextFragment::Text("hello".to_string())];
     let lines = formatter.format_text(&fragments, true, false);
@@ -130,7 +128,6 @@ fn test_screencode_encoding() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // 1. Screencode Pre -> .encoding "screencode_mixed"
     let pre_lines = formatter.format_screencode_pre();
@@ -158,7 +155,6 @@ fn test_screencode_case_swap() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // "Hello World" -> "hELLO wORLD"
     let fragments = vec![TextFragment::Text("Hello World".to_string())];
@@ -184,7 +180,6 @@ fn test_screencode_non_letter_chars_as_raw_bytes() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // Screen codes $00, $1B, $1C, $1D, $1E, $1F are mapped in
     // disassemble_screencode to ASCII $40, $5B, $5C, $5D, $5E, $5F
@@ -214,7 +209,6 @@ fn test_mixed_encoding() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // Mixed text and bytes
     let fragments = vec![
@@ -256,7 +250,6 @@ fn test_quote_escaping() {
         ..Default::default()
     };
     let formatter = Disassembler::create_formatter(settings.assembler);
-    use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // String with quotes: He said "Hi"
     let fragments = vec![TextFragment::Text("He said \"Hi\"".to_string())];

@@ -1,10 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
-    AnnotationManager, BlockType, DocumentSettings, Label, LabelKind, LabelType,
+    Addr, AnnotationManager, BlockType, DocumentSettings, Label, LabelKind, LabelType,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_brk_default_behavior() {
@@ -31,7 +30,7 @@ fn test_brk_default_behavior() {
         &AnnotationManager::default(),
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);
@@ -65,7 +64,7 @@ fn test_brk_patch_brk_enabled() {
         &AnnotationManager::default(),
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 2);
@@ -103,7 +102,7 @@ fn test_brk_single_byte_enabled() {
         &AnnotationManager::default(),
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 2);
@@ -136,7 +135,7 @@ fn test_brk_patch_brk_with_label() {
 
     let mut labels = BTreeMap::new();
     labels.insert(
-        regenerator2000_core::state::Addr(0x1001),
+        Addr(0x1001),
         vec![Label {
             name: "b1001".to_string(),
             label_type: LabelType::UserDefined,
@@ -153,7 +152,7 @@ fn test_brk_patch_brk_with_label() {
         &AnnotationManager::default(),
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 2);

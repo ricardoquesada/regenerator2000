@@ -1,4 +1,13 @@
-from collections.abc import Iterable, Sequence, Set as AbstractSet
+"""End-to-end HTTP/SSE verification suite for the Regenerator 2000 MCP server.
+
+Connects to a running headless Regenerator 2000 MCP server at
+``http://localhost:3000/mcp`` (normally launched in an isolated temporary
+directory by ``.agent/skills/verify-mcp/scripts/verify.sh``) and exercises
+tool discovery, project mutations, symbolic offsets, address regions, enums,
+malformed-input validation, binary unpacking, and MCP 2026-07-28 endpoints.
+"""
+
+from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 import dataclasses
 import json
 import sys
@@ -12,15 +21,27 @@ BASE_URL = "http://localhost:3000/mcp"
 
 
 class MCPClient:
-    def __init__(self):
-        self.session_id = None
-        self.msg_id = 0
-        self.responses = {}
+    """Minimal JSON-RPC over HTTP+SSE client for verifying the MCP server.
+
+    Attributes:
+        session_id: Negotiated ``mcp-session-id`` header assigned at init.
+        msg_id: Monotonically increasing JSON-RPC request identifier counter.
+        responses: Buffered JSON-RPC responses keyed by request ``id``.
+        lock: Mutex protecting access to ``responses``.
+        connected: Event indicating whether the background SSE stream is active.
+        read_thread: Daemon thread consuming server-sent events from ``BASE_URL``.
+    """
+
+    def __init__(self) -> None:
+        self.session_id: str | None = None
+        self.msg_id: int = 0
+        self.responses: dict[int, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.connected = threading.Event()
-        self.read_thread = None
+        self.read_thread: threading.Thread | None = None
 
-    def start(self):
+    def start(self) -> None:
+        """Initializes the MCP session and opens the background SSE stream."""
         print(f"Connecting to MCP Server at {BASE_URL}...")
 
         # 1. Initialize via POST (Capture Session ID)
@@ -32,48 +53,49 @@ class MCPClient:
                 "capabilities": {},
                 "clientInfo": {
                     "name": "verify_mcp",
-                    "version": "1.0"
-                }
+                    "version": "1.0",
+                },
             },
-            "id": 1
+            "id": 1,
         }
 
         try:
-            response = requests.post(
+            init_response = None
+            with requests.post(
                 BASE_URL,
                 json=init_payload,
                 headers={
                     "Accept": "application/json, text/event-stream",
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
                 },
                 stream=True,
-                timeout=10
-            )
-            response.raise_for_status()
+                timeout=10,
+            ) as response:
+                response.raise_for_status()
 
-            self.session_id = response.headers.get("mcp-session-id")
-            if not self.session_id:
-                print("Error: No mcp-session-id in response headers")
-                sys.exit(1)
+                self.session_id = response.headers.get("mcp-session-id")
+                if not self.session_id:
+                    print("Error: No mcp-session-id in response headers")
+                    sys.exit(1)
 
-            print(f"Connected. Session ID: {self.session_id}")
+                print(f"Connected. Session ID: {self.session_id}")
 
-            init_response = None
-            for line in response.iter_lines():
-                if line:
-                    decoded_line = line.decode('utf-8')
-                    if decoded_line.startswith("data:"):
-                        data = decoded_line[5:].strip()
-                        if data and data != '':
-                            try:
-                                msg = json.loads(data)
-                                if msg.get("id") == 1:
-                                    init_response = msg
-                                    break
-                            except json.JSONDecodeError:
-                                continue
-
-            response.close()
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    decoded_line = line.decode("utf-8")
+                    if not decoded_line.startswith("data:"):
+                        continue
+                    data = decoded_line[5:].strip()
+                    if not data:
+                        continue
+                    try:
+                        msg = json.loads(data)
+                        if msg.get("id") == 1:
+                            init_response = msg
+                            break
+                    except json.JSONDecodeError:
+                        continue
 
             if not init_response or "result" not in init_response:
                 print("Failed to get initialization response")
@@ -85,14 +107,16 @@ class MCPClient:
                 BASE_URL,
                 headers={
                     "Accept": "text/event-stream",
-                    "mcp-session-id": self.session_id
+                    "mcp-session-id": self.session_id,
                 },
                 stream=True,
-                timeout=None
+                timeout=None,
             )
             get_response.raise_for_status()
 
-            self.read_thread = threading.Thread(target=self._listen_sse, args=(get_response,), daemon=True)
+            self.read_thread = threading.Thread(
+                target=self._listen_sse, args=(get_response,), daemon=True
+            )
             self.read_thread.start()
 
             if not self.connected.wait(timeout=5):
@@ -101,33 +125,37 @@ class MCPClient:
 
             self.rpc("notifications/initialized", {})
 
-        except Exception as e:
-            print(f"Connection failed: {e}")
+        except (requests.RequestException, UnicodeDecodeError, OSError) as err:
+            print(f"Connection failed: {err}")
             sys.exit(1)
 
-
-    def _listen_sse(self, initial_response):
+    def _listen_sse(self, initial_response: requests.Response) -> None:
         response = initial_response
 
         while True:
             self.connected.set()
             try:
                 for line in response.iter_lines():
-                    if line:
-                        decoded_line = line.decode('utf-8')
-                        if decoded_line.startswith("event:"):
+                    if not line:
+                        continue
+                    decoded_line = line.decode("utf-8")
+                    if decoded_line.startswith("event:"):
+                        continue
+                    if decoded_line.startswith("data:"):
+                        data = decoded_line[5:].strip()
+                        if not data:
                             continue
-                        if decoded_line.startswith("data:"):
-                            data = decoded_line[5:].strip()
-                            if not data:
-                                continue
-                            try:
-                                msg = json.loads(data)
-                                self._handle_message(msg)
-                            except json.JSONDecodeError:
-                                print(f"Failed to decode JSON: {data}")
-            except Exception as e:
-                print(f"SSE stream error: {e}")
+                        try:
+                            msg = json.loads(data)
+                            self._handle_message(msg)
+                        except json.JSONDecodeError:
+                            print(f"Failed to decode JSON: {data}")
+            except (
+                requests.RequestException,
+                UnicodeDecodeError,
+                OSError,
+            ) as err:
+                print(f"SSE stream error: {err}")
             finally:
                 self.connected.clear()
                 if response:
@@ -143,30 +171,32 @@ class MCPClient:
             try:
                 headers = {
                     "Accept": "text/event-stream",
-                    "mcp-session-id": self.session_id
+                    "mcp-session-id": self.session_id,
                 }
                 print(f"Reconnecting to {BASE_URL} with session {self.session_id}")
                 response = requests.get(
                     BASE_URL,
                     headers=headers,
                     stream=True,
-                    timeout=None
+                    timeout=None,
                 )
                 response.raise_for_status()
                 print("Reconnected.")
                 self.connected.set()
-            except Exception as e:
-                print(f"Reconnection failed: {e}")
+            except (requests.RequestException, OSError) as err:
+                print(f"Reconnection failed: {err}")
                 time.sleep(2)
 
-    def _handle_message(self, msg):
+    def _handle_message(self, msg: dict[str, Any]) -> None:
         if "id" in msg:
             with self.lock:
                 self.responses[msg["id"]] = msg
         elif "method" in msg:
             pass
 
-    def _wait_for_response(self, msg_id, timeout=5):
+    def _wait_for_response(
+        self, msg_id: int, timeout: float = 5.0
+    ) -> dict[str, Any] | None:
         start_time = time.time()
         while time.time() - start_time < timeout:
             with self.lock:
@@ -175,7 +205,19 @@ class MCPClient:
             time.sleep(0.1)
         return None
 
-    def rpc(self, method, params={}):
+    def rpc(
+        self, method: str, params: Mapping[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Sends a JSON-RPC request or notification and waits for its response.
+
+        Args:
+            method: JSON-RPC method name (e.g., ``tools/call``).
+            params: Optional mapping of JSON-RPC parameters.
+
+        Returns:
+            Decoded JSON-RPC response dictionary, or ``None`` for
+            notifications or on transport/timeout failures.
+        """
         if not self.connected.is_set():
             print("Waiting for connection...")
             if not self.connected.wait(timeout=10):
@@ -184,13 +226,13 @@ class MCPClient:
 
         is_notification = method.startswith("notifications/")
 
-        payload = {
+        payload: dict[str, Any] = {
             "jsonrpc": "2.0",
             "method": method,
-            "params": params
+            "params": dict(params) if params is not None else {},
         }
 
-        current_id = None
+        current_id: int | None = None
         if not is_notification:
             self.msg_id += 1
             current_id = self.msg_id
@@ -199,57 +241,58 @@ class MCPClient:
         headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
-            "mcp-session-id": self.session_id
+            "mcp-session-id": self.session_id or "",
         }
 
         try:
-            response = requests.post(BASE_URL, json=payload, headers=headers, stream=True, timeout=10)
+            with requests.post(
+                BASE_URL, json=payload, headers=headers, stream=True, timeout=10
+            ) as response:
+                if response.status_code == 200:
+                    content_type = response.headers.get("Content-Type", "")
+                    if "text/event-stream" in content_type:
+                        for line in response.iter_lines():
+                            if not line:
+                                continue
+                            decoded_line = line.decode("utf-8")
+                            if not decoded_line.startswith("data:"):
+                                continue
+                            data = decoded_line[5:].strip()
+                            if not data:
+                                continue
+                            try:
+                                msg = json.loads(data)
+                                if msg.get("id") == current_id:
+                                    return msg
+                                self._handle_message(msg)
+                            except json.JSONDecodeError:
+                                continue
+                    else:
+                        try:
+                            json_resp = response.json()
+                            if "result" in json_resp or "error" in json_resp:
+                                return json_resp
+                        except (json.JSONDecodeError, ValueError):
+                            pass
+                elif response.status_code != 202:
+                    print(
+                        f"Request failed with status {response.status_code}: "
+                        f"{response.text}"
+                    )
+                    response.raise_for_status()
 
-            if response.status_code == 200:
-                if "text/event-stream" in response.headers.get("Content-Type", ""):
-                    for line in response.iter_lines():
-                        if line:
-                            decoded_line = line.decode('utf-8')
-                            if decoded_line.startswith("data:"):
-                                data = decoded_line[5:].strip()
-                                if data:
-                                    try:
-                                        msg = json.loads(data)
-                                        if msg.get("id") == current_id:
-                                            response.close()
-                                            return msg
-                                        else:
-                                            self._handle_message(msg)
-                                    except json.JSONDecodeError:
-                                        continue
-                else:
-                    try:
-                        json_resp = response.json()
-                        if "result" in json_resp or "error" in json_resp:
-                            return json_resp
-                    except:
-                        pass
-            elif response.status_code == 202:
-                pass
-            else:
-                print(f"Request failed with status {response.status_code}: {response.text}")
-                response.raise_for_status()
-
-            if is_notification:
-                response.close()
+            if current_id is None:
                 return None
 
             res = self._wait_for_response(current_id)
             if res:
-                response.close()
                 return res
 
             print(f"Timeout waiting for response to {method}")
-            response.close()
             return None
 
-        except Exception as e:
-            print(f"Request failed: {e}")
+        except (requests.RequestException, UnicodeDecodeError, OSError) as err:
+            print(f"Request failed: {err}")
             return None
 
 
@@ -257,7 +300,7 @@ class MCPClient:
 # Test helpers
 # ---------------------------------------------------------------------------
 
-EXPECTED_TOOLS = {
+EXPECTED_TOOLS: frozenset[str] = frozenset({
     "r2000_set_label_name",
     "r2000_set_comment",
     "r2000_set_data_type",
@@ -291,9 +334,9 @@ EXPECTED_TOOLS = {
     "r2000_set_region",
     "r2000_remove_region",
     "r2000_set_target_region",
-}
+})
 
-REMOVED_TOOLS = {
+REMOVED_TOOLS: frozenset[str] = frozenset({
     "r2000_convert_region_to_code",
     "r2000_convert_region_to_bytes",
     "r2000_convert_region_to_words",
@@ -315,7 +358,7 @@ REMOVED_TOOLS = {
     "r2000_get_symbol_table",
     "r2000_get_all_comments",
     "r2000_get_analyzed_blocks",
-}
+})
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +434,7 @@ def detect_base_address(client: MCPClient) -> BinaryInfo:
     return info
 
 
-def test_list_tools(client):
+def test_list_tools(client: MCPClient) -> None:
     print("\nTesting tools/list...")
     res = client.rpc("tools/list")
     if not (res and "result" in res):
@@ -399,7 +442,7 @@ def test_list_tools(client):
         return
 
     tools = res["result"]["tools"]
-    names = set(t["name"] for t in tools)
+    names = {t["name"] for t in tools}
     print(f"Found {len(tools)} tools: {sorted(names)}")
 
     missing = EXPECTED_TOOLS - names
@@ -413,7 +456,7 @@ def test_list_tools(client):
         print(f"PASS: All {len(EXPECTED_TOOLS)} expected tools present, no removed tools found.")
 
 
-def test_set_label(client):
+def test_set_label(client: MCPClient) -> None:
     print("\nTesting r2000_set_label_name...")
     res = client.rpc("tools/call", {
         "name": "r2000_set_label_name",
@@ -436,7 +479,7 @@ def test_set_label(client):
         print(f"FAIL: {res}")
 
 
-def test_set_comment(client):
+def test_set_comment(client: MCPClient) -> None:
     print("\nTesting r2000_set_comment (line)...")
     res = client.rpc("tools/call", {
         "name": "r2000_set_comment",
@@ -504,7 +547,7 @@ def test_set_comment(client):
         print(f"FAIL: {res_clear}")
 
 
-def test_set_data_type(client):
+def test_set_data_type(client: MCPClient) -> None:
     print("\nTesting r2000_set_data_type...")
 
     cases = [
@@ -576,7 +619,7 @@ def test_set_data_type(client):
         print(f"  FAIL: no response for unknown data_type: {res}")
 
 
-def test_read_region(client):
+def test_read_region(client: MCPClient) -> None:
     print("\nTesting r2000_read_region (disasm)...")
     res = client.rpc("tools/call", {
         "name": "r2000_read_region",
@@ -629,7 +672,7 @@ def test_read_region(client):
         print(f"FAIL: {res}")
 
 
-def test_read_selected(client):
+def test_read_selected(client: MCPClient) -> None:
     print("\nTesting r2000_read_selected (disasm)...")
     res = client.rpc("tools/call", {
         "name": "r2000_read_selected",
@@ -664,7 +707,7 @@ def test_read_selected(client):
         print(f"FAIL: {res}")
 
 
-def test_get_binary_info(client):
+def test_get_binary_info(client: MCPClient) -> None:
     print("\nTesting r2000_get_binary_info...")
     res = client.rpc("tools/call", {
         "name": "r2000_get_binary_info",
@@ -685,7 +728,7 @@ def test_get_binary_info(client):
         print(f"FAIL: {res}")
 
 
-def test_misc_tools(client):
+def test_misc_tools(client: MCPClient) -> None:
     print("\nTesting miscellaneous tools...")
 
     # Search Memory
@@ -732,8 +775,8 @@ def test_misc_tools(client):
                         print(f"  FAIL: bad structure: {c}")
             else:
                 print("  FAIL: not a list")
-        except Exception as e:
-            print(f"  FAIL: {e}")
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as err:
+            print(f"  FAIL: {err}")
     else:
         print(f"  FAIL: {res}")
 
@@ -759,21 +802,21 @@ def test_misc_tools(client):
         print(f"  FAIL: {res}")
 
 
-def test_search_disassembly(client):
+def test_search_disassembly(client: MCPClient) -> None:
     print("\nTesting r2000_search_disassembly...")
 
-    def call(arguments):
+    def call(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         return client.rpc("tools/call", {
             "name": "r2000_search_disassembly",
             "arguments": arguments,
         })
 
-    def get_results(res):
+    def get_results(res: Mapping[str, Any]) -> list[dict[str, Any]] | None:
         """Parse the JSON result list from an MCP response."""
         try:
             text = res["result"]["content"][0]["text"]
             return json.loads(text)
-        except Exception:
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
             return None
 
     # Plain-text search — should return a list (possibly empty on a blank project)
@@ -843,7 +886,7 @@ def test_search_disassembly(client):
         print(f"  FAIL: {res}")
 
 
-def test_list_resources(client):
+def test_list_resources(client: MCPClient) -> None:
     print("\nTesting resources/list...")
     res = client.rpc("resources/list")
     if res and "result" in res:
@@ -858,7 +901,7 @@ def test_list_resources(client):
         print(f"FAIL: {res}")
 
 
-def test_get_disassembly_cursor(client):
+def test_get_disassembly_cursor(client: MCPClient) -> None:
     print("\nTesting r2000_get_disassembly_cursor...")
     res = client.rpc("tools/call", {
         "name": "r2000_get_disassembly_cursor",
@@ -874,7 +917,7 @@ def test_get_disassembly_cursor(client):
         print(f"FAIL: {res}")
 
 
-def test_jump_to_address(client):
+def test_jump_to_address(client: MCPClient) -> None:
     print("\nTesting r2000_jump_to_address...")
 
     print("- Getting current cursor...")
@@ -909,7 +952,7 @@ def test_jump_to_address(client):
         print(f"FAIL: {res2}")
 
 
-def test_batch_execute(client):
+def test_batch_execute(client: MCPClient) -> None:
     print("\nTesting r2000_batch_execute...")
 
     calls = [
@@ -944,15 +987,15 @@ def test_batch_execute(client):
                     print(f"FAIL: {len(failed)} call(s) failed: {failed}")
             else:
                 print(f"FAIL: Expected {len(calls)} results, got: {results}")
-        except Exception as e:
-            print(f"FAIL: JSON parsing error: {e}")
+        except (json.JSONDecodeError, TypeError) as err:
+            print(f"FAIL: JSON parsing error: {err}")
     elif res and "error" in res:
         print(f"FAIL: {res['error']}")
     else:
         print(f"FAIL: No response: {res}")
 
 
-def test_toggle_splitter(client):
+def test_toggle_splitter(client: MCPClient) -> None:
     print("\nTesting r2000_toggle_splitter...")
     res = client.rpc("tools/call", {
         "name": "r2000_toggle_splitter",
@@ -971,7 +1014,7 @@ def test_toggle_splitter(client):
         print(f"FAIL: {res}")
 
 
-def test_add_scope(client):
+def test_add_scope(client: MCPClient) -> None:
     print("\nTesting r2000_add_scope...")
     res = client.rpc("tools/call", {
         "name": "r2000_add_scope",
@@ -990,7 +1033,7 @@ def test_add_scope(client):
         print(f"FAIL: {res}")
 
 
-def test_undo_redo(client):
+def test_undo_redo(client: MCPClient) -> None:
     print("\nTesting r2000_undo / r2000_redo...")
     res = client.rpc("tools/call", {"name": "r2000_undo", "arguments": {}})
     if res and "result" in res:
@@ -1005,7 +1048,7 @@ def test_undo_redo(client):
         print(f"FAIL (redo): {res}")
 
 
-def assert_error(res, description):
+def assert_error(res: Mapping[str, Any] | None, description: str) -> bool:
     """Assert that an MCP response contains an error (not a result). Prints PASS/FAIL."""
     if res and "error" in res:
         msg = res["error"].get("message", "")
@@ -1025,16 +1068,16 @@ def assert_error(res, description):
         return False
 
 
-def test_malformed_calls(client):
+def test_malformed_calls(client: MCPClient) -> None:
     print("\nTesting malformed MCP calls (all should return errors)...")
     all_pass = True
 
-    def check(res, description):
+    def check(res: Mapping[str, Any] | None, description: str) -> None:
         nonlocal all_pass
         if not assert_error(res, description):
             all_pass = False
 
-    def call(name, arguments):
+    def call(name: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         return client.rpc("tools/call", {"name": name, "arguments": arguments})
 
     # -----------------------------------------------------------------------
@@ -1337,7 +1380,7 @@ def test_malformed_calls(client):
         sys.exit(1)
 
 
-def test_project_enums_crud(client):
+def test_project_enums_crud(client: MCPClient) -> None:
     print("\nTesting project enums CRUD...")
 
     # 1. Create project enum
@@ -1464,7 +1507,7 @@ def test_project_enums_crud(client):
         return
 
 
-def _require_tool_text(res: dict | None, label: str) -> str:
+def _require_tool_text(res: Mapping[str, Any] | None, label: str) -> str:
     if not res or "result" not in res:
         print(f"  FAIL: {label} request failed: {res}")
         sys.exit(1)
@@ -1971,7 +2014,7 @@ def test_address_regions_e2e(
         )
 
 
-def test_unpack_binary(client):
+def test_unpack_binary(client: MCPClient) -> None:
     print("\nTesting r2000_unpack_binary...")
     res = client.rpc("tools/call", {
         "name": "r2000_unpack_binary",
@@ -1984,7 +2027,7 @@ def test_unpack_binary(client):
         print(f"  FAIL: expected unpack to fail and return an error, got: {res}")
 
 
-def test_discover_and_subscriptions_2026_07_28():
+def test_discover_and_subscriptions_2026_07_28() -> None:
     print("\nTesting MCP 2026-07-28 server/discover & subscriptions/listen...")
     req_meta = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -2009,22 +2052,21 @@ def test_discover_and_subscriptions_2026_07_28():
             "_meta": req_meta
         }
     }
-    resp = requests.post(
+    discover_msg = None
+    with requests.post(
         BASE_URL,
         json=discover_payload,
         headers={**headers, "Mcp-Method": "server/discover"},
         stream=True,
-        timeout=5
-    )
-    resp.raise_for_status()
-    discover_msg = None
-    for line in resp.iter_lines():
-        if line:
-            decoded = line.decode("utf-8")
-            if decoded.startswith("data:"):
-                discover_msg = json.loads(decoded[5:].strip())
-                break
-    resp.close()
+        timeout=5,
+    ) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if line:
+                decoded = line.decode("utf-8")
+                if decoded.startswith("data:"):
+                    discover_msg = json.loads(decoded[5:].strip())
+                    break
 
     if not discover_msg or "result" not in discover_msg:
         print(f"  FAIL: server/discover returned invalid response: {discover_msg}")
@@ -2052,25 +2094,26 @@ def test_discover_and_subscriptions_2026_07_28():
             }
         }
     }
-    sub_resp = requests.post(
+    ack_msg = None
+    with requests.post(
         BASE_URL,
         json=sub_payload,
         headers={**headers, "Mcp-Method": "subscriptions/listen"},
         stream=True,
-        timeout=5
-    )
-    if sub_resp.status_code != 200:
-        print(f"  FAIL: subscriptions/listen returned HTTP {sub_resp.status_code}")
-        sys.exit(1)
+        timeout=5,
+    ) as sub_resp:
+        if sub_resp.status_code != 200:
+            print(
+                f"  FAIL: subscriptions/listen returned HTTP {sub_resp.status_code}"
+            )
+            sys.exit(1)
 
-    ack_msg = None
-    for line in sub_resp.iter_lines():
-        if line:
-            decoded = line.decode("utf-8")
-            if decoded.startswith("data:"):
-                ack_msg = json.loads(decoded[5:].strip())
-                break
-    sub_resp.close()
+        for line in sub_resp.iter_lines():
+            if line:
+                decoded = line.decode("utf-8")
+                if decoded.startswith("data:"):
+                    ack_msg = json.loads(decoded[5:].strip())
+                    break
 
     if not ack_msg or ack_msg.get("method") != "notifications/subscriptions/acknowledged":
         print(f"  FAIL: subscriptions/listen did not send acknowledgment notification: {ack_msg}")
@@ -2078,7 +2121,8 @@ def test_discover_and_subscriptions_2026_07_28():
     print("  PASS: subscriptions/listen acknowledged over SSE stream")
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Runs the end-to-end MCP verification suite."""
     test_discover_and_subscriptions_2026_07_28()
     client = MCPClient()
     client.start()
@@ -2105,3 +2149,7 @@ if __name__ == "__main__":
     test_project_enums_crud(client)
     test_address_regions_e2e(client, binary_info)
     test_unpack_binary(client)
+
+
+if __name__ == "__main__":
+    main()

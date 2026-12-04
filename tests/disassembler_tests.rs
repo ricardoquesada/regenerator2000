@@ -1,9 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use regenerator2000_core::disassembler::{Disassembler, DisassemblyLine};
-use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
-    AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
+    Addr, AnnotationManager, AppState, Assembler, BlockType, DocumentSettings, ImmediateFormat,
+    Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset, SymbolicOffsetBase, XRef,
+    XRefKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +18,7 @@ fn test_tass_formatting_force_w() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // LDA $0012 (Absolute) -> should be LDA @w $0012
     let code = vec![0xAD, 0x12, 0x00]; // AD = LDA Abs
@@ -51,7 +52,7 @@ fn test_tass_formatting_no_force_if_disabled() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0xAD, 0x12, 0x00];
     let block_types = vec![BlockType::Code, BlockType::Code, BlockType::Code];
@@ -81,7 +82,7 @@ fn test_acme_formatting_basic() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0xAD, 0x12, 0x34]; // LDA $3412
     let block_types = vec![BlockType::Code, BlockType::Code, BlockType::Code];
@@ -117,7 +118,7 @@ fn test_text_char_limit_configurable() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let lines = disassembler.disassemble(
         &data,
@@ -160,7 +161,7 @@ fn test_screencode_limit_configurable() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let lines = disassembler.disassemble(
         &data,
@@ -201,7 +202,7 @@ fn test_acme_directives() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // .BYTE equivalent
     let code = vec![0xFF];
@@ -233,15 +234,15 @@ fn test_acme_lowercase_output() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Add a label with MixedCase name
     labels.insert(
-        regenerator2000_core::state::Addr(0x1005),
-        vec![regenerator2000_core::state::Label {
+        Addr(0x1005),
+        vec![Label {
             name: "MixedCaseLabel".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -293,7 +294,7 @@ fn test_acme_plus2_formatting() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // LDA $0012 (Absolute) -> should be lda+2 $0012
     let code = vec![0xAD, 0x12, 0x00]; // AD = LDA Abs
@@ -327,15 +328,15 @@ fn test_xref_formatting_with_dollar() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Create a label with references
     labels.insert(
-        regenerator2000_core::state::Addr(0x1000),
-        vec![regenerator2000_core::state::Label {
+        Addr(0x1000),
+        vec![Label {
             name: "TestLabel".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -345,16 +346,10 @@ fn test_xref_formatting_with_dollar() {
 
     let mut cross_refs = BTreeMap::new();
     cross_refs.insert(
-        regenerator2000_core::state::Addr(0x1000),
+        Addr(0x1000),
         vec![
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2000),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x3000),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
+            XRef::new(Addr(0x2000), XRefKind::Read),
+            XRef::new(Addr(0x3000), XRefKind::Read),
         ],
     );
 
@@ -367,7 +362,7 @@ fn test_xref_formatting_with_dollar() {
         &AnnotationManager::default(),
         &cross_refs,
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);
@@ -385,15 +380,15 @@ fn test_xref_count_configurable() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Create a label with many references
     labels.insert(
-        regenerator2000_core::state::Addr(0x1000),
-        vec![regenerator2000_core::state::Label {
+        Addr(0x1000),
+        vec![Label {
             name: "ManyRefs".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -402,32 +397,14 @@ fn test_xref_count_configurable() {
 
     let mut cross_refs = BTreeMap::new();
     cross_refs.insert(
-        regenerator2000_core::state::Addr(0x1000),
+        Addr(0x1000),
         vec![
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2000),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2001),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2002),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2003),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2004),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
-            regenerator2000_core::state::XRef::new(
-                regenerator2000_core::state::Addr(0x2005),
-                regenerator2000_core::state::XRefKind::Read,
-            ),
+            XRef::new(Addr(0x2000), XRefKind::Read),
+            XRef::new(Addr(0x2001), XRefKind::Read),
+            XRef::new(Addr(0x2002), XRefKind::Read),
+            XRef::new(Addr(0x2003), XRefKind::Read),
+            XRef::new(Addr(0x2004), XRefKind::Read),
+            XRef::new(Addr(0x2005), XRefKind::Read),
         ],
     );
 
@@ -442,7 +419,7 @@ fn test_xref_count_configurable() {
         &AnnotationManager::default(),
         &cross_refs,
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
     assert_eq!(lines.len(), 1);
     // Should show 5 items
@@ -461,7 +438,7 @@ fn test_xref_count_configurable() {
         &AnnotationManager::default(),
         &cross_refs,
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
     let comment = &lines[0].comment;
     assert!(comment.contains("$2000, $2001"));
@@ -478,7 +455,7 @@ fn test_xref_count_configurable() {
         &AnnotationManager::default(),
         &cross_refs,
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
     assert!(lines[0].comment.is_empty());
 }
@@ -492,7 +469,7 @@ fn test_text_and_screencode_disassembly() {
     };
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // "ABC"
     let code = vec![0x41, 0x42, 0x43];
@@ -591,7 +568,7 @@ fn test_text_mixed_content() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // $00, $01, "A", "B", $00
     let code = vec![0x00, 0x01, 0x41, 0x42, 0x00];
@@ -631,7 +608,7 @@ fn test_text_escaping() {
     let mut settings = DocumentSettings::default();
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // String: Quote " Backslash \
     // ASCII: 51 75 6f 74 65 20 22 20 42 61 63 6b 73 6c 61 73 68 20 5c
@@ -688,7 +665,7 @@ fn test_screencode_mixed() {
     let mut settings = DocumentSettings::default();
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Test quote escaping and invalid byte fallback in screencode: 0x22 ("), 0xFF (invalid), 0x22 (").
 
@@ -752,7 +729,7 @@ fn test_tass_screencode_enc_wrapping() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // "ABC" in screencode (0x01, 0x02, 0x03)
     let code = vec![0x01, 0x02, 0x03];
@@ -799,7 +776,7 @@ fn test_tass_screencode_multiline_wrapping() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 40 bytes of screencode (exceeds 32 byte limit per line)
     // 0x01 * 40
@@ -854,7 +831,7 @@ fn test_text_show_bytes_is_false() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0x41, 0x42, 0x43]; // "ABC"
     let block_types = vec![
@@ -876,7 +853,10 @@ fn test_text_show_bytes_is_false() {
     );
 
     // Filter for the .text line
-    let text_line = lines.iter().find(|l| l.mnemonic == ".text").unwrap();
+    let text_line = lines
+        .iter()
+        .find(|l| l.mnemonic == ".text")
+        .expect("PETSCII .text line should be emitted");
     assert!(!text_line.show_bytes, "Text blocks should not show bytes");
 }
 
@@ -889,7 +869,7 @@ fn test_screencode_show_bytes_is_false() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0x01, 0x02, 0x03]; // "ABC" in screencode
     let block_types = vec![
@@ -911,7 +891,10 @@ fn test_screencode_show_bytes_is_false() {
     );
 
     // Filter for the .text line (inside .encode block)
-    let text_line = lines.iter().find(|l| l.mnemonic == ".text").unwrap();
+    let text_line = lines
+        .iter()
+        .find(|l| l.mnemonic == ".text")
+        .expect("screencode .text line should be emitted");
     assert!(
         !text_line.show_bytes,
         "Screencode blocks should not show bytes"
@@ -927,7 +910,7 @@ fn test_databyte_show_bytes_is_false() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0x10, 0x20];
     let block_types = vec![BlockType::DataByte, BlockType::DataByte];
@@ -960,7 +943,7 @@ fn test_dataword_show_bytes_is_false() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0x10, 0x20]; // $2010
     let block_types = vec![BlockType::DataWord, BlockType::DataWord];
@@ -993,7 +976,7 @@ fn test_address_show_bytes_is_false() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0x10, 0x20]; // $2010
     let block_types = vec![BlockType::Address, BlockType::Address];
@@ -1022,7 +1005,7 @@ fn test_tass_block_separation() {
     };
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // SC (1 byte), Code (1 byte), SC (1 byte)
     let code = vec![0x01, 0xEA, 0x02];
@@ -1063,8 +1046,6 @@ fn test_tass_block_separation() {
 
 #[test]
 fn test_tass_label_interruption() {
-    use regenerator2000_core::state::{AnnotationManager, Label, LabelKind, LabelType};
-
     let settings = DocumentSettings {
         assembler: Assembler::Tass64,
         ..Default::default()
@@ -1074,7 +1055,7 @@ fn test_tass_label_interruption() {
 
     // Label at index 1 (0x1001)
     labels.insert(
-        regenerator2000_core::state::Addr(0x1001),
+        Addr(0x1001),
         vec![Label {
             name: "MID".to_string(),
             kind: LabelKind::Auto,
@@ -1082,7 +1063,7 @@ fn test_tass_label_interruption() {
         }],
     );
 
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // SC (2 bytes)
     let code = vec![0x01, 0x02];
@@ -1140,7 +1121,7 @@ fn test_tass_screencode_single_byte_special() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Single byte $4F
     let code = vec![0x4F];
@@ -1183,7 +1164,7 @@ fn test_tass_screencode_case_mapping() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Case A: 30 2d 39 2c 20 08 0f 0c 01 20 03 0f 0d 0f (0-9, HOLA COMO)
     let bytes_a = vec![
@@ -1244,7 +1225,7 @@ fn test_screencode_threshold_per_formatter() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 64tass has threshold $5F:
     // 0x5E -> < 0x5F. Maps to ASCII $5E + $20 = $7E = '~'. Text.
@@ -1267,7 +1248,7 @@ fn test_screencode_threshold_per_formatter() {
 
     // Expected: .text "~", $5f, $60
     // Tass wraps in .encode ... .endencode
-    let text_lines: Vec<&regenerator2000_core::disassembler::DisassemblyLine> =
+    let text_lines: Vec<&DisassemblyLine> =
         lines.iter().filter(|l| l.mnemonic == ".text").collect();
 
     assert_eq!(text_lines.len(), 1);
@@ -1282,7 +1263,7 @@ fn test_acme_screencode_case_inversion() {
     };
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // ACME has threshold $5F, so $00-$5E are all text.
     // Screencodes:
@@ -1322,7 +1303,7 @@ fn test_target_address_population() {
     let settings = DocumentSettings::default();
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 1. JMP $1234 (4C 34 12)
     // 2. BNE +4 (D0 04) -> 1003 + 2 + 4 = 1009
@@ -1357,17 +1338,11 @@ fn test_target_address_population() {
     assert_eq!(lines.len(), 3);
 
     // JMP $1234
-    assert_eq!(
-        lines[0].target_address,
-        Some(regenerator2000_core::state::Addr(0x1234))
-    );
+    assert_eq!(lines[0].target_address, Some(Addr(0x1234)));
 
     // BNE +4
     // Address of BNE is 1003. Length 2. Next PC = 1005. Offset +4. Target = 1009.
-    assert_eq!(
-        lines[1].target_address,
-        Some(regenerator2000_core::state::Addr(0x1009))
-    );
+    assert_eq!(lines[1].target_address, Some(Addr(0x1009)));
 
     // NOP
     assert_eq!(lines[2].target_address, None);
@@ -1382,7 +1357,7 @@ fn test_target_address_specific_instructions() {
     };
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 1. JSR $2000 (20 00 20) -> Should have target
     // 2. JMP (Indirect) (6C 34 12) -> Should NOT have target
@@ -1426,10 +1401,7 @@ fn test_target_address_specific_instructions() {
 
     // JSR $2000
     assert_eq!(lines[0].mnemonic, "jsr");
-    assert_eq!(
-        lines[0].target_address,
-        Some(regenerator2000_core::state::Addr(0x2000))
-    );
+    assert_eq!(lines[0].target_address, Some(Addr(0x2000)));
 
     // JMP ($1234)
     assert_eq!(lines[1].mnemonic, "jmp");
@@ -1451,8 +1423,10 @@ fn test_target_address_specific_instructions() {
 #[test]
 fn test_side_comment_propagation_suppressed_for_code() {
     let labels = BTreeMap::new();
-    let mut user_side_comments = BTreeMap::new();
-    user_side_comments.insert(Addr(0x1000), "Loop Start".to_string());
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::Offset(0), |e| {
+        e.user_side_comment = Some("Loop Start".to_string());
+    });
 
     // $1000: BNE $1000 -> D0 FE
     let data = vec![0xD0, 0xFE];
@@ -1467,18 +1441,7 @@ fn test_side_comment_propagation_suppressed_for_code() {
         &labels,
         Addr(0x1000),
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
-            for (a, c) in m {
-                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
-                    Some(o) if o < data.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
         &BTreeSet::new(),
@@ -1502,18 +1465,7 @@ fn test_side_comment_propagation_suppressed_for_code() {
         &labels,
         Addr(0x1000),
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
-            for (a, c) in m {
-                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
-                    Some(o) if o < full_data.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
         &BTreeSet::new(),
@@ -1527,8 +1479,10 @@ fn test_side_comment_propagation_suppressed_for_code() {
 #[test]
 fn test_side_comment_propagation_allowed_for_data() {
     let labels = BTreeMap::new();
-    let mut user_side_comments = BTreeMap::new();
-    user_side_comments.insert(Addr(0x2000), "My Data".to_string());
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::external_base(Addr(0x2000)), |e| {
+        e.user_side_comment = Some("My Data".to_string());
+    });
 
     let data = vec![0xAD, 0x00, 0x20]; // LDA $2000
     // Target $2000 is out of bounds of this data block, so is_code_target should be false.
@@ -1544,18 +1498,7 @@ fn test_side_comment_propagation_allowed_for_data() {
         &labels,
         Addr(0x1000),
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
-            for (a, c) in m {
-                let loc = match a.0.checked_sub(0x1000).map(usize::from) {
-                    Some(o) if o < data.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
         &BTreeSet::new(),
@@ -1574,7 +1517,7 @@ fn test_lohi_block() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Data: 00 01 (Lo part), C0 D0 (Hi part)
     // Addr 0: 00 paired with C0 -> $C000
@@ -1610,11 +1553,11 @@ fn test_lohi_block() {
 
     // Case 2: With Label at $C000
     labels.insert(
-        regenerator2000_core::state::Addr(0xC000),
-        vec![regenerator2000_core::state::Label {
+        Addr(0xC000),
+        vec![Label {
             name: "MyLabel".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -1644,7 +1587,7 @@ fn test_lohi_internal_label_regression() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 4 bytes total: 00 01 (Lo), C0 D0 (Hi)
     // Addr: 1000, 1001, 1002, 1003.
@@ -1656,11 +1599,11 @@ fn test_lohi_internal_label_regression() {
     let block_types = vec![BlockType::LoHiAddress; 4];
 
     labels.insert(
-        regenerator2000_core::state::Addr(0x1002), // Midpoint
-        vec![regenerator2000_core::state::Label {
+        Addr(0x1002), // Midpoint
+        vec![Label {
             name: "HiPart".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -1698,7 +1641,7 @@ fn test_hilo_block() {
 
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // Data: C0 D0 (Hi part), 00 01 (Lo part)
     // Addr 0: C0 paired with 00 -> $C000
@@ -1733,11 +1676,11 @@ fn test_hilo_block() {
 
     // Case 2: With Label at $C000
     labels.insert(
-        regenerator2000_core::state::Addr(0xC000),
-        vec![regenerator2000_core::state::Label {
+        Addr(0xC000),
+        vec![Label {
             name: "MyLabel".to_string(),
-            kind: regenerator2000_core::state::LabelKind::User,
-            label_type: regenerator2000_core::state::LabelType::AbsoluteAddress,
+            kind: LabelKind::User,
+            label_type: LabelType::AbsoluteAddress,
         }],
     );
 
@@ -1773,20 +1716,18 @@ fn test_inverted_binary_format() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     let code = vec![0xA9, 0x00, 0xA9, 0xFF]; // LDA #$00, LDA #$FF
     let block_types = vec![BlockType::Code; 4];
 
-    let mut immediate_value_formats = BTreeMap::new();
-    immediate_value_formats.insert(
-        regenerator2000_core::state::Addr(0x1000),
-        regenerator2000_core::state::ImmediateFormat::InvertedBinary,
-    );
-    immediate_value_formats.insert(
-        regenerator2000_core::state::Addr(0x1002),
-        regenerator2000_core::state::ImmediateFormat::InvertedBinary,
-    );
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::Offset(0), |e| {
+        e.immediate_format = Some(ImmediateFormat::InvertedBinary);
+    });
+    ann.update(Location::Offset(2), |e| {
+        e.immediate_format = Some(ImmediateFormat::InvertedBinary);
+    });
 
     let lines = disassembler.disassemble(
         &code,
@@ -1794,21 +1735,7 @@ fn test_inverted_binary_format() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<
-                regenerator2000_core::state::Addr,
-                regenerator2000_core::state::ImmediateFormat,
-            > = &immediate_value_formats;
-            for (a, f) in m {
-                let loc = match a.0.checked_sub(origin.0).map(usize::from) {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.immediate_format = Some(*f));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
         &BTreeSet::new(),
@@ -1827,7 +1754,7 @@ fn test_acme_accumulator_formatting() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // ASL A (0x0A), LSR A (0x4A), ROL A (0x2A), ROR A (0x6A)
     let code = vec![0x0A, 0x4A, 0x2A, 0x6A];
@@ -1874,7 +1801,7 @@ fn test_addresses_per_line() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
     // 8 bytes of data -> 4 pairs for LoHi
     // Lo: 00, 01, 02, 03
@@ -1940,7 +1867,7 @@ fn test_words_per_line() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x2000);
+    let origin = Addr(0x2000);
 
     // 8 bytes -> 4 words:
     // Word 1: 00 10 -> $1000
@@ -2010,10 +1937,6 @@ fn test_bytes_per_line() {
 
 #[test]
 fn test_symbolic_offset_target_side_comment_fallback() {
-    use regenerator2000_core::state::{
-        Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
-    };
-
     let settings = DocumentSettings {
         assembler: Assembler::Tass64,
         ..Default::default()
@@ -2128,11 +2051,6 @@ fn test_symbolic_offset_target_side_comment_fallback() {
 #[test]
 fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and_address_offset_set()
  {
-    use regenerator2000_core::state::{
-        AppState, Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset,
-        SymbolicOffsetBase,
-    };
-
     let mut state = AppState::new();
     state.settings.auto_analyze = false;
     state.set_origin(Addr(0x1000));
@@ -2207,7 +2125,7 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1000) && l.opcode.is_some())
-        .unwrap();
+        .expect("JMP instruction line at $1000");
     assert!(
         jmp_line.mid_instruction_labels(&state).is_empty(),
         "Mid-instruction label at $1001 must be suppressed when address_offset is set"
@@ -2218,7 +2136,7 @@ fn test_mid_instruction_and_body_label_suppressed_when_auto_analyze_disabled_and
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1004) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("DataByte line at $1004");
     assert_eq!(
         data_1004.label, None,
         "Body label at $1004 must be suppressed when address_offset is set"

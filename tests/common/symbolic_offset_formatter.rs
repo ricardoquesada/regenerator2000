@@ -1,4 +1,6 @@
+use regenerator2000_core::cpu;
 use regenerator2000_core::disassembler::Disassembler;
+use regenerator2000_core::disassembler::formatter::FormatContext;
 use regenerator2000_core::state::{
     Addr, AddressMap, AnnotationManager, Assembler, BlockType, DocumentSettings, ImmediateFormat,
     Label, LabelKind, LabelType, Location, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
@@ -12,13 +14,15 @@ pub fn format_raw_instruction(
     operands: &[u8],
     address: u16,
 ) -> (String, String) {
-    let opcodes = regenerator2000_core::cpu::opcodes();
+    let opcodes = cpu::opcodes();
     let labels = BTreeMap::new();
     let annotations = AnnotationManager::default();
     let empty_enums = BTreeMap::new();
     let address_map = AddressMap::new(Addr(address));
-    let ctx = regenerator2000_core::disassembler::formatter::FormatContext {
-        opcode: opcodes[usize::from(opcode_byte)].as_ref().unwrap(),
+    let ctx = FormatContext {
+        opcode: opcodes[usize::from(opcode_byte)]
+            .as_ref()
+            .expect("opcode byte must be defined"),
         operands,
         address: Addr(address),
         site_location: Location::Offset(0),

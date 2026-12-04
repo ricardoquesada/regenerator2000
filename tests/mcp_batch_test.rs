@@ -1,9 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use regenerator2000_core::mcp::handler::handle_request;
     use regenerator2000_core::mcp::types::McpRequest;
-    use regenerator2000_core::state::{Addr, AppState, Location, RegionId, TargetSpace};
+    use regenerator2000_core::state::{Addr, AppState, BlockType, Location, RegionId, TargetSpace};
     use regenerator2000_tui::theme::Theme;
     use regenerator2000_tui::ui_state::UIState;
     use serde_json::{Value, json};
@@ -14,7 +14,7 @@ mod tests {
         let mut app_state = AppState::default();
         let origin = Addr(0x1000);
         let data = vec![0xEA; 10]; // NOPs
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         // Initial state check
         assert!(!app_state.labels.contains_key(&Location::Offset(0)));
@@ -59,20 +59,28 @@ mod tests {
         let response = handle_request(&req, &mut app_state, &mut ui_state);
 
         assert!(
-            response.result.is_some(),
+            response.error.is_none(),
             "Batch tool call failed: {:?}",
             response.error
         );
 
-        let result = response.result.unwrap();
-        let content = result.get("content").unwrap().as_array().unwrap();
-        let text_result = content[0].get("text").unwrap().as_str().unwrap();
+        let result = response.result.expect("batch response must have result");
+        let content = result
+            .get("content")
+            .and_then(Value::as_array)
+            .expect("result must have content array");
+        let text_result = content[0]
+            .get("text")
+            .and_then(Value::as_str)
+            .expect("content item 0 must have text");
 
         println!("Batch Result JSON:\n{text_result}");
 
         // Parse the inner JSON result
-        let batch_results: Value = serde_json::from_str(text_result).unwrap();
-        let batch_array = batch_results.as_array().unwrap();
+        let batch_results: Value = serde_json::from_str(text_result).expect("parse batch JSON");
+        let batch_array = batch_results
+            .as_array()
+            .expect("batch result must be JSON array");
 
         assert_eq!(batch_array.len(), 2);
         assert_eq!(batch_array[0]["status"], "success");
@@ -90,16 +98,16 @@ mod tests {
             .annotations
             .get(Location::Offset(0))
             .and_then(|e| e.user_side_comment.as_deref())
-            .unwrap();
+            .expect("user side comment at offset 0");
         assert_eq!(comment, "Loop Entry");
     }
 
     #[test]
     fn test_set_label_rejects_duplicate_name() {
         let mut app_state = AppState::default();
-        let origin = regenerator2000_core::state::Addr(0x1000);
+        let origin = Addr(0x1000);
         let data = vec![0xEA; 10]; // NOPs
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -127,11 +135,9 @@ mod tests {
             response_sender: tx2,
         };
         let response2 = handle_request(&req2, &mut app_state, &mut ui_state);
-        assert!(
-            response2.error.is_some(),
-            "Duplicate label name at different address should return error"
-        );
-        let err = response2.error.unwrap();
+        let err = response2
+            .error
+            .expect("Duplicate label name at different address should return error");
         assert!(
             err.message.contains("already exists"),
             "Error message should mention 'already exists', got: {}",
@@ -158,11 +164,11 @@ mod tests {
     #[test]
     fn test_disassemble_tool() {
         let mut app_state = AppState::default();
-        let origin = regenerator2000_core::state::Addr(0x1000);
+        let origin = Addr(0x1000);
         // JMP $1005 (4C 05 10), NOPs ($1003-$1005), RTS ($1006)
         let data = vec![0x4C, 0x05, 0x10, 0xEA, 0xEA, 0xEA, 0x60];
-        app_state.load_binary(origin, data).unwrap();
-        app_state.block_types = vec![regenerator2000_core::state::BlockType::Undefined; 7];
+        app_state.load_binary(origin, data).expect("load binary");
+        app_state.block_types = vec![BlockType::Undefined; 7];
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -185,34 +191,13 @@ mod tests {
 
         // Verify side effects: Code block type was set at 0x1000..0x1003 and 0x1005..0x1007
         // (addresses $1000, $1001, $1002 are Code, $1003 is Undefined, $1005, $1006 are Code)
-        assert_eq!(
-            app_state.block_types[0],
-            regenerator2000_core::state::BlockType::Code
-        );
-        assert_eq!(
-            app_state.block_types[1],
-            regenerator2000_core::state::BlockType::Code
-        );
-        assert_eq!(
-            app_state.block_types[2],
-            regenerator2000_core::state::BlockType::Code
-        );
-        assert_eq!(
-            app_state.block_types[3],
-            regenerator2000_core::state::BlockType::Undefined
-        );
-        assert_eq!(
-            app_state.block_types[4],
-            regenerator2000_core::state::BlockType::Undefined
-        );
-        assert_eq!(
-            app_state.block_types[5],
-            regenerator2000_core::state::BlockType::Code
-        );
-        assert_eq!(
-            app_state.block_types[6],
-            regenerator2000_core::state::BlockType::Code
-        );
+        assert_eq!(app_state.block_types[0], BlockType::Code);
+        assert_eq!(app_state.block_types[1], BlockType::Code);
+        assert_eq!(app_state.block_types[2], BlockType::Code);
+        assert_eq!(app_state.block_types[3], BlockType::Undefined);
+        assert_eq!(app_state.block_types[4], BlockType::Undefined);
+        assert_eq!(app_state.block_types[5], BlockType::Code);
+        assert_eq!(app_state.block_types[6], BlockType::Code);
 
         // Auto-generated labels should have been placed at $1005 (jump target)
         assert!(app_state.labels.contains_key(&Location::Offset(5)));
@@ -230,7 +215,7 @@ mod tests {
         let data = vec![
             0x85, 0xFC, 0xA9, 0xFF, 0xA0, 0xC0, 0xFF, 0xFF, 0xC0, 0xC0, 0x60,
         ];
-        app_state.load_binary(origin, data).unwrap();
+        app_state.load_binary(origin, data).expect("load binary");
 
         let mut ui_state = UIState::new(Theme::default());
 
@@ -245,9 +230,9 @@ mod tests {
         };
         let list_resp = handle_request(&list_req, &mut app_state, &mut ui_state);
         assert!(list_resp.error.is_none());
-        let tools = list_resp.result.unwrap()["tools"]
+        let tools = list_resp.result.expect("tools/list result")["tools"]
             .as_array()
-            .unwrap()
+            .expect("tools array")
             .clone();
 
         let sym_offset_tool = tools
@@ -350,11 +335,13 @@ mod tests {
             "batch execute failed: {:?}",
             response.error
         );
-        let text_result = response.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let batch_items: Vec<serde_json::Value> = serde_json::from_str(&text_result).unwrap();
+        let text_result =
+            response.result.expect("batch response must have result")["content"][0]["text"]
+                .as_str()
+                .expect("batch content text")
+                .to_string();
+        let batch_items: Vec<Value> =
+            serde_json::from_str(&text_result).expect("parse batch JSON items");
         assert_eq!(batch_items.len(), 7);
         for (idx, item) in batch_items.iter().enumerate() {
             assert_eq!(
@@ -369,7 +356,7 @@ mod tests {
                 .disassembly
                 .iter()
                 .find(|l| l.address == Addr(addr) && !l.bytes.is_empty())
-                .unwrap()
+                .unwrap_or_else(|| panic!("instruction line at ${addr:04X}"))
                 .operand
                 .clone()
         };

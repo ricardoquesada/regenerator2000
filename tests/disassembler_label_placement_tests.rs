@@ -1,11 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
-    AnnotationManager, Assembler, BlockType, DocumentSettings, Label, LabelKind, LabelType,
-    Location,
+    Addr, AnnotationManager, Assembler, BlockType, DocumentSettings, Label, LabelKind, LabelType,
+    Location, XRef, XRefKind,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_tass_label_placement_on_text() {
@@ -15,19 +14,13 @@ fn test_tass_label_placement_on_text() {
     };
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
     let mut cross_refs = BTreeMap::new();
-    cross_refs.insert(
-        regenerator2000_core::state::Addr(0x1000),
-        vec![regenerator2000_core::state::XRef::new(
-            regenerator2000_core::state::Addr(0x2000),
-            regenerator2000_core::state::XRefKind::Read,
-        )],
-    );
+    cross_refs.insert(Addr(0x1000), vec![XRef::new(Addr(0x2000), XRefKind::Read)]);
 
     // Label at start of text block
     labels.insert(
-        regenerator2000_core::state::Addr(0x1000),
+        Addr(0x1000),
         vec![Label {
             name: "TextLabel".to_string(),
             kind: LabelKind::User,
@@ -45,33 +38,10 @@ fn test_tass_label_placement_on_text() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user_line_comments
-        &BTreeMap::new();
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_line_comment = Some(c.clone()));
-            }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, regenerator2000_core::state::ImmediateFormat> = // immediate_value_formats
-        &BTreeMap::new();
-            for (a, f) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.immediate_format = Some(*f));
-            }
-            ann
-        },
+        &AnnotationManager::default(),
         &cross_refs,
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     // Expected Tass output:
@@ -110,15 +80,17 @@ fn test_tass_label_placement_on_screencode() {
     };
     let disassembler = Disassembler::new();
     let mut labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
-    // Add side comment
-    let mut user_side_comments = BTreeMap::new();
-    user_side_comments.insert(Addr(0x1000), "My Side Comment".to_string());
+    // Add side comment at $1000
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::Offset(0), |e| {
+        e.user_side_comment = Some("My Side Comment".to_string());
+    });
 
     // Label at start of screencode block
     labels.insert(
-        regenerator2000_core::state::Addr(0x1000),
+        Addr(0x1000),
         vec![Label {
             name: "ScreenLabel".to_string(),
             kind: LabelKind::User,
@@ -136,22 +108,10 @@ fn test_tass_label_placement_on_screencode() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_side_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     // Expected Tass output:

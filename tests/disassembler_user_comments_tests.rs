@@ -1,10 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
-    AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
+    Addr, AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_user_comments_override_system_comments() {
@@ -15,13 +14,13 @@ fn test_user_comments_override_system_comments() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
-    let mut system_comments = BTreeMap::new();
-    system_comments.insert(Addr(0x1000), "System Comment".to_string());
-
-    let mut user_comments = BTreeMap::new();
-    user_comments.insert(Addr(0x1000), "User Comment".to_string());
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::Offset(0), |e| {
+        e.system_comment = Some("System Comment".to_string());
+        e.user_side_comment = Some("User Comment".to_string());
+    });
 
     let code = vec![0xEA]; // NOP
     let block_types = vec![BlockType::Code];
@@ -32,31 +31,10 @@ fn test_user_comments_override_system_comments() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.system_comment = Some(c.clone()));
-            }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);
@@ -72,13 +50,13 @@ fn test_user_comments_fallthrough() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
-    let mut system_comments = BTreeMap::new();
-    system_comments.insert(Addr(0x1000), "System Comment".to_string());
-
-    let user_comments = BTreeMap::new();
-    // No user comment for 0x1000
+    let mut ann = AnnotationManager::default();
+    // Only system comment for 0x1000; no user comment
+    ann.update(Location::Offset(0), |e| {
+        e.system_comment = Some("System Comment".to_string());
+    });
 
     let code = vec![0xEA]; // NOP
     let block_types = vec![BlockType::Code];
@@ -89,31 +67,10 @@ fn test_user_comments_fallthrough() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.system_comment = Some(c.clone()));
-            }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);
@@ -129,14 +86,14 @@ fn test_user_comments_referenced_address() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
-    // 0x2000 is referenced
-    let mut system_comments = BTreeMap::new();
-    system_comments.insert(Addr(0x2000), "System Ref Comment".to_string());
-
-    let mut user_comments = BTreeMap::new();
-    user_comments.insert(Addr(0x2000), "User Ref Comment".to_string());
+    // 0x2000 is external and referenced
+    let mut ann = AnnotationManager::default();
+    ann.update(Location::external_base(Addr(0x2000)), |e| {
+        e.system_comment = Some("System Ref Comment".to_string());
+        e.user_side_comment = Some("User Ref Comment".to_string());
+    });
 
     // JMP $2000
     let code = vec![0x4C, 0x00, 0x20];
@@ -148,31 +105,10 @@ fn test_user_comments_referenced_address() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.system_comment = Some(c.clone()));
-            }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &user_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);

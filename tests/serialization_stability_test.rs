@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use regenerator2000_core::parser::cartridge::ImportProfile;
@@ -7,15 +7,15 @@ mod tests {
         ProjectSaveContext,
     };
     use std::collections::BTreeMap;
+    use std::env;
+    use std::fs;
+    use std::process;
 
     #[test]
     fn test_serialization_stability() {
         let mut app_state = AppState::new();
-        let mut temp_path = std::env::temp_dir();
-        temp_path.push(format!(
-            "stability_test_{}.regen2000proj",
-            std::process::id()
-        ));
+        let mut temp_path = env::temp_dir();
+        temp_path.push(format!("stability_test_{}.regen2000proj", process::id()));
         app_state.project_path = Some(temp_path.clone());
 
         // 1. Setup a complex state with multiple labels at same addresses and comments
@@ -52,28 +52,24 @@ mod tests {
 
         // Add comments in random order (BTreeMap will handle address order, but let's be sure)
         app_state.annotations.update(Location::Offset(5), |e| {
-            e.user_side_comment = Some("Comment 2".to_string())
+            e.user_side_comment = Some("Comment 2".to_string());
         });
         app_state.annotations.update(Location::Offset(0), |e| {
-            e.user_side_comment = Some("Comment 1".to_string())
+            e.user_side_comment = Some("Comment 1".to_string());
         });
 
         app_state.annotations.update(Location::Offset(5), |e| {
-            e.user_line_comment = Some("Line 2".to_string())
+            e.user_line_comment = Some("Line 2".to_string());
         });
         app_state.annotations.update(Location::Offset(0), |e| {
-            e.user_line_comment = Some("Line 1".to_string())
+            e.user_line_comment = Some("Line 1".to_string());
         });
 
         // 2. Save for the first time
         app_state
-            .save_project(
-                ProjectSaveContext::default(),
-                regenerator2000_core::state::GlobalConfigUpdate::Skip,
-            )
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
             .expect("First save failed");
-        let first_save_content =
-            std::fs::read_to_string(&temp_path).expect("Read first save failed");
+        let first_save_content = fs::read_to_string(&temp_path).expect("Read first save failed");
 
         // 3. Clear state and load
         let mut app_state_2 = AppState::new();
@@ -83,13 +79,9 @@ mod tests {
 
         // 4. Save again
         app_state_2
-            .save_project(
-                ProjectSaveContext::default(),
-                regenerator2000_core::state::GlobalConfigUpdate::Skip,
-            )
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
             .expect("Second save failed");
-        let second_save_content =
-            std::fs::read_to_string(&temp_path).expect("Read second save failed");
+        let second_save_content = fs::read_to_string(&temp_path).expect("Read second save failed");
 
         // 5. Compare
         assert_eq!(
@@ -100,23 +92,23 @@ mod tests {
         // 6. Verify label order specifically in the string if needed,
         // but assert_eq already covers it.
         // Let's check that A_Label comes before Z_Label in the JSON string.
-        let a_pos = first_save_content.find("A_Label").unwrap();
-        let z_pos = first_save_content.find("Z_Label").unwrap();
+        let a_pos = first_save_content
+            .find("A_Label")
+            .expect("A_Label should appear in serialized project JSON");
+        let z_pos = first_save_content
+            .find("Z_Label")
+            .expect("Z_Label should appear in serialized project JSON");
         assert!(
             a_pos < z_pos,
             "Labels were not sorted alphabetically in the project file!"
         );
 
         // Cleanup
-        let _ = std::fs::remove_file(temp_path);
+        let _ = fs::remove_file(temp_path);
     }
 
     #[test]
     fn test_serialization_stability_with_cartridge_profile() {
-        use std::env;
-        use std::fs;
-        use std::process;
-
         for profile in [
             ImportProfile::C64Ultimax,
             ImportProfile::C64GenericCbm80,

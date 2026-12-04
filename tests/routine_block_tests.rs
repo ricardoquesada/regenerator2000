@@ -1,5 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use regenerator2000_core::state::{Addr, AppState, Assembler, BlockType, Location};
+#![allow(clippy::expect_used, clippy::panic)]
+use regenerator2000_core::analyzer;
+use regenerator2000_core::state::{
+    Addr, AppState, Assembler, BlockType, Label, LabelKind, LabelType, Location,
+};
 
 #[test]
 fn test_routine_block_local_symbols_64tass() {
@@ -33,25 +36,25 @@ fn test_routine_block_local_symbols_64tass() {
     state.settings.assembler = Assembler::Tass64;
 
     // First analysis to generate auto labels
-    let result = regenerator2000_core::analyzer::analyze(&state);
+    let result = analyzer::analyze(&state);
     state.labels = result.labels;
     state.cross_refs = result.cross_refs;
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
         Location::Offset(0),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1000".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
     state.labels.insert(
         Location::Offset(7),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1007".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
 
@@ -122,16 +125,16 @@ fn test_routine_block_local_referenced_from_outside() {
     state.splitters.insert(Location::Offset(5));
     state.settings.assembler = Assembler::Tass64;
 
-    let result = regenerator2000_core::analyzer::analyze(&state);
+    let result = analyzer::analyze(&state);
     state.labels = result.labels;
     state.cross_refs = result.cross_refs;
 
     state.labels.insert(
         Location::Offset(0),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1000".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
 
@@ -199,22 +202,26 @@ fn test_routine_split_by_bytes() {
         .update(Location::Offset(0), |e| e.scope = Some(end_offset));
 
     // Split with Bytes at $1040-$104F (offset 0x40 to 0x4F)
-    let byte_start_idx = state.line_index_containing_address(Addr(0x1040)).unwrap();
-    let byte_end_idx = state.line_index_containing_address(Addr(0x104F)).unwrap();
+    let byte_start_idx = state
+        .line_index_containing_address(Addr(0x1040))
+        .expect("line index for $1040");
+    let byte_end_idx = state
+        .line_index_containing_address(Addr(0x104F))
+        .expect("line index for $104F");
     state.set_block_type_region(BlockType::DataByte, Some(byte_start_idx), byte_end_idx);
 
     // Add an explicit label at $1000 that is a Subroutine to start the scope
     state.labels.insert(
         Location::Offset(0),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1000".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::User,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::User,
         }],
     );
 
     // Re-analyze
-    let result = regenerator2000_core::analyzer::analyze(&state);
+    let result = analyzer::analyze(&state);
     state.labels = result.labels;
     state.cross_refs = result.cross_refs;
 
@@ -236,7 +243,7 @@ fn test_routine_split_by_bytes() {
         .disassembly
         .iter()
         .position(|l| l.address == Addr(0x1050))
-        .unwrap();
+        .expect("line at $1050");
 
     // Verify `.block` was emitted at `$1000`, not `$1050`, because they are bridged!
     let proc_line_1050 = &state.disassembly[line_1050_idx];
@@ -247,7 +254,7 @@ fn test_routine_split_by_bytes() {
         .disassembly
         .iter()
         .position(|l| l.address == Addr(0x1000) && l.mnemonic == ".block")
-        .unwrap();
+        .expect(".block line at $1000");
     let proc_line_1000 = &state.disassembly[line_1000_idx];
     assert_eq!(proc_line_1000.mnemonic, ".block");
 
@@ -256,9 +263,13 @@ fn test_routine_split_by_bytes() {
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1055) && !l.bytes.is_empty())
-        .unwrap();
+        .expect("instruction line at $1055");
     assert!(
-        line_1055.label.as_ref().unwrap().starts_with("l"),
+        line_1055
+            .label
+            .as_ref()
+            .expect("label at $1055")
+            .starts_with('l'),
         "Label should be local, got {:?}",
         line_1055.label
     );
@@ -268,7 +279,7 @@ fn test_routine_split_by_bytes() {
         .disassembly
         .iter()
         .find(|l| l.address == Addr(0x1051))
-        .unwrap();
+        .expect("branch line at $1051");
     assert_eq!(line_1051.operand, "l01"); // Second local label in the merged scope (1050 is l00, 1055 is l01)
 }
 
@@ -304,25 +315,25 @@ fn test_routine_block_local_symbols_ca65() {
     state.settings.assembler = Assembler::Ca65;
 
     // First analysis to generate auto labels
-    let result = regenerator2000_core::analyzer::analyze(&state);
+    let result = analyzer::analyze(&state);
     state.labels = result.labels;
     state.cross_refs = result.cross_refs;
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
         Location::Offset(0),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1000".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
     state.labels.insert(
         Location::Offset(7),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1007".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
 
@@ -383,25 +394,25 @@ fn test_routine_block_local_symbols_kickasm() {
     state.settings.assembler = Assembler::Kick;
 
     // First analysis to generate auto labels
-    let result = regenerator2000_core::analyzer::analyze(&state);
+    let result = analyzer::analyze(&state);
     state.labels = result.labels;
     state.cross_refs = result.cross_refs;
 
     // Add manual label for entry point to avoid None
     state.labels.insert(
         Location::Offset(0),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1000".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
     state.labels.insert(
         Location::Offset(7),
-        vec![regenerator2000_core::state::Label {
+        vec![Label {
             name: "s_1007".to_string(),
-            label_type: regenerator2000_core::state::LabelType::Subroutine,
-            kind: regenerator2000_core::state::LabelKind::Auto,
+            label_type: LabelType::Subroutine,
+            kind: LabelKind::Auto,
         }],
     );
 

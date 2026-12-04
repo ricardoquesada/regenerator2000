@@ -1,7 +1,13 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
+use regenerator2000_core::commands::Command;
+use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::parser::cartridge::ImportProfile;
-use regenerator2000_core::state::{Addr, AppState, EnumDefinition, Location, ProjectState};
-use std::collections::BTreeMap;
+use regenerator2000_core::state::{
+    Addr, AnnotationManager, AppState, Assembler, Block, BlockType, DocumentSettings,
+    EnumDefinition, HexdumpViewMode, Location, ProjectState, RawEnumDefinition,
+    encode_raw_data_to_base64,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_enum_definition_parsing() {
@@ -11,7 +17,7 @@ fn test_enum_definition_parsing() {
     variants.insert("$02".to_string(), "RED".to_string());
     variants.insert("%00000011".to_string(), "CYAN".to_string());
 
-    let raw_def = regenerator2000_core::state::RawEnumDefinition {
+    let raw_def = RawEnumDefinition {
         name: "Colors".to_string(),
         description: None,
         variants,
@@ -25,10 +31,22 @@ fn test_enum_definition_parsing() {
         source_file: None,
     };
     assert_eq!(parsed.name, "Colors");
-    assert_eq!(parsed.variants.get(&0).unwrap(), "BLACK");
-    assert_eq!(parsed.variants.get(&1).unwrap(), "WHITE");
-    assert_eq!(parsed.variants.get(&2).unwrap(), "RED");
-    assert_eq!(parsed.variants.get(&3).unwrap(), "CYAN");
+    assert_eq!(
+        parsed.variants.get(&0).expect("variant 0 should parse"),
+        "BLACK"
+    );
+    assert_eq!(
+        parsed.variants.get(&1).expect("variant 1 should parse"),
+        "WHITE"
+    );
+    assert_eq!(
+        parsed.variants.get(&2).expect("variant 2 should parse"),
+        "RED"
+    );
+    assert_eq!(
+        parsed.variants.get(&3).expect("variant 3 should parse"),
+        "CYAN"
+    );
 }
 
 #[test]
@@ -58,11 +76,15 @@ fn test_enum_resolution_and_precedence() {
 
     // Should resolve using Built-in definition
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 0).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 0)
+            .expect("built-in enum variant 0"),
         "BUILTIN_BLACK"
     );
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 1).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 1)
+            .expect("built-in enum variant 1"),
         "BUILTIN_WHITE"
     );
 
@@ -82,11 +104,15 @@ fn test_enum_resolution_and_precedence() {
 
     // Global shadows Built-in:
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 0).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 0)
+            .expect("global enum variant 0"),
         "GLOBAL_BLACK"
     );
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 2).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 2)
+            .expect("global enum variant 2"),
         "GLOBAL_RED"
     );
     assert!(app_state.resolve_enum_value(Addr(0x1000), 1).is_none()); // Shadowed!
@@ -105,11 +131,15 @@ fn test_enum_resolution_and_precedence() {
 
     // Project shadows Global:
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 0).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 0)
+            .expect("project enum variant 0"),
         "PROJECT_BLACK"
     );
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 3).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 3)
+            .expect("project enum variant 3"),
         "PROJECT_CYAN"
     );
     assert!(app_state.resolve_enum_value(Addr(0x1000), 2).is_none()); // Shadowed!
@@ -136,7 +166,7 @@ fn test_enum_embedding_on_command_apply() {
     assert!(!app_state.enums.contains_key("VicIIColors"));
 
     // Dispatch Command to use "VicIIColors"
-    let cmd = regenerator2000_core::commands::Command::SetEnumUsage {
+    let cmd = Command::SetEnumUsage {
         location: Location::external_base(Addr(0x1000)),
         new_enum: Some("VicIIColors".to_string()),
         old_enum: None,
@@ -148,19 +178,18 @@ fn test_enum_embedding_on_command_apply() {
 
     // But verify that we can STILL resolve the enum value successfully!
     assert_eq!(
-        app_state.resolve_enum_value(Addr(0x1000), 0).unwrap(),
+        app_state
+            .resolve_enum_value(Addr(0x1000), 0)
+            .expect("built-in enum should still resolve after SetEnumUsage"),
         "BLACK"
     );
 }
 
 #[test]
 fn test_enum_project_roundtrip_serialization() {
-    use regenerator2000_core::state::{
-        Block, BlockType, DocumentSettings, encode_raw_data_to_base64,
-    };
-
     let raw_bytes: Vec<u8> = vec![0xEA];
-    let raw_data_base64 = encode_raw_data_to_base64(&raw_bytes).unwrap();
+    let raw_data_base64 =
+        encode_raw_data_to_base64(&raw_bytes).expect("encode raw bytes to base64");
 
     // Create enum def
     let mut variants = BTreeMap::new();
@@ -175,8 +204,10 @@ fn test_enum_project_roundtrip_serialization() {
     let mut enums = BTreeMap::new();
     enums.insert("Colors".to_string(), enum_def);
 
-    let mut enum_usages = BTreeMap::new();
-    enum_usages.insert(Location::Offset(0), "Colors".to_string());
+    let mut annotations = AnnotationManager::default();
+    annotations.update(Location::Offset(0), |e| {
+        e.enum_usage = Some("Colors".to_string());
+    });
 
     let project = ProjectState {
         version: 2,
@@ -190,13 +221,7 @@ fn test_enum_project_roundtrip_serialization() {
             collapsed: false,
         }],
         labels: BTreeMap::new(),
-        annotations: {
-            let mut ann = regenerator2000_core::state::AnnotationManager::default();
-            for (loc, u) in enum_usages {
-                ann.update(loc, |e| e.enum_usage = Some(u));
-            }
-            ann
-        },
+        annotations,
         settings: DocumentSettings::default(),
         cursor_address: None,
         cursor_offset: None,
@@ -212,28 +237,27 @@ fn test_enum_project_roundtrip_serialization() {
         sprite_multicolor_mode: false,
         charset_multicolor_mode: false,
         bitmap_multicolor_mode: false,
-        hexdump_view_mode: regenerator2000_core::state::HexdumpViewMode::default(),
-        splitters: std::collections::BTreeSet::new(),
+        hexdump_view_mode: HexdumpViewMode::default(),
+        splitters: BTreeSet::new(),
         blocks_view_cursor: None,
-        user_excluded_addresses: std::collections::BTreeSet::new(),
+        user_excluded_addresses: BTreeSet::new(),
         enums,
         import_profile: ImportProfile::Standard,
     };
 
     // Serialize
-    let json = serde_json::to_string(&project).unwrap();
+    let json = serde_json::to_string(&project).expect("serialize ProjectState");
 
     // Deserialize
-    let deserialized: ProjectState = serde_json::from_str(&json).unwrap();
-    assert!(deserialized.enums.contains_key("Colors"));
+    let deserialized: ProjectState = serde_json::from_str(&json).expect("deserialize ProjectState");
     assert_eq!(
         deserialized
             .enums
             .get("Colors")
-            .unwrap()
+            .expect("Colors enum should survive round-trip")
             .variants
             .get(&0)
-            .unwrap(),
+            .expect("variant 0 should survive round-trip"),
         "BLACK"
     );
     assert_eq!(
@@ -241,16 +265,13 @@ fn test_enum_project_roundtrip_serialization() {
             .annotations
             .get(Location::Offset(0))
             .and_then(|e| e.enum_usage.as_deref())
-            .unwrap(),
+            .expect("enum usage annotation should survive round-trip"),
         "Colors"
     );
 }
 
 #[test]
 fn test_assembler_enum_formatting() {
-    use regenerator2000_core::disassembler::Disassembler;
-    use regenerator2000_core::state::Assembler;
-
     let mut variants = BTreeMap::new();
     variants.insert(0, "BLACK".to_string());
     variants.insert(1, "WHITE".to_string());
@@ -309,8 +330,6 @@ fn test_assembler_enum_formatting() {
 
 #[test]
 fn test_disassembly_enum_operand_formatting() {
-    use regenerator2000_core::state::{Assembler, BlockType};
-
     let mut app_state = AppState::new();
     app_state.set_origin(Addr(0x1000));
     app_state.raw_data = vec![0xA9, 0x00]; // LDA #$00
@@ -347,8 +366,6 @@ fn test_disassembly_enum_operand_formatting() {
 
 #[test]
 fn test_disassembly_data_enum_formatting() {
-    use regenerator2000_core::state::{Assembler, BlockType};
-
     let mut app_state = AppState::new();
     app_state.set_origin(Addr(0x1000));
     app_state.raw_data = vec![0x00, 0x00, 0x01]; // .byte $00, $00 (word low), $01 (word high)

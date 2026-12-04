@@ -1,10 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
-use regenerator2000_core::state::Addr;
 use regenerator2000_core::state::{
-    AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
+    Addr, AnnotationManager, Assembler, BlockType, DocumentSettings, Location,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn test_system_comments_logic() {
@@ -15,13 +14,17 @@ fn test_system_comments_logic() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x1000);
+    let origin = Addr(0x1000);
 
-    let mut system_comments = BTreeMap::new();
-    // Comment for target address
-    system_comments.insert(Addr(0xFF81), "init VIC".to_string());
-    // Comment for current address
-    system_comments.insert(Addr(0x1000), "Start Routine".to_string());
+    let mut ann = AnnotationManager::default();
+    // Comment for target address ($FF81, external)
+    ann.update(Location::external_base(Addr(0xFF81)), |e| {
+        e.system_comment = Some("init VIC".to_string());
+    });
+    // Comment for current address ($1000, offset 0)
+    ann.update(Location::Offset(0), |e| {
+        e.system_comment = Some("Start Routine".to_string());
+    });
 
     // 1000: JSR $FF81
     let code = vec![0x20, 0x81, 0xFF];
@@ -33,22 +36,10 @@ fn test_system_comments_logic() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.system_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);
@@ -78,11 +69,13 @@ fn test_system_comment_on_sta() {
 
     let disassembler = Disassembler::new();
     let labels = BTreeMap::new();
-    let origin = regenerator2000_core::state::Addr(0x2000);
+    let origin = Addr(0x2000);
 
-    let mut system_comments = BTreeMap::new();
-    // D020: Border Color
-    system_comments.insert(Addr(0xD020), "Border Color".to_string());
+    let mut ann = AnnotationManager::default();
+    // D020: Border Color (external address)
+    ann.update(Location::external_base(Addr(0xD020)), |e| {
+        e.system_comment = Some("Border Color".to_string());
+    });
 
     // 2000: STA $D020 (8D 20 D0)
     let code = vec![0x8D, 0x20, 0xD0];
@@ -94,22 +87,10 @@ fn test_system_comment_on_sta() {
         &labels,
         origin,
         &settings,
-        &{
-            let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = &system_comments;
-            for (a, c) in m {
-                let off = a.0.checked_sub(origin.0).map(usize::from);
-                let loc = match off {
-                    Some(o) if o < code.len() => Location::Offset(o),
-                    _ => Location::external_base(*a),
-                };
-                ann.update(loc, |e| e.system_comment = Some(c.clone()));
-            }
-            ann
-        },
+        &ann,
         &BTreeMap::new(),
         &[],
-        &std::collections::BTreeSet::new(),
+        &BTreeSet::new(),
     );
 
     assert_eq!(lines.len(), 1);

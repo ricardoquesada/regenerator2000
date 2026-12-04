@@ -1,25 +1,22 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-// Malformed-input tests for parsers: D64, CRT, T64, VSF
-//
-// These tests ensure that the parsers return clear errors (never panic)
-// when given truncated, corrupted, or completely invalid data.
+#![allow(clippy::expect_used, clippy::panic)]
+//! Malformed-input tests for parsers: D64, CRT, T64, VSF.
+//!
+//! These tests ensure that the parsers return clear errors (never panic)
+//! when given truncated, corrupted, or completely invalid data.
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // D64 Parser
 // ═══════════════════════════════════════════════════════════════════════════════
 
 mod d64_malformed {
-    use regenerator2000_core::parser::d64::{extract_file, parse_d64_directory};
+    use regenerator2000_core::parser::d64::{
+        D64FileEntry, DiskType, FileType, extract_file, parse_d64_directory,
+    };
 
     #[test]
     fn empty_data() {
-        let res = parse_d64_directory(&[]);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("Invalid disk image size")
-        );
+        let err = parse_d64_directory(&[]).expect_err("empty D64 data must fail");
+        assert!(err.to_string().contains("Invalid disk image size"));
     }
 
     #[test]
@@ -33,9 +30,9 @@ mod d64_malformed {
     fn wrong_size_d64() {
         // Not a valid D64/D71/D81 size
         let data = vec![0u8; 100_000];
-        let res = parse_d64_directory(&data);
-        assert!(res.is_err());
-        let msg = res.unwrap_err().to_string();
+        let msg = parse_d64_directory(&data)
+            .expect_err("wrong-size D64 data must fail")
+            .to_string();
         assert!(msg.contains("Invalid disk image size"), "Got: {msg}");
     }
 
@@ -44,29 +41,27 @@ mod d64_malformed {
         // Standard D64 size, but all zeros => directory chain has track 0
         // which means "no more sectors", results in empty file list
         let data = vec![0u8; 174_848];
-        let res = parse_d64_directory(&data);
         // Track 18, sector 1 should be accessible (all zeros).
         // Entry at first position has file_type_byte=0 (empty), so skip.
         // next_track=0 means end of chain, returns empty list.
-        assert!(res.is_ok());
-        assert!(res.unwrap().is_empty());
+        let entries = parse_d64_directory(&data).expect("all-zero D64 image should parse empty");
+        assert!(entries.is_empty());
     }
 
     #[test]
     fn extract_file_with_too_small_image() {
         // extract_file requires >= D64_STANDARD_SIZE
         let data = vec![0u8; 1000];
-        let dummy_entry = regenerator2000_core::parser::d64::D64FileEntry {
+        let dummy_entry = D64FileEntry {
             filename: "TEST".to_string(),
-            file_type: regenerator2000_core::parser::d64::FileType::PRG,
+            file_type: FileType::PRG,
             track: 1,
             sector: 0,
             size_sectors: 1,
-            disk_type: regenerator2000_core::parser::d64::DiskType::D64,
+            disk_type: DiskType::D64,
         };
-        let res = extract_file(&data, &dummy_entry);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("Invalid D64"));
+        let err = extract_file(&data, &dummy_entry).expect_err("too-small D64 image must fail");
+        assert!(err.to_string().contains("Invalid D64"));
     }
 
     #[test]
@@ -82,18 +77,18 @@ mod d64_malformed {
             *val = 0xAA;
         }
 
-        let entry = regenerator2000_core::parser::d64::D64FileEntry {
+        let entry = D64FileEntry {
             filename: "LOOP".to_string(),
-            file_type: regenerator2000_core::parser::d64::FileType::PRG,
+            file_type: FileType::PRG,
             track: 1,
             sector: 0,
             size_sectors: 999,
-            disk_type: regenerator2000_core::parser::d64::DiskType::D64,
+            disk_type: DiskType::D64,
         };
-        let res = extract_file(&data, &entry);
         // Should hit the visited-sectors cycle check and error out
-        assert!(res.is_err());
-        let msg = res.unwrap_err().to_string();
+        let msg = extract_file(&data, &entry)
+            .expect_err("looping D64 sector chain must fail")
+            .to_string();
         assert!(
             msg.contains("too large") || msg.contains("corruption"),
             "Got: {msg}"
@@ -122,13 +117,12 @@ mod d64_malformed {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 mod crt_malformed {
-    use regenerator2000_core::parser::crt::parse_crt_chips;
+    use regenerator2000_core::parser::crt::{parse_crt_chips, parse_crt_or_prg_cartridge};
 
     #[test]
     fn empty_data() {
-        let res = parse_crt_chips(&[]);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("too short"));
+        let err = parse_crt_chips(&[]).expect_err("empty CRT data must fail");
+        assert!(err.to_string().contains("too short"));
     }
 
     #[test]
@@ -142,13 +136,8 @@ mod crt_malformed {
     fn wrong_signature() {
         let mut data = vec![0u8; 0x50];
         data[0..16].copy_from_slice(b"NOT A CARTRIDGE!");
-        let res = parse_crt_chips(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("Invalid CRT signature")
-        );
+        let err = parse_crt_chips(&data).expect_err("wrong CRT signature must fail");
+        assert!(err.to_string().contains("Invalid CRT signature"));
     }
 
     #[test]
@@ -157,13 +146,8 @@ mod crt_malformed {
         data[0..16].copy_from_slice(b"C64 CARTRIDGE   ");
         data[0x10..0x14].copy_from_slice(&0x40u32.to_be_bytes()); // header length
 
-        let res = parse_crt_chips(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("No valid CHIP packets")
-        );
+        let err = parse_crt_chips(&data).expect_err("CRT header with no CHIPs must fail");
+        assert!(err.to_string().contains("No valid CHIP packets"));
     }
 
     #[test]
@@ -176,13 +160,8 @@ mod crt_malformed {
         // Set packet_len to 5 (< 0x10 minimum)
         data[0x44..0x48].copy_from_slice(&5u32.to_be_bytes());
 
-        let res = parse_crt_chips(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("Invalid CHIP packet length")
-        );
+        let err = parse_crt_chips(&data).expect_err("short CHIP packet must fail");
+        assert!(err.to_string().contains("Invalid CHIP packet length"));
     }
 
     #[test]
@@ -198,9 +177,8 @@ mod crt_malformed {
         data[0x4E..0x50].copy_from_slice(&1024u16.to_be_bytes());
         // But we only have 0x50 bytes total — truncated
 
-        let res = parse_crt_chips(&data);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("truncated"));
+        let err = parse_crt_chips(&data).expect_err("truncated CHIP ROM data must fail");
+        assert!(err.to_string().contains("truncated"));
     }
 
     #[test]
@@ -220,13 +198,8 @@ mod crt_malformed {
             *val = 0xFF;
         }
 
-        let res = parse_crt_chips(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("No valid CHIP packets")
-        );
+        let err = parse_crt_chips(&data).expect_err("garbage after CRT header must fail");
+        assert!(err.to_string().contains("No valid CHIP packets"));
     }
 
     #[test]
@@ -251,8 +224,6 @@ mod crt_malformed {
 
     #[test]
     fn parse_crt_or_prg_cartridge_rejects_non_magic_prg_and_basic() {
-        use regenerator2000_core::parser::crt::parse_crt_or_prg_cartridge;
-
         let mut basic_prg = vec![0x01, 0x08, 0x0B, 0x08, 0x0A, 0x00, 0x9E];
         basic_prg.extend_from_slice(b"2061\x00\x00\x00");
         let err_basic = parse_crt_or_prg_cartridge(&basic_prg)
@@ -287,9 +258,8 @@ mod t64_malformed {
 
     #[test]
     fn empty_data() {
-        let res = parse_t64_directory(&[]);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("too small"));
+        let err = parse_t64_directory(&[]).expect_err("empty T64 data must fail");
+        assert!(err.to_string().contains("too small"));
     }
 
     #[test]
@@ -303,13 +273,8 @@ mod t64_malformed {
     fn wrong_signature() {
         let mut data = vec![0u8; 128];
         data[0..10].copy_from_slice(b"NOT A TAPE");
-        let res = parse_t64_directory(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("Invalid T64 signature")
-        );
+        let err = parse_t64_directory(&data).expect_err("wrong T64 signature must fail");
+        assert!(err.to_string().contains("Invalid T64 signature"));
     }
 
     #[test]
@@ -319,9 +284,8 @@ mod t64_malformed {
         // used_entries at offset 36-37 = 0
         data[36] = 0;
         data[37] = 0;
-        let res = parse_t64_directory(&data);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("no entries"));
+        let err = parse_t64_directory(&data).expect_err("T64 with zero entries must fail");
+        assert!(err.to_string().contains("no entries"));
     }
 
     #[test]
@@ -333,11 +297,9 @@ mod t64_malformed {
         data[37] = 0; // used_entries high
         // No actual entry data beyond header
 
-        let res = parse_t64_directory(&data);
-        // Should not panic; entries that don't fit are skipped
-        assert!(res.is_ok());
-        // Loop breaks immediately because no entry fits within the 64-byte header
-        assert!(res.unwrap().is_empty());
+        // Should not panic; loop breaks immediately because no entry fits within the 64-byte header
+        let entries = parse_t64_directory(&data).expect("truncated T64 entry list should skip");
+        assert!(entries.is_empty());
     }
 
     #[test]
@@ -354,13 +316,8 @@ mod t64_malformed {
         data[68..70].copy_from_slice(&0x0810u16.to_le_bytes()); // end
         data[72..76].copy_from_slice(&128u32.to_le_bytes()); // offset (beyond data)
 
-        let res = parse_t64(&data);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("No valid program files")
-        );
+        let err = parse_t64(&data).expect_err("T64 with no type-1 entries must fail");
+        assert!(err.to_string().contains("No valid program files"));
     }
 
     #[test]
@@ -377,9 +334,8 @@ mod t64_malformed {
         data[72..76].copy_from_slice(&96u32.to_le_bytes()); // offset = end of data
 
         // File claims 0x0900 - 0x0801 = 255 bytes, at offset 96, but data is only 96 bytes
-        let res = parse_t64(&data);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("Truncated"));
+        let err = parse_t64(&data).expect_err("truncated T64 file data must fail");
+        assert!(err.to_string().contains("Truncated"));
     }
 }
 

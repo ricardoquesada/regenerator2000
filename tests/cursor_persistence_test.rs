@@ -1,7 +1,12 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
-    use regenerator2000_core::state::{Addr, AppState, BlockType, ProjectSaveContext};
+    use regenerator2000_core::state::{
+        Addr, AppState, BlockType, GlobalConfigUpdate, ProjectSaveContext,
+        encode_raw_data_to_base64,
+    };
+    use std::env;
+    use std::fs;
 
     #[test]
     fn test_save_and_restore_cursor() {
@@ -18,7 +23,7 @@ mod tests {
         app_state.disassemble(); // Populate disassembly view state
 
         // 2. Save project with specific cursor
-        let mut path = std::env::temp_dir();
+        let mut path = env::temp_dir();
         path.push("test_cursor_persist.regen2000proj");
         app_state.project_path = Some(path.clone());
 
@@ -29,7 +34,7 @@ mod tests {
                     hex_dump_cursor_address: Some(start_hex_cursor_addr),
                     ..Default::default()
                 },
-                regenerator2000_core::state::GlobalConfigUpdate::Skip,
+                GlobalConfigUpdate::Skip,
             )
             .expect("Failed to save project");
 
@@ -57,7 +62,7 @@ mod tests {
         // 5. Test loading legacy project (without cursor_address)
         // Manually create JSON without cursor_address (or hex_cursor_address)
         let legacy_raw_data =
-            regenerator2000_core::state::encode_raw_data_to_base64(&raw_bytes).unwrap();
+            encode_raw_data_to_base64(&raw_bytes).expect("encode legacy raw bytes");
         let json = format!(
             r#"{{
             "origin": 4096,
@@ -77,12 +82,14 @@ mod tests {
         );
         // removed "cursor_address" and "hex_dump_cursor_address" fields
 
-        let mut leg_path = std::env::temp_dir();
+        let mut leg_path = env::temp_dir();
         leg_path.push("test_legacy.regen2000proj");
-        std::fs::write(&leg_path, json).unwrap();
+        fs::write(&leg_path, json).expect("write legacy project fixture");
 
         let mut leg_state = AppState::new();
-        let leg_data = leg_state.load_project(leg_path.clone()).unwrap();
+        let leg_data = leg_state
+            .load_project(leg_path.clone())
+            .expect("load legacy project fixture");
         let leg_cursor = leg_data.cursor_address;
         let leg_hex_cursor = leg_data.hex_dump_cursor_address;
 
@@ -96,7 +103,7 @@ mod tests {
         );
 
         // Cleanup
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(leg_path);
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(leg_path);
     }
 }
