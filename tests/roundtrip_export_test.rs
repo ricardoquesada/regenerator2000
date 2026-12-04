@@ -28,7 +28,7 @@ use std::process::Command;
 /// Returns the `AppState` with disassembly populated.
 fn load_prg_for_verify(prg_path: &str) -> AppState {
     let mut state = AppState::new();
-    // Disable auto-analyze so we get a clean code-only disassembly
+    // Enable auto-analyze so analysis populates labels and code blocks
     state.settings.auto_analyze = true;
     let path = PathBuf::from(prg_path);
     let result = state.load_file(path);
@@ -114,14 +114,11 @@ fn test_roundtrip_sprmux32_acme() {
     }
 
     println!("{result}");
-    // Known issue: ACME interprets labels starting with 'e' (like 'e0000')
-    // as scientific notation, causing "Number out of range" errors.
-    // This is a pre-existing ACME formatter bug, not a roundtrip issue.
-    if !result.success {
-        println!(
-            "NOTE: ACME failure is a known label-naming issue (labels like 'e0000' clash with ACME syntax)"
-        );
-    }
+    assert!(
+        result.success,
+        "ACME roundtrip failed for sprmux32.prg: {}",
+        result.message
+    );
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -176,9 +173,6 @@ fn test_cli_verify_test_text_project() {
 fn test_cli_verify_v2_multi_region_project() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x0801));
-    // [0..6)   Base ($0801): LDA $0807,X (BD 07 08 -> R1 PreLabel), JSR $0334 (20 34 03 -> R1)
-    // [6..10)  R1 ($0334):   LDA #$01 (A9 01), JMP $0334 (4C 34 03) -> wait: 2+3=5 bytes!
-    // Adjust offsets:
     //   [0..7)   Base ($0801): LDA $0808,X (BD 08 08), JSR $0334 (20 34 03), RTS (60) -> phys R1 = $0808
     //   [7..12)  R1 ($0334):   LDA #$01 (A9 01), JMP $0334 (4C 34 03)
     //   [12..17) R2 ($0334):   LDA #$02 (A9 02), JMP $0334 (4C 34 03)
@@ -286,12 +280,6 @@ fn test_roundtrip_sprmux32_all_assemblers() {
     for r in &results {
         if r.message.contains("not found in PATH") {
             continue; // skip unavailable assemblers
-        }
-        // Known issue: ACME has label-naming conflicts with 'e'-prefixed labels
-        // on complex binaries that trigger auto-analysis labels like 'e0000'
-        if r.assembler == Assembler::Acme && !r.success {
-            println!("NOTE: ACME failure is a known label-naming issue — skipping assertion");
-            continue;
         }
         assert!(
             r.success,

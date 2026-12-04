@@ -32,7 +32,7 @@ fn test_user_line_comments_basic() {
         &settings,
         &{
             let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // system side comments
+            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user side comments
         &BTreeMap::new();
             for (a, c) in m {
                 let off = a.0.checked_sub(origin.0).map(usize::from);
@@ -42,7 +42,7 @@ fn test_user_line_comments_basic() {
                 };
                 ann.update(loc, |e| e.user_side_comment = Some(c.clone()));
             }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user side comments
+            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user line comments
         &user_line_comments;
             for (a, c) in m {
                 let off = a.0.checked_sub(origin.0).map(usize::from);

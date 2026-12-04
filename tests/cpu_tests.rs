@@ -859,7 +859,7 @@ fn test_no_duplicate_mnemonic_mode_combinations() {
             let key = (opcode.mnemonic, opcode.mode);
             if let Some(&prev_opcode) = seen.get(&key) {
                 // Some opcodes legitimately have duplicates (e.g., ANC at $0B and $2B)
-                // Only fail if they're different mnemonics
+                // Only fail if one is legal and the other is illegal
                 let prev = opcodes[prev_opcode as usize].as_ref().unwrap();
                 if prev.illegal == opcode.illegal {
                     // This is expected for some illegal opcodes like ANC

@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-/// VICE binary protocol unit tests
-///
-/// Tests the encode/decode round-trip, edge cases, and error handling
-/// for the `ViceMessage` protocol, as well as `ViceState` and `BreakpointKind` logic.
+//! VICE binary protocol unit tests
+//!
+//! Tests request encoding, response decoding, edge cases, and error handling
+//! for the `ViceMessage` protocol, as well as `ViceState` and `BreakpointKind` logic.
 mod protocol_tests {
     use regenerator2000_core::vice::protocol::{
         API_VERSION, STX, ViceCommand, ViceCpuOp, ViceMessage,

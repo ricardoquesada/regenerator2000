@@ -117,7 +117,6 @@ fn test_system_comment_on_sta() {
 
     assert_eq!(line.mnemonic, "sta");
     assert_eq!(line.operand, "$d020");
-    // This assertion fails currently because handling of STA doesn't look up target address for comments
-    // because get_target_address returns None for STA.
+    // STA $D020 resolves target address $D020 and includes its system comment.
     assert_eq!(line.comment, "Border Color");
 }

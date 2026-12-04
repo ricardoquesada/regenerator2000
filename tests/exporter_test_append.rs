@@ -28,7 +28,7 @@ fn test_export_all_labels_disabled() {
 
     // precise verification: disassembly should NOT verify external label definition
     // External label definitions usually look like `zpf_10 = $10`
-    // And headers like `; ZP FIELDS`
+    // And headers like `; EXTERNAL LABELS`
     // We iterate and ensure none of that is there.
     for line in &state.disassembly {
         assert!(

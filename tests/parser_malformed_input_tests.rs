@@ -91,7 +91,7 @@ mod d64_malformed {
             disk_type: regenerator2000_core::parser::d64::DiskType::D64,
         };
         let res = extract_file(&data, &entry);
-        // Should hit the 1MB safety check and error out
+        // Should hit the visited-sectors cycle check and error out
         assert!(res.is_err());
         let msg = res.unwrap_err().to_string();
         assert!(
@@ -336,7 +336,7 @@ mod t64_malformed {
         let res = parse_t64_directory(&data);
         // Should not panic; entries that don't fit are skipped
         assert!(res.is_ok());
-        // With all zeros in entry data, file_type == 0 means free => skipped
+        // Loop breaks immediately because no entry fits within the 64-byte header
         assert!(res.unwrap().is_empty());
     }
 

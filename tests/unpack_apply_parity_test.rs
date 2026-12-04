@@ -177,12 +177,12 @@ fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
         .unwrap_or_else(|error| panic!("load_file({}) failed: {error}", path.display()));
     ui_state.restore_session(&loaded, &core.state);
 
-    // 1st ImportContextDialog is open; navigate to checkbox (field 3) and uncheck it, then click < Unpack > (field 5).
+    // 1st ImportContextDialog is open; navigate to checkbox (`DisassembleCheckbox`, field 4) and uncheck it, then click < Unpack > (`Unpack`, field 6).
     let mut first_dialog = ui_state
         .active_dialog
         .take()
         .expect("1st ImportContextDialog must be open after loading c64_poke4k_1_1.alz64.prg");
-    // Initial focus on packed binary is field 5 (< Unpack >); Shift+Tab twice reaches field 3 (checkbox).
+    // Initial focus on packed binary is field 6 (< Unpack >); Shift+Tab twice reaches field 4 (checkbox).
     for _ in 0..2 {
         let step_result = first_dialog.handle_input(
             KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
@@ -198,7 +198,7 @@ fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
     );
     assert_eq!(toggle_result, WidgetResult::Handled);
 
-    // Tab twice back to field 5 (< Unpack >) and press Enter.
+    // Tab twice back to field 6 (< Unpack >) and press Enter.
     for _ in 0..2 {
         let step_result = first_dialog.handle_input(
             KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),

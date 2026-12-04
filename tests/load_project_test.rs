@@ -14,7 +14,7 @@ mod tests {
 
         // 1. Create a dummy project JSON
         // We need code that produces a label.
-        // 4C 05 10  -> JMP $1005. Should generate auto label j1005 (or b1005 depending on logic, but definitely an auto label).
+        // 4C 05 10  -> JMP $1005. Should generate auto label j_1005 (or b_1005 depending on logic, but definitely an auto label).
         // The project JSON will have NO labels map (empty).
 
         // Create raw bytes: 4C 05 10 EA EA EA
@@ -82,7 +82,7 @@ mod tests {
             LabelKind::Auto,
             "Should be Auto label"
         );
-        // Name might be j1005 or b1005 depending on priority, checking existence is main goal.
+        // Name might be j_1005 or b_1005 depending on priority, checking existence is main goal.
 
         // Cleanup
         let _ = std::fs::remove_file(path);

@@ -1,14 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-/// Fuzz / edge-case tests for file format parsers (CRT, D64, T64, VSF).
-///
-/// These tests feed crafted and random-ish data to the parsers to exercise
-/// edge cases that could cause panics, overflows, or infinite loops.
-///
-/// Categories:
-/// 1. **Minimal valid** – smallest possible valid file
-/// 2. **Truncated** – valid header then unexpected EOF
-/// 3. **Corrupt fields** – valid structure but bogus lengths / offsets
-/// 4. **Randomised** – pseudo-random blobs at various sizes
+//! Fuzz / edge-case tests for file format parsers (CRT, D64, T64, VSF, VICE Labels).
+//!
+//! These tests feed crafted and random-ish data to the parsers to exercise
+//! edge cases that could cause panics, overflows, or infinite loops.
+//!
+//! Categories:
+//! 1. **Truncated** – valid header then unexpected EOF
+//! 2. **Corrupt fields** – valid structure but bogus lengths / offsets
+//! 3. **Randomised** – pseudo-random blobs at various sizes
 use regenerator2000_core::parser::{crt, d64, t64, vice_vsf};
 
 // ─────────────────────── helpers ───────────────────────

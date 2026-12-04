@@ -560,9 +560,8 @@ def test_set_data_type(client):
             "data_type": "invalid_type_xyz"
         }
     })
-    # r2000_set_data_type is handled inside handle_tool_call_internal which catches the match,
-    # so the error comes back as a tool-level error in the result or McpError.
-    # The server wraps it as result=None, error=McpError.
+    # r2000_set_data_type is dispatched by handle_tool_call_internal to modification_tools::set_data_type_impl,
+    # which returns Err(McpError) (-32602) for unknown data_type values; handle_method wraps it as result=None, error=McpError.
     if res and "error" in res:
         print("  PASS: unknown data_type correctly returned an error")
     elif res and "result" in res:

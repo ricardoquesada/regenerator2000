@@ -5,13 +5,13 @@ use regenerator2000_core::state::{Addr, AppState, Assembler, BlockType, Location
 fn test_routine_block_local_symbols_64tass() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x1000));
-    // 1000: s1000: lda #$00
-    // 1002: b1002: bne b1002
-    // 1004: b1004: bne b1004
-    // 1006: rts
-    // 1007: s1007: lda #$01
-    // 1009: b1009: bne b1007
-    // 100b: rts
+    // 1000: s_1000: lda #$00
+    // 1002: l00:    bne l00
+    // 1004: l01:    bne l01
+    // 1006:         rts
+    // 1007: s_1007: lda #$01
+    // 1009:         bne s_1007
+    // 100b:         rts
     state.raw_data = vec![
         0xA9, 0x00, // 1000: LDA #$00
         0xD0, 0xFE, // 1002: BNE $1002
@@ -22,7 +22,7 @@ fn test_routine_block_local_symbols_64tass() {
         0x60, // 100B: RTS
     ];
     state.block_types = vec![BlockType::Code; state.raw_data.len()];
-    state.disassemble(); // Initial disassembly for set_block_type_region to work
+    state.disassemble(); // Initial disassembly
 
     // 1000-1006 are the first function.
     state
@@ -58,18 +58,19 @@ fn test_routine_block_local_symbols_64tass() {
     state.disassemble();
     let disasm = &state.disassembly;
 
-    // 0: s1000 .proc    (1000)
-    // 1:       lda #$00 (1000)
-    // 2: _l00  bne _l00 (1002)
-    // 3: _l01  bne _l01 (1004)
-    // 4:       rts      (1006)
-    // 5:       .pend    (1006)
-    // 6:       --- splitter --- (1007)
-    // 7: s1007 lda #$01 (1007)
-    // 8:       bne s1007 (1009)
-    // 9:       rts      (100B)
+    // 0:        --- splitter --- (1000)
+    // 1: s_1000 .block   (1000)
+    // 2:        lda #$00 (1000)
+    // 3: l00    bne l00  (1002)
+    // 4: l01    bne l01  (1004)
+    // 5:        rts      (1006)
+    // 6:        .bend    (1006)
+    // 7:        --- splitter --- (1007)
+    // 8: s_1007 lda #$01 (1007)
+    // 9:        bne s_1007 (1009)
+    // 10:       rts      (100B)
 
-    // Check entry point is in .proc (now index 1 due to virtual splitter at start)
+    // Check entry point is in .block (index 1 due to virtual splitter at start)
     assert_eq!(disasm[0].mnemonic, "{splitter}");
     assert_eq!(disasm[1].label, Some("s_1000".to_string()));
     assert_eq!(disasm[1].mnemonic, ".block");
@@ -85,7 +86,7 @@ fn test_routine_block_local_symbols_64tass() {
     assert_eq!(disasm[3].operand, "l00");
     assert_eq!(disasm[4].operand, "l01");
 
-    // Check .pend
+    // Check .bend
     assert_eq!(disasm[6].mnemonic, ".bend");
 
     // Check splitter
@@ -101,10 +102,10 @@ fn test_routine_block_local_symbols_64tass() {
 fn test_routine_block_local_referenced_from_outside() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x1000));
-    // 1000: s1000: lda #$00
-    // 1002: b1002: bne b1002
-    // 1004: rts
-    // 1005: jmp b1002
+    // 1000: s_1000: lda #$00
+    // 1002: l00:    bne l00
+    // 1004:         rts
+    // 1005:         jmp s_1000.l00
     state.raw_data = vec![
         0xA9, 0x00, // 1000: LDA #$00
         0xD0, 0xFE, // 1002: BNE $1002
@@ -137,16 +138,17 @@ fn test_routine_block_local_referenced_from_outside() {
     state.disassemble();
     let disasm = &state.disassembly;
 
-    // $1002 is referenced from $1005 (outside the routine scope [1000-1004])
-    // So it should NOT be local.
+    // $1002 is referenced from $1005 (outside the routine scope [1000-1004]);
+    // inside `s_1000` it stays local (`l00`), and from outside it is qualified as `s_1000.l00`.
     // Indexes:
-    // 0: s1000 .proc    (1000)
-    // 1:       lda #$00 (1000)
-    // 2: b1002 bne b1002 (1002)
-    // 3:       rts      (1004)
-    // 4:       .pend    (1004)
-    // 5:       --- splitter --- (1005)
-    // 6:       jmp b1002 (1005)
+    // 0:        --- splitter --- (1000)
+    // 1: s_1000 .block   (1000)
+    // 2:        lda #$00 (1000)
+    // 3: l00    bne l00  (1002)
+    // 4:        rts      (1004)
+    // 5:        .bend    (1004)
+    // 6:        --- splitter --- (1005)
+    // 7:        jmp s_1000.l00 (1005)
 
     assert_eq!(disasm[0].mnemonic, "{splitter}");
     assert_eq!(disasm[1].label, Some("s_1000".to_string()));
@@ -169,7 +171,8 @@ fn test_routine_split_by_bytes() {
     // $1004..$103F: NOPs
     // $1040..$104F: DATA BYTES
     // $1050: NOP (referenced from top)
-    // $1051: RTS
+    // $1051: BNE $1055
+    // $1055: RTS
 
     let mut data = vec![0xEA; 0x80]; // 128 bytes
     data[0] = 0x60; // RTS
@@ -227,8 +230,7 @@ fn test_routine_split_by_bytes() {
 
     // We expect a label at $1050, and it SHOULD be local if possible,
     // OR if it's non-local, it should be formatted correctly.
-    // The user says it loses local symbols and .proc preamble.
-    // Let's assert the presence of .proc just before index holding 1050.
+    // Verify `.block` was emitted at `$1000` and local labels apply at `$1050`/`$1055`.
 
     let line_1050_idx = state
         .disassembly
@@ -236,11 +238,11 @@ fn test_routine_split_by_bytes() {
         .position(|l| l.address == Addr(0x1050))
         .unwrap();
 
-    // Verify .proc was emitted AT line $1000, not 1050 because they are bridged!
+    // Verify `.block` was emitted at `$1000`, not `$1050`, because they are bridged!
     let proc_line_1050 = &state.disassembly[line_1050_idx];
     assert_eq!(proc_line_1050.mnemonic, "nop");
 
-    // The entire thing is one scope from 1000..=1055
+    // The entire thing is one scope from $1000..=$107F
     let line_1000_idx = state
         .disassembly
         .iter()
@@ -274,13 +276,13 @@ fn test_routine_split_by_bytes() {
 fn test_routine_block_local_symbols_ca65() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x1000));
-    // 1000: s1000: lda #$00
-    // 1002: b1002: bne b1002
-    // 1004: b1004: bne b1004
-    // 1006: rts
-    // 1007: s1007: lda #$01
-    // 1009: b1009: bne b1007
-    // 100b: rts
+    // 1000: s_1000: lda #$00
+    // 1002: l00:    bne l00
+    // 1004: l01:    bne l01
+    // 1006:         rts
+    // 1007: s_1007: lda #$01
+    // 1009:         bne s_1007
+    // 100b:         rts
     state.raw_data = vec![
         0xA9, 0x00, // 1000: LDA #$00
         0xD0, 0xFE, // 1002: BNE $1002
@@ -291,7 +293,7 @@ fn test_routine_block_local_symbols_ca65() {
         0x60, // 100B: RTS
     ];
     state.block_types = vec![BlockType::Code; state.raw_data.len()];
-    state.disassemble(); // Initial disassembly for set_block_type_region to work
+    state.disassemble(); // Initial disassembly
 
     // 1000-1006 are the first function.
     state
@@ -370,7 +372,7 @@ fn test_routine_block_local_symbols_kickasm() {
         0x60, // 100B: RTS
     ];
     state.block_types = vec![BlockType::Code; state.raw_data.len()];
-    state.disassemble(); // Initial disassembly for set_block_type_region to work
+    state.disassemble(); // Initial disassembly
 
     // 1000-1006 are the first function.
     state

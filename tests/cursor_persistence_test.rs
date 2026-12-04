@@ -15,7 +15,7 @@ mod tests {
         let raw_bytes: Vec<u8> = vec![0xEA; 32]; // Enough bytes for a few rows
         app_state.raw_data = raw_bytes.clone();
         app_state.block_types = vec![BlockType::Code; 32];
-        app_state.disassemble(); // Must disassemble to populate disassembly for save
+        app_state.disassemble(); // Populate disassembly view state
 
         // 2. Save project with specific cursor
         let mut path = std::env::temp_dir();

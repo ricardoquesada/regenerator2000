@@ -150,16 +150,16 @@ fn test_roundtrip_local_label_scopes() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x0801));
 
-    // Subroutine 1: JSR $0808; RTS
-    // Subroutine 2: LDA #$01; BNE $080B; RTS; RTS
+    // Subroutine 1 ($0801): JSR $0808; RTS
+    // Subroutine 2 ($0808): LDA #$01; BNE $080D; RTS; RTS
     state.raw_data = vec![
         0x20, 0x08, 0x08, // JSR main_routine
         0x60, // RTS
-        0xEA, 0xEA, 0xEA, 0xEA, // NOPs
+        0xEA, 0xEA, 0xEA, // NOPs ($0805..=$0807)
         0xA9, 0x01, // main_routine: LDA #$01
         0xD0, 0x01, // BNE .loop
-        0x60, // .loop: RTS
         0x60, // RTS
+        0x60, // .loop: RTS
     ];
 
     state.block_types = vec![BlockType::Code; state.raw_data.len()];
@@ -176,7 +176,7 @@ fn test_roundtrip_local_label_scopes() {
 
     // Add local branch label inside main_routine
     state.labels.insert(
-        Location::Offset(11),
+        Location::Offset(12),
         vec![Label {
             name: "loop".to_string(),
             kind: LabelKind::User,
@@ -727,7 +727,7 @@ fn test_roundtrip_screencode_all_256_bytes() {
 fn test_roundtrip_screencode_many_quotes_and_special_chars() {
     let mut state = AppState::new();
     state.set_origin(Addr(0x1000));
-    // Single 40-char line containing:
+    // Single 30-char block (within the 40-char line limit) containing:
     // - 11 `scrcode` parts (`A"B"C"D"E"F` -> exceeds cc65's 9-parameter `scrcode` macro limit)
     // - 12 consecutive `"` (`$22`) bytes
     // - All `$1B..=$1F` screen codes interleaved with letters

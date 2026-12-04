@@ -247,7 +247,7 @@ fn test_acme_lowercase_output() {
 
     // Code:
     // LDA #$FF  -> lda #$ff
-    // JMP $1005 -> jmp mixedcaselabel
+    // JMP $1005 -> jmp MixedCaseLabel
     let code = vec![
         0xA9, 0xFF, // LDA #$FF
         0x4C, 0x05, 0x10, // JMP $1005
@@ -513,7 +513,7 @@ fn test_text_and_screencode_disassembly() {
         &BTreeSet::new(),
     );
 
-    // Tass formatting produces 4 lines: .encode, .enc "ascii", .text "ABC", .endencode
+    // Tass formatting produces 4 lines: .encode, .enc "none", .text "ABC", .endencode
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0].mnemonic, ".encode");
     assert_eq!(lines[2].mnemonic, ".text");
@@ -576,15 +576,7 @@ fn test_text_and_screencode_disassembly() {
         &[],
         &BTreeSet::new(),
     );
-    // For Tass, this will produce 4 lines: ENCODE, ENC, BYTE, ENDENCODE
-    // But we need to use Acme setting from previous step?
-    // Wait, let's reset to Tass if we want to confirm fallback logic for Tass, or Acme for Acme.
-    // The previous test logic assumed 1 line.
-    // If settings is still Acme:
-    // Acme text fallback -> !byte
-    // Acme Formatter default fallback is check handle_text implementation.
-    // handle_text calls format_text if valid, else handle_partial_data.
-    // 0xFF (255) is not in 0x20..0x7E range. So it goes to handle_partial_data -> 1 line.
+    // With ACME still active, non-ASCII 0xFF emits a single `!text $ff` line via `format_text`.
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].mnemonic, "!text");
     assert_eq!(lines[0].operand, "$ff");
@@ -698,22 +690,7 @@ fn test_screencode_mixed() {
     let labels = BTreeMap::new();
     let origin = regenerator2000_core::state::Addr(0x1000);
 
-    // Screencodes:
-    // 0x01 ('A'), 0x00 ('@'), 0x80 (Invalid/Reverse), 0x01 ('A')
-    // Expected: "A@", $80, "A"
-
-    // Tass SC map: 0->@, 1->A
-    // 0x00 -> '@' (ASCII 64)
-    // 0x01 -> 'A' (ASCII 65)
-
-    // Escaping check:
-    // Quote (0x22): mapped?
-    // 0x22 (34) -> 34 (ASCII 34 = ")
-    // So 0x22 is a quote in screencode too?
-    // Let's check handle_screencode map:
-    // b < 32 -> b+64
-    // b < 64 -> b
-    // 34 is in 32..64 range -> 34. Correct.
+    // Test quote escaping and invalid byte fallback in screencode: 0x22 ("), 0xFF (invalid), 0x22 (").
 
     // So let's test: 0x22 ("), 0xFF (invalid), 0x22 (")
     let code = vec![0x22, 0xFF, 0x22];
@@ -750,7 +727,7 @@ fn test_screencode_mixed() {
         &[],
         &BTreeSet::new(),
     );
-    // .text """""", $ff, """"""
+    // .text """", $ff, """"
     let text_lines: Vec<&DisassemblyLine> = lines_tass
         .iter()
         .filter(|l| l.mnemonic == ".text")
@@ -762,7 +739,7 @@ fn test_screencode_mixed() {
     // Expected string in operand: """" (quote), $ff, """" (quote)
     // Wait. " -> ""
     // So one quote is "".
-    // Quoted string: """"""
+    // Quoted string: """"
     assert_eq!(text_lines[0].operand, "\"\"\"\", $ff, \"\"\"\"");
 }
 
@@ -1126,9 +1103,8 @@ fn test_tass_label_interruption() {
     // Expectation:
     // Label breaks the chunk processing loop, but types are contiguous.
     // Chunk 1: byte 0x01. is_start=True. Next byte is SC, but Label present -> is_end=False?
-    // Wait, handle_screencode logic:
-    // Loop breaks at count=1 because label at next addr.
-    // is_end check: next_pc=1. address_types[1] IS Screencode. So is_end=False.
+    // `disassemble_screencode` breaks at count=1 due to the label at offset 1,
+    // and sets `is_end=false` because `block_types[1]` is still `BlockType::ScreencodeText`.
     // Output: .ENCODE, .ENC, .TEXT (No END).
 
     // Chunk 2: byte 0x02. Label attached here.
@@ -1312,7 +1288,7 @@ fn test_acme_screencode_case_inversion() {
     // Screencodes:
     // 0x01 -> 'A' (sc 0x01+0x40=0x41) -> "a" (format_screencode inverted)
     // 0x41 -> 'a' (sc 0x41+0x20=0x61) -> "A" (format_screencode inverted)
-    // 0x1B -> '[' (sc 0x1B+0x40=0x5B) -> "[" (format_screencode: special char -> $5b)
+    // 0x1B -> '[' (sc 0x1B+0x40=0x5B) -> "[" (not special in format_screencode)
     // 0x1E -> '^' (sc 0x1E+0x40=0x5E) -> "^" (format_screencode: not special)
     // 0x5B -> '{' (sc 0x5B+0x20=0x7B) -> $5b (format_screencode: special char -> hex)
     // 0x5E -> '~' (sc 0x5E+0x20=0x7E) -> $5e (format_screencode: special char -> hex)
@@ -1905,26 +1881,24 @@ fn test_addresses_per_line() {
     // Hi: 10, 11, 12, 13
     // Addresses per line = 2
     // Expected output:
-    // Line 1: .byte <, < (Lo part 1) - wait, Lo bytes combined with Hi bytes form address?
-    // Let's re-read LoHi logic.
-    // LoHi: Lo bytes are at [pc], Hi bytes are at [pc + split_offset].
+    // LoHi pairs Lo bytes at [pc..] with Hi bytes at [pc + split_offset..]:
     // Value = (Hi << 8) | Lo.
     // The operand is output as <Label or >Label.
-    // If no label, it formats address.
-    // Lo line: .byte <, <
-    // Hi line: .byte >, >
+    // If no label, it formats address (`<$xxxx` / `>$xxxx`).
+    // Lo line: .byte <$xxxx, <$xxxx
+    // Hi line: .byte >$xxxx, >$xxxx
 
-    // Let's construct data such that resulting addresses are known.
-    // Byte 0 (Lo): 00. Byte 4 (Hi): 10. Addr: .
-    // Byte 1 (Lo): 01. Byte 5 (Hi): 11. Addr: .
-    // Byte 2 (Lo): 02. Byte 6 (Hi): 12. Addr: .
-    // Byte 3 (Lo): 03. Byte 7 (Hi): 13. Addr: .
+    // Construct data such that resulting addresses are known:
+    // Byte 0 (Lo): $00, Byte 4 (Hi): $10 -> $1000
+    // Byte 1 (Lo): $01, Byte 5 (Hi): $11 -> $1101
+    // Byte 2 (Lo): $02, Byte 6 (Hi): $12 -> $1202
+    // Byte 3 (Lo): $03, Byte 7 (Hi): $13 -> $1303
 
     let data = vec![0x00, 0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13];
     let block_types = vec![BlockType::LoHiAddress; 8];
 
     // Standard formatter (Tass64) uses < and > for low/high bytes of address.
-    // If no label, it formats as < etc.
+    // If no label, it formats as <$xxxx / >$xxxx.
 
     let lines = disassembler.disassemble(
         &data,
@@ -1941,14 +1915,14 @@ fn test_addresses_per_line() {
     // We expect 4 lines because 4 pairs / 2 pairs per line = 2 lines for Lo, 2 lines for Hi.
     assert_eq!(lines.len(), 4);
 
-    // Verify content
-    // Line 0 (Lo 1): <, <
-    // Line 1 (Lo 2): <, <
-    // Line 2 (Hi 1): >, >
-    // Line 3 (Hi 2): >, >
+    // Verify content:
+    // Line 0 (Lo 1): <$1000, <$1101
+    // Line 1 (Lo 2): <$1202, <$1303
+    // Line 2 (Hi 1): >$1000, >$1101
+    // Line 3 (Hi 2): >$1202, >$1303
 
-    // Tass formatter: format_address returns .
-    // So operands will be <, <
+    // Tass formatter: format_address returns `$xxxx`.
+    // So operands will be `<$xxxx, <$yyyy`.
 
     assert_eq!(lines[0].operand, "<$1000, <$1101");
     assert_eq!(lines[1].operand, "<$1202, <$1303");
@@ -1968,15 +1942,15 @@ fn test_words_per_line() {
     let labels = BTreeMap::new();
     let origin = regenerator2000_core::state::Addr(0x2000);
 
-    // 8 bytes -> 4 words
-    // Word 1: 00 10 ->
-    // Word 2: 01 11 ->
-    // Word 3: 02 12 ->
-    // Word 4: 03 13 ->
+    // 8 bytes -> 4 words:
+    // Word 1: 00 10 -> $1000
+    // Word 2: 01 11 -> $1101
+    // Word 3: 02 12 -> $1202
+    // Word 4: 03 13 -> $1303
 
     // addresses_per_line = 3
-    // Line 1: .word , ,
-    // Line 2: .word
+    // Line 1: .word $1000, $1101, $1202
+    // Line 2: .word $1303
 
     let data = vec![0x00, 0x10, 0x01, 0x11, 0x02, 0x12, 0x03, 0x13];
     let block_types = vec![BlockType::DataWord; 8];

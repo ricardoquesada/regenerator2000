@@ -47,7 +47,7 @@ fn test_tass_label_placement_on_text() {
         &settings,
         &{
             let mut ann = AnnotationManager::default();
-            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user_side_comments
+            let m: &BTreeMap<regenerator2000_core::state::Addr, String> = // user_line_comments
         &BTreeMap::new();
             for (a, c) in m {
                 let off = a.0.checked_sub(origin.0).map(usize::from);
@@ -57,7 +57,7 @@ fn test_tass_label_placement_on_text() {
                 };
                 ann.update(loc, |e| e.user_line_comment = Some(c.clone()));
             }
-            let m: &BTreeMap<regenerator2000_core::state::Addr, regenerator2000_core::state::ImmediateFormat> = // user_line_comments
+            let m: &BTreeMap<regenerator2000_core::state::Addr, regenerator2000_core::state::ImmediateFormat> = // immediate_value_formats
         &BTreeMap::new();
             for (a, f) in m {
                 let off = a.0.checked_sub(origin.0).map(usize::from);
@@ -69,9 +69,7 @@ fn test_tass_label_placement_on_text() {
             }
             ann
         },
-        // immediate_value_formats
         &cross_refs,
-        // cross_refs
         &[],
         &std::collections::BTreeSet::new(),
     );

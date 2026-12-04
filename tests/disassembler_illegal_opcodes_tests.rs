@@ -68,7 +68,7 @@ fn test_illegal_opcodes_enabled() {
     // Should disassemble as SLO
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].mnemonic, "slo"); // lowercase mnemonic
-    assert_eq!(lines[0].operand, "$1000"); // Standard formatting for now (auto label would be a1000 if analyzed)
+    assert_eq!(lines[0].operand, "$1000"); // Standard formatting for now (auto label would be a_1000 if analyzed)
 }
 
 #[test]

@@ -198,7 +198,7 @@ fn jump_to_operand_tui_dispatch_table_e2e_workflow() {
 #[test]
 fn jump_to_operand_tui_overlay_disambiguation_and_anchor_stability() {
     let mut core = Core::new();
-    // $0800: JMP $0334 (4C 34 03); $0803..$080F: NOPs; [4..8) R1 @ $0334; [8..12) R2 @ $0334
+    // $0800: JMP $0334 (4C 34 03); $0803..$080C: NOPs; [4..8) R1 @ $0334; [8..12) R2 @ $0334
     let mut raw = vec![0xEA; 12];
     raw[0..3].copy_from_slice(&[0x4C, 0x34, 0x03]);
     core.state

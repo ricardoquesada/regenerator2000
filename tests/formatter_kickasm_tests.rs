@@ -97,7 +97,7 @@ fn test_text_encoding() {
     // Test implicitly creates formatter
     use regenerator2000_core::disassembler::formatter::TextFragment;
 
-    // 1. Text Start -> .encoding "ascii" + .text
+    // 1. Text Start -> .encoding "petscii_upper" + .text
     let fragments = vec![TextFragment::Text("hello".to_string())];
     let lines = formatter.format_text(&fragments, true, false);
     assert_eq!(lines.len(), 2);
@@ -132,7 +132,7 @@ fn test_screencode_encoding() {
     let formatter = Disassembler::create_formatter(settings.assembler);
     use regenerator2000_core::disassembler::formatter::TextFragment;
 
-    // 1. Screencode Pre -> .encoding "screencode_upper"
+    // 1. Screencode Pre -> .encoding "screencode_mixed"
     let pre_lines = formatter.format_screencode_pre();
     assert_eq!(pre_lines.len(), 1);
     assert_eq!(
@@ -171,12 +171,12 @@ fn test_screencode_case_swap() {
 }
 
 /// Regression test: screen codes $00 and $1B-$1F map to ASCII $40-$5F
-/// non-letter characters (@, [, \, ], ^, _). KickAssembler's
-/// screencode_mixed encoding does NOT remap these back to their screen
+/// non-letter characters (@, [, \, ], ^, _). `KickAssembler`'s
+/// `screencode_mixed` encoding does NOT remap these back to their screen
 /// code values, so they must be emitted as raw `.byte` values.
 ///
 /// Specifically, screen code $1E maps to '^' (ASCII $5E). If emitted as
-/// `.text "^"` under screencode_mixed the assembler produces $5E, not $1E.
+/// `.text "^"` under `screencode_mixed` the assembler produces $5E, not $1E.
 #[test]
 fn test_screencode_non_letter_chars_as_raw_bytes() {
     let settings = DocumentSettings {
@@ -187,7 +187,7 @@ fn test_screencode_non_letter_chars_as_raw_bytes() {
     use regenerator2000_core::disassembler::formatter::TextFragment;
 
     // Screen codes $00, $1B, $1C, $1D, $1E, $1F are mapped in
-    // handle_screencode_text to ASCII $40, $5B, $5C, $5D, $5E, $5F
+    // disassemble_screencode to ASCII $40, $5B, $5C, $5D, $5E, $5F
     // (@, [, \, ], ^, _). Each must come back as its original screen code.
     let fragments = vec![TextFragment::Text("@[\\]^_".to_string())];
     let lines = formatter.format_screencode(&fragments);
@@ -225,7 +225,7 @@ fn test_mixed_encoding() {
 
     let lines = formatter.format_text(&fragments, true, false);
     // Expected:
-    // .encoding "ascii"
+    // .encoding "petscii_upper"
     // .text "hello"
     // .byte $ff
     // .text "world"

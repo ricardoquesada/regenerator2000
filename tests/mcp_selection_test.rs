@@ -23,7 +23,7 @@ mod tests {
         // Setup UI State
         let mut ui_state = UIState::new(Theme::default());
 
-        // Select range: Cursor at index 2 (0x1002, TAX), Selection start at index 3 (0x1003, CA)
+        // Select range: Cursor at index 1 (0x1002, TAX), Selection start at index 2 (0x1003, DEX / 0xCA)
         // Indices in disassembly:
         // 0: 1000 LDA #$00 (2 bytes)
         // 1: 1002 TAX (1 byte)

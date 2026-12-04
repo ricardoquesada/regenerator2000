@@ -79,17 +79,7 @@ mod tests {
         assert_eq!(batch_array[1]["status"], "success");
 
         // Verify side effects
-        // Since get returns a Vec<Label> (because multiple labels can exist at one address? No, map is Address -> Vec<Label> presumably?
-        // Let's check state::AppState definition if needed. But mcp_handler says:
-        /*
-            let label = crate::state::Label { ... };
-            let command = crate::commands::Command::SetLabel {
-                address,
-                new_label: Some(vec![label]),
-                ...
-            };
-        */
-        // So `app_state.labels.get(&address)` likely returns `&Vec<Label>`.
+        // `app_state.labels` is `BTreeMap<Location, Vec<Label>>`, so look up offset 0.
         let labels = app_state
             .labels
             .get(&Location::Offset(0))
@@ -169,7 +159,7 @@ mod tests {
     fn test_disassemble_tool() {
         let mut app_state = AppState::default();
         let origin = regenerator2000_core::state::Addr(0x1000);
-        // JMP $1005 (4C 05 10), then NOPs
+        // JMP $1005 (4C 05 10), NOPs ($1003-$1005), RTS ($1006)
         let data = vec![0x4C, 0x05, 0x10, 0xEA, 0xEA, 0xEA, 0x60];
         app_state.load_binary(origin, data).unwrap();
         app_state.block_types = vec![regenerator2000_core::state::BlockType::Undefined; 7];
