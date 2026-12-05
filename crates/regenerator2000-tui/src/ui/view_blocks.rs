@@ -18,6 +18,152 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem};
 use regenerator2000_core::disassembler::DisassemblyLineKind;
 
+/// Returns `true` when `block_items[next_idx..]` contains a `Block` or `Scope` in the same
+/// `AddressRegion` (`file_start < region_end`) that starts after `after_inclusive_end`.
+#[must_use]
+fn has_following_region_sibling(
+    block_items: &[BlockItem],
+    next_idx: usize,
+    after_inclusive_end: usize,
+    region_end: usize,
+) -> bool {
+    let Some(tail) = block_items.get(next_idx..) else {
+        return false;
+    };
+    for item in tail {
+        match item {
+            BlockItem::RegionHeader(_) => return false,
+            BlockItem::Block { file_start, .. } | BlockItem::Scope { file_start, .. } => {
+                if *file_start >= region_end {
+                    return false;
+                }
+                if *file_start > after_inclusive_end {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `block_items[next_idx]` is a `Block` or `Scope` still inside `scope_end`.
+#[must_use]
+fn has_following_scope_sibling(
+    block_items: &[BlockItem],
+    next_idx: usize,
+    scope_end: usize,
+) -> bool {
+    matches!(
+        block_items.get(next_idx),
+        Some(BlockItem::Block { file_start, .. } | BlockItem::Scope { file_start, .. })
+            if *file_start <= scope_end
+    )
+}
+
+/// Active enclosing `AddressRegion` and lexical `Scope` state tracked while walking `BlocksView` items.
+#[derive(Default)]
+struct TreeContainerState {
+    /// Exclusive `file_end` of the active `AddressRegion`.
+    active_region_end: Option<usize>,
+    /// Inclusive `file_end` of the active lexical `Scope`.
+    active_scope_end: Option<usize>,
+    /// Whether the active `Scope` has a following sibling in its enclosing `AddressRegion`.
+    scope_has_following_region_sibling: bool,
+}
+
+impl TreeContainerState {
+    fn enter_region(&mut self, region_end: usize) {
+        self.active_region_end = Some(region_end);
+        self.active_scope_end = None;
+        self.scope_has_following_region_sibling = false;
+    }
+
+    fn enter_scope(
+        &mut self,
+        block_items: &[BlockItem],
+        next_idx: usize,
+        file_start: usize,
+        file_end: usize,
+    ) {
+        if self
+            .active_region_end
+            .is_some_and(|region_end| file_start >= region_end)
+        {
+            self.active_region_end = None;
+        }
+        self.active_scope_end = Some(file_end);
+        self.scope_has_following_region_sibling =
+            self.active_region_end.is_some_and(|region_end| {
+                has_following_region_sibling(block_items, next_idx, file_end, region_end)
+            });
+    }
+
+    fn advance_for_block(&mut self, file_start: usize) {
+        if self
+            .active_region_end
+            .is_some_and(|region_end| file_start >= region_end)
+        {
+            self.active_region_end = None;
+            self.scope_has_following_region_sibling = false;
+        }
+        if self
+            .active_scope_end
+            .is_some_and(|scope_end| file_start > scope_end)
+        {
+            self.active_scope_end = None;
+            self.scope_has_following_region_sibling = false;
+        }
+    }
+
+    #[must_use]
+    fn scope_rail(&self) -> Option<&'static str> {
+        self.active_region_end.map(|_| {
+            if self.scope_has_following_region_sibling {
+                "  ├─ "
+            } else {
+                "  └─ "
+            }
+        })
+    }
+
+    #[must_use]
+    fn block_rail(
+        &self,
+        block_items: &[BlockItem],
+        next_idx: usize,
+        file_end: usize,
+    ) -> Option<&'static str> {
+        match (self.active_region_end, self.active_scope_end) {
+            (Some(_), Some(scope_end)) => {
+                let has_sibling = has_following_scope_sibling(block_items, next_idx, scope_end);
+                Some(
+                    match (self.scope_has_following_region_sibling, has_sibling) {
+                        (true, true) => "  │  ├─",
+                        (true, false) => "  │  └─",
+                        (false, true) => "     ├─",
+                        (false, false) => "     └─",
+                    },
+                )
+            }
+            (None, Some(scope_end)) => {
+                if has_following_scope_sibling(block_items, next_idx, scope_end) {
+                    Some("  ├─")
+                } else {
+                    Some("  └─")
+                }
+            }
+            (Some(region_end), None) => {
+                if has_following_region_sibling(block_items, next_idx, file_end, region_end) {
+                    Some("  ├─")
+                } else {
+                    Some("  └─")
+                }
+            }
+            (None, None) => None,
+        }
+    }
+}
+
 /// Side-pane widget that displays memory blocks, address region headers, and lexical scopes.
 pub struct BlocksView;
 
@@ -227,118 +373,122 @@ impl Widget for BlocksView {
             .saturating_add(1)
             .min(total_items);
 
-        // Update `current_scope_end_offset` across all items before the visibility check.
-        // Visible `Block` rows keep 2-space indentation when their `Scope` header scrolls off screen.
-        let mut current_scope_end_offset: Option<usize> = None;
-        let items: Vec<ListItem> = block_items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| {
-                let is_visible = idx >= render_start && idx < render_end;
-                match item {
-                    BlockItem::RegionHeader(region) => {
-                        current_scope_end_offset = None;
-                        if !is_visible {
-                            return ListItem::new(Line::default());
-                        }
-                        let name_str = region.name.as_deref().unwrap_or("Region");
-                        let span_str = match region.kind {
-                            RegionKind::Relocated { runtime_origin } => {
-                                let runtime_end = runtime_origin
-                                    .wrapping_add(region.len().saturating_sub(1) as u16);
-                                format!("${:04X}-${:04X}", runtime_origin.0, runtime_end.0)
-                            }
-                            RegionKind::NonAddressable => {
-                                format!(
-                                    "+${:04X}-+${:04X} [NA]",
-                                    region.file_start,
-                                    region.file_end.saturating_sub(1)
-                                )
-                            }
-                        };
-                        let text = format!(" Region #{}: {span_str} [{name_str}]", region.id.0);
-                        ListItem::new(Line::from(Span::styled(
-                            text,
-                            Style::default()
-                                .fg(ui_state.theme.label_def)
-                                .add_modifier(Modifier::BOLD),
-                        )))
-                    }
-                    BlockItem::Scope {
-                        start,
-                        end,
-                        file_end,
-                        name,
-                        ..
-                    } => {
-                        current_scope_end_offset = Some(*file_end);
-                        if !is_visible {
-                            return ListItem::new(Line::default());
-                        }
-                        let name_str = name.as_deref().unwrap_or("Unnamed");
-                        let text = format!(" Scope: ${start:04X} - ${end:04X} [{name_str}]");
-                        ListItem::new(Line::from(Span::styled(
-                            text,
-                            Style::default()
-                                .fg(ui_state.theme.label_def)
-                                .add_modifier(Modifier::BOLD),
-                        )))
-                    }
-                    BlockItem::Block {
-                        start,
-                        end,
-                        file_start,
-                        file_end,
-                        type_,
-                        collapsed,
-                        ..
-                    } => {
-                        if let Some(scope_end) = current_scope_end_offset
-                            && *file_start > scope_end
-                        {
-                            current_scope_end_offset = None;
-                        }
-                        if !is_visible {
-                            return ListItem::new(Line::default());
-                        }
-                        let indent = if current_scope_end_offset.is_some() {
-                            "  "
-                        } else {
-                            ""
-                        };
-                        let start_addr = *start;
-                        let end_addr = *end;
-                        let color = match type_ {
-                            BlockType::Code => ui_state.theme.block_code_fg,
-                            BlockType::DataByte => ui_state.theme.block_data_byte_fg,
-                            BlockType::DataWord => ui_state.theme.block_data_word_fg,
-                            BlockType::Address => ui_state.theme.block_address_fg,
-                            BlockType::PetsciiText => ui_state.theme.block_petscii_text_fg,
-                            BlockType::ScreencodeText => ui_state.theme.block_screencode_text_fg,
-                            BlockType::LoHiAddress => ui_state.theme.block_lohi_fg,
-                            BlockType::HiLoAddress => ui_state.theme.block_hilo_fg,
-                            BlockType::LoHiWord => ui_state.theme.block_lohi_fg,
-                            BlockType::HiLoWord => ui_state.theme.block_hilo_fg,
-                            BlockType::ExternalFile => ui_state.theme.block_external_file_fg,
-                            BlockType::Undefined => ui_state.theme.block_undefined_fg,
-                        };
+        // Advance container state across all items before the visibility check so visible child rows
+        // keep accurate tree rails when their `Region` or `Scope` header scrolls off the top.
+        let rail_style = Style::default().fg(ui_state.theme.border_inactive);
+        let header_style = Style::default()
+            .fg(ui_state.theme.label_def)
+            .add_modifier(Modifier::BOLD);
+        let mut containers = TreeContainerState::default();
+        let mut items = Vec::with_capacity(total_items);
 
-                        let collapse_char = if *collapsed { "+" } else { " " };
-                        let span_text = if app_state
-                            .address_map
-                            .region_at_offset(*file_start)
-                            .is_some_and(|r| r.kind == RegionKind::NonAddressable)
-                        {
-                            format!("+${file_start:04X} - +${file_end:04X} [NA]")
-                        } else {
-                            format!("${start_addr:04X} - ${end_addr:04X} [{type_}]")
-                        };
-                        let text = format!("{indent}{collapse_char} {span_text}");
-                        ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
+        for (idx, item) in block_items.iter().enumerate() {
+            let is_visible = idx >= render_start && idx < render_end;
+            match item {
+                BlockItem::RegionHeader(region) => {
+                    containers.enter_region(region.file_end);
+                    if !is_visible {
+                        items.push(ListItem::new(Line::default()));
+                        continue;
                     }
+                    let name_suffix = region
+                        .name
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .map_or_else(String::new, |name| format!(" [{name}]"));
+                    let span_str = match region.kind {
+                        RegionKind::Relocated { runtime_origin } => {
+                            let runtime_end =
+                                runtime_origin.wrapping_add(region.len().saturating_sub(1) as u16);
+                            format!("${:04X}-${:04X}", runtime_origin.0, runtime_end.0)
+                        }
+                        RegionKind::NonAddressable => {
+                            format!(
+                                "+${:04X}-+${:04X} [NA]",
+                                region.file_start,
+                                region.file_end.saturating_sub(1)
+                            )
+                        }
+                    };
+                    let text = format!("  Region #{}: {span_str}{name_suffix}", region.id.0);
+                    items.push(ListItem::new(Line::from(Span::styled(text, header_style))));
                 }
-            })
-            .collect();
+                BlockItem::Scope {
+                    start,
+                    end,
+                    file_start,
+                    file_end,
+                    name,
+                } => {
+                    containers.enter_scope(&block_items, idx + 1, *file_start, *file_end);
+                    if !is_visible {
+                        items.push(ListItem::new(Line::default()));
+                        continue;
+                    }
+                    let name_str = name.as_deref().unwrap_or("Unnamed");
+                    let header = format!("Scope: ${start:04X}-${end:04X} [{name_str}]");
+                    let line = match containers.scope_rail() {
+                        Some(rail) => Line::from(vec![
+                            Span::styled(rail, rail_style),
+                            Span::styled(header, header_style),
+                        ]),
+                        None => Line::from(Span::styled(format!("  {header}"), header_style)),
+                    };
+                    items.push(ListItem::new(line));
+                }
+                BlockItem::Block {
+                    start,
+                    end,
+                    file_start,
+                    file_end,
+                    type_,
+                    collapsed,
+                } => {
+                    containers.advance_for_block(*file_start);
+                    if !is_visible {
+                        items.push(ListItem::new(Line::default()));
+                        continue;
+                    }
+                    let color = match type_ {
+                        BlockType::Code => ui_state.theme.block_code_fg,
+                        BlockType::DataByte => ui_state.theme.block_data_byte_fg,
+                        BlockType::DataWord => ui_state.theme.block_data_word_fg,
+                        BlockType::Address => ui_state.theme.block_address_fg,
+                        BlockType::PetsciiText => ui_state.theme.block_petscii_text_fg,
+                        BlockType::ScreencodeText => ui_state.theme.block_screencode_text_fg,
+                        BlockType::LoHiAddress => ui_state.theme.block_lohi_fg,
+                        BlockType::HiLoAddress => ui_state.theme.block_hilo_fg,
+                        BlockType::LoHiWord => ui_state.theme.block_lohi_fg,
+                        BlockType::HiLoWord => ui_state.theme.block_hilo_fg,
+                        BlockType::ExternalFile => ui_state.theme.block_external_file_fg,
+                        BlockType::Undefined => ui_state.theme.block_undefined_fg,
+                    };
+
+                    let collapse_char = if *collapsed { "+" } else { " " };
+                    let span_text = if app_state
+                        .address_map
+                        .region_at_offset(*file_start)
+                        .is_some_and(|region| region.kind == RegionKind::NonAddressable)
+                    {
+                        format!("+${file_start:04X} - +${file_end:04X} [NA]")
+                    } else {
+                        format!("${start:04X} - ${end:04X} [{type_}]")
+                    };
+                    let content_style = Style::default().fg(color);
+                    let line = match containers.block_rail(&block_items, idx + 1, *file_end) {
+                        Some(rail) => Line::from(vec![
+                            Span::styled(rail, rail_style),
+                            Span::styled(format!("{collapse_char}{span_text}"), content_style),
+                        ]),
+                        None => Line::from(Span::styled(
+                            format!("{collapse_char} {span_text}"),
+                            content_style,
+                        )),
+                    };
+                    items.push(ListItem::new(line));
+                }
+            }
+        }
 
         // Render as a stateful widget so `ui_state.blocks_list_state` updates its scroll offset in place.
         let list = List::new(items)
@@ -449,11 +599,11 @@ mod tests {
                         .map_or(String::new(), |c| c.symbol().to_string())
                 })
                 .collect();
-            // Every visible row inside $1000..=$10FF has highlight prefix ("> " or "  ")
-            // followed by the 2-space scope indentation ("  ") before collapse char
+            // Every visible row inside $1000..=$10FF keeps its tree rail (`  ├─ $` or `  └─ $`)
+            // even when the `Scope` header has scrolled above the viewport.
             assert!(
-                line_str.contains("   $") || line_str.contains(">    $"),
-                "Expected scoped indentation in visible scrolled row {y}, got: '{line_str}'"
+                line_str.contains("  ├─ $") || line_str.contains("  └─ $"),
+                "Expected scoped tree rail in visible scrolled row {y}, got: '{line_str}'"
             );
         }
 
@@ -662,5 +812,119 @@ mod tests {
         let res = mut_view.handle_input(enter, &mut app_state, &mut ui_state);
         assert_eq!(res, WidgetResult::Handled);
         assert_eq!(ui_state.status_bar.message, "Jumped to +$0004 [NA]");
+    }
+
+    #[test]
+    fn test_blocks_view_renders_region_and_scope_tree_rails() {
+        use crate::state::{AddressRegion, Label, LabelKind, LabelType, RegionId};
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA; 32])
+            .expect("load 32-byte fixture");
+        app_state.block_types = vec![BlockType::Code; 32];
+
+        // Unnamed Region #1 at offsets 0..16 relocated to $0340..$034F:
+        // - Scope at 0..=7 ("mid_scope") split at offset 4 into two blocks
+        // - Trailing block at 8..=15 (collapsed)
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 16,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0340),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("adding Region #1 should succeed")
+            .apply(&mut app_state);
+        app_state
+            .annotations
+            .update(Location::Offset(0), |entry| entry.scope = Some(7));
+        app_state.labels.insert(
+            Location::Offset(0),
+            vec![Label {
+                name: "mid_scope".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        app_state.splitters.insert(Location::Offset(4));
+        app_state.collapsed_blocks.push((8, 15));
+
+        // Named Region #2 at offsets 16..24 relocated to $0400..$0407 whose Scope covers the end:
+        // - Scope at 16..=23 ("end_scope") split at offset 20 into two blocks
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(2),
+                file_start: 16,
+                file_end: 24,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0400),
+                },
+                name: Some("tail".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("adding Region #2 should succeed")
+            .apply(&mut app_state);
+        app_state
+            .annotations
+            .update(Location::Offset(16), |entry| entry.scope = Some(23));
+        app_state.labels.insert(
+            Location::Offset(16),
+            vec![Label {
+                name: "end_scope".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        app_state.splitters.insert(Location::Offset(20));
+        // Offsets 24..32 remain a top-level Base Space block ($1018-$101F).
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.blocks_list_state.select(Some(0));
+        let view = BlocksView;
+        let area = Rect::new(0, 0, 56, 13);
+        let mut terminal =
+            Terminal::new(TestBackend::new(56, 13)).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| view.render(f, area, &app_state, &mut ui_state))
+            .expect("drawing BlocksView should succeed");
+
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (1..12)
+            .map(|y| {
+                (1..55)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+
+        assert_eq!(
+            rows,
+            vec![
+                ">   Region #1: $0340-$034F",
+                "    ├─ Scope: $0340-$0347 [mid_scope]",
+                "    │  ├─ $0340 - $0343 [Code]",
+                "    │  └─ $0344 - $0347 [Code]",
+                "    └─+$0348 - $034F [Code]",
+                "    Region #2: $0400-$0407 [tail]",
+                "    └─ Scope: $0400-$0407 [end_scope]",
+                "       ├─ $0400 - $0403 [Code]",
+                "       └─ $0404 - $0407 [Code]",
+                "    $1018 - $101F [Code]",
+                "",
+            ],
+            "BlocksView must render aligned region/scope headers and unified tree rails"
+        );
     }
 }

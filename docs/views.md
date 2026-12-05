@@ -143,7 +143,7 @@ The modal shows `Jump to Operand from $XXXX` (with `[current/total]` if scrollab
 
 ## Blocks View
 
-Toggle with ++alt+1++ (or ++ctrl+1++). Shows your project's macro layout: **Code** (Blue), **Data** (Green/Yellow), **Undefined** (Grey), **Scopes** (`Scope: $XXXX - $XXXX [name]`), and **Collapsed blocks** (`+`). Groups relocated overlays and non-addressable spans under **Address Regions**. Click any entry or press ++enter++ to jump there in the Disassembly View.
+Toggle with ++alt+1++ (or ++ctrl+1++). Shows your project's macro layout: **Code** (Blue), **Data** (Green/Yellow), **Undefined** (Grey), **Scopes** (`Scope: $XXXX-$XXXX [name]`), and **Collapsed blocks** (`+`). Groups relocated overlays and non-addressable spans under **Address Regions** using nested tree rails. Click any entry or press ++enter++ to jump there in the Disassembly View.
 
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 
