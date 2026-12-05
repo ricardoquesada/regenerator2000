@@ -200,7 +200,7 @@ Inspect code alongside live-decoded sprites and character sets (`Alt+1` .. `Alt+
 ![Charset View](../regenerator2000_charset_screenshot.png)
 
 - **Charset (`Alt+4`)**: 8×8 hi-res & multicolor (`m`) fonts and level tiles (`8`- or `4`-char grid)
-- **Blocks (`Alt+1`)**: Structural map of **Code**, **Data**, **Scopes**, and **Splitters**
+- **Blocks (`Alt+1`)**: Structural map of **Code**, **Data**, and **Scopes**
 
 <!-- reset_layout -->
 

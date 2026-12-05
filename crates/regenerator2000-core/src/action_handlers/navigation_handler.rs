@@ -7,9 +7,7 @@ use crate::disassembler::{DisassemblyLineKind, symbols};
 use crate::event::{CoreEvent, DialogType, FindReferencesTarget};
 use crate::navigation;
 use crate::state::actions::AppAction;
-use crate::state::{
-    Addr, BlockItem, BlockItemTarget, Location, RegionId, SymbolicOffsetBase, search,
-};
+use crate::state::{Addr, BlockItem, Location, RegionId, RegionKind, SymbolicOffsetBase, search};
 use crate::view_state::{ActivePane, CoreViewState, NavigationTarget, RightPane};
 
 /// Handler for navigation, search, and view management actions.
@@ -35,7 +33,6 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
         return;
     };
     let allow_cursor_sync = line.external_label_address.is_none();
-    let is_splitter = line.is_splitter();
     let sync_target_addr = if allow_cursor_sync {
         if let Some(off) = line.file_offset {
             Some(ctx.state.address_map.physical_addr(off))
@@ -104,28 +101,23 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
             );
         }
         ActivePane::Blocks if ctx.state.system_config.sync_blocks_view && allow_cursor_sync => {
-            let target = if is_splitter {
-                BlockItemTarget::Splitter
-            } else {
-                BlockItemTarget::BlockOrScope
-            };
             let pos = if let Some(off) = line.file_offset {
-                ctx.state.block_index_for_offset(off, target)
+                ctx.state.block_index_for_offset(off)
             } else {
                 match line.kind {
                     DisassemblyLineKind::RegionStart(rid) | DisassemblyLineKind::PreLabel(rid) => {
                         ctx.state
                             .address_map
                             .region_by_id(rid)
-                            .and_then(|r| ctx.state.block_index_for_offset(r.file_start, target))
+                            .and_then(|r| ctx.state.block_index_for_offset(r.file_start))
                     }
                     DisassemblyLineKind::RegionEnd(rid) => {
                         ctx.state.address_map.region_by_id(rid).and_then(|r| {
                             ctx.state
-                                .block_index_for_offset(r.file_end.saturating_sub(1), target)
+                                .block_index_for_offset(r.file_end.saturating_sub(1))
                         })
                     }
-                    _ => ctx.state.block_index_for_address(line.address, target),
+                    _ => ctx.state.block_index_for_address(line.address),
                 }
             };
             if let Some(pos) = pos {
@@ -279,6 +271,98 @@ fn handle_jump_to_pre_label(ctx: &mut ActionContext<'_>, region_id: RegionId) {
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
+/// Toggles a manual splitter at the active Blocks item or Disassembly cursor offset.
+fn handle_toggle_splitter(ctx: &mut ActionContext<'_>) {
+    match ctx.view.active_pane {
+        ActivePane::Blocks => {
+            let blocks = ctx.state.blocks_view_items();
+            let Some(idx) = ctx.view.blocks_selected_index else {
+                return;
+            };
+            let Some(&BlockItem::Block {
+                start, file_start, ..
+            }) = blocks.get(idx)
+            else {
+                return;
+            };
+
+            if ctx
+                .state
+                .address_map
+                .region_at_offset(file_start)
+                .is_some_and(|region| region.kind == RegionKind::NonAddressable)
+            {
+                ctx.events.push(CoreEvent::StatusMessage(
+                    "Cannot toggle splitter inside a non-addressable region".to_string(),
+                ));
+                return;
+            }
+
+            let location = Location::Offset(file_start);
+            let had_splitter = ctx.state.splitters.contains(&location);
+            let command = Command::ToggleSplitter { location };
+            ctx.preserve_cursor(|core| {
+                command.apply(core.state);
+                core.state.push_command(command);
+            });
+
+            // Re-anchor to the containing `Block` rather than calling `find_block_index_for_offset`,
+            // which would select the enclosing `Scope` header instead.
+            let new_items = ctx.state.blocks_view_items();
+            ctx.view.blocks_selected_index = new_items
+                .iter()
+                .position(|item| {
+                    matches!(
+                        item,
+                        BlockItem::Block {
+                            file_start: block_start,
+                            file_end: block_end,
+                            ..
+                        } if (*block_start..=*block_end).contains(&file_start)
+                    )
+                })
+                .or_else(|| new_items.len().checked_sub(1).map(|last| idx.min(last)));
+
+            let action_word = if had_splitter { "Removed" } else { "Added" };
+            ctx.events.push(CoreEvent::StatusMessage(format!(
+                "{action_word} splitter at ${start:04X}"
+            )));
+            ctx.events.push(CoreEvent::StateChanged);
+        }
+        ActivePane::Disassembly => {
+            let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
+                return;
+            };
+            let Some(offset) = line.file_offset else {
+                return;
+            };
+
+            if ctx.state.is_line_non_addressable(line) {
+                ctx.events.push(CoreEvent::StatusMessage(
+                    "Cannot toggle splitter inside a non-addressable region".to_string(),
+                ));
+                return;
+            }
+
+            let location = Location::Offset(offset);
+            let addr_label = match ctx.state.address_map.offset_to_addr(offset) {
+                Some(addr) => format!("${addr:04X}"),
+                None => format!("+${offset:04X}"),
+            };
+            let command = Command::ToggleSplitter { location };
+            ctx.preserve_cursor(|core| {
+                command.apply(core.state);
+                core.state.push_command(command);
+            });
+            ctx.events.push(CoreEvent::StatusMessage(format!(
+                "Toggled splitter at {addr_label}"
+            )));
+            ctx.events.push(CoreEvent::StateChanged);
+        }
+        _ => {}
+    }
+}
+
 /// Resolves the single jump target [`Location`] for right-hand panes (`HexDump`, `Sprites`,
 /// `Charset`, `Blocks`, and `Bitmap`).
 ///
@@ -318,7 +402,6 @@ fn resolve_non_disassembly_jump_target(ctx: &ActionContext<'_>) -> Option<Locati
                 BlockItem::Block { file_start, .. } | BlockItem::Scope { file_start, .. } => {
                     Location::Offset(*file_start)
                 }
-                BlockItem::Splitter { location, .. } => *location,
             })
         }
         ActivePane::Bitmap => AlignedGridRange::bitmap(ctx.state)
@@ -782,45 +865,7 @@ impl DomainActionHandler for NavigationActionHandler {
                 Ok(true)
             }
             AppAction::ToggleSplitter => {
-                if ctx.view.active_pane == ActivePane::Blocks {
-                    let blocks = ctx.state.blocks_view_items();
-                    if let Some(idx) = ctx.view.blocks_selected_index
-                        && idx < blocks.len()
-                        && let BlockItem::Splitter { addr, location } = blocks[idx]
-                    {
-                        let command = Command::ToggleSplitter { location };
-                        command.apply(ctx.state);
-                        ctx.state.push_command(command);
-                        ctx.events.push(CoreEvent::StatusMessage(format!(
-                            "Removed splitter at ${addr:04X}"
-                        )));
-                        ctx.events.push(CoreEvent::StateChanged);
-                    }
-                } else if ctx.view.active_pane == ActivePane::Disassembly
-                    && let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index)
-                    && let Some(off) = line.file_offset
-                {
-                    if ctx.state.is_line_non_addressable(line) {
-                        ctx.events.push(CoreEvent::StatusMessage(
-                            "Cannot toggle splitter inside a non-addressable region".to_string(),
-                        ));
-                        return Ok(true);
-                    }
-                    let location = Location::Offset(off);
-                    let addr_label = match ctx.state.address_map.offset_to_addr(off) {
-                        Some(addr) => format!("${addr:04X}"),
-                        None => format!("+${off:04X}"),
-                    };
-                    let command = Command::ToggleSplitter { location };
-                    ctx.preserve_cursor(|c| {
-                        command.apply(c.state);
-                        c.state.push_command(command);
-                    });
-                    ctx.events.push(CoreEvent::StatusMessage(format!(
-                        "Toggled splitter at {addr_label}"
-                    )));
-                    ctx.events.push(CoreEvent::StateChanged);
-                }
+                handle_toggle_splitter(ctx);
                 Ok(true)
             }
             AppAction::FindNext => {
@@ -2962,5 +3007,187 @@ mod tests {
             e,
             CoreEvent::DialogRequested(DialogType::FindReferences { .. })
         )));
+    }
+
+    #[test]
+    fn test_blocks_pane_toggle_splitter_removes_existing_and_keeps_block_selected_inside_scope() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1000), vec![0xEA; 16])
+            .expect("load 16-byte fixture");
+        state.block_types = vec![BlockType::Code; 16];
+        state
+            .annotations
+            .update(Location::Offset(0), |e| e.scope = Some(15));
+        state.splitters.insert(Location::Offset(8));
+        state.disassemble();
+
+        let items = state.blocks_view_items();
+        assert_eq!(
+            items.len(),
+            3,
+            "expected 1 scope + 2 split blocks, got {items:?}"
+        );
+        assert!(
+            matches!(items[2], BlockItem::Block { file_start: 8, .. }),
+            "expected split Block starting at offset 8 at index 2, got {:?}",
+            items[2]
+        );
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Blocks;
+        view.blocks_selected_index = Some(2);
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::ToggleSplitter, &mut ctx)
+            .expect("ToggleSplitter returns Ok");
+
+        assert!(
+            !ctx.state.splitters.contains(&Location::Offset(8)),
+            "splitter at offset 8 should be removed, remaining: {:?}",
+            ctx.state.splitters
+        );
+        assert_eq!(
+            ctx.state.blocks_view_items().len(),
+            2,
+            "removing splitter should merge back to 1 scope + 1 block"
+        );
+        assert_eq!(
+            ctx.view.blocks_selected_index,
+            Some(1),
+            "Selection must stay on the merged Block inside the Scope, not jump to Scope header"
+        );
+        assert!(
+            ctx.events.iter().any(|event| matches!(
+                event,
+                CoreEvent::StatusMessage(msg) if msg == "Removed splitter at $1008"
+            )),
+            "expected removal status message in {:?}",
+            ctx.events
+        );
+        assert!(
+            ctx.events
+                .iter()
+                .any(|event| matches!(event, CoreEvent::StateChanged)),
+            "expected StateChanged event in {:?}",
+            ctx.events
+        );
+    }
+
+    #[test]
+    fn test_blocks_pane_toggle_splitter_adds_splitter_at_block_start() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1000), vec![0xEA; 16])
+            .expect("load 16-byte fixture");
+        state.block_types = vec![BlockType::Code; 8];
+        state.block_types.extend([BlockType::DataByte; 8]);
+        state.disassemble();
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Blocks;
+        view.blocks_selected_index = Some(1);
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::ToggleSplitter, &mut ctx)
+            .expect("ToggleSplitter returns Ok");
+
+        assert!(
+            ctx.state.splitters.contains(&Location::Offset(8)),
+            "expected splitter at offset 8, got {:?}",
+            ctx.state.splitters
+        );
+        assert_eq!(
+            ctx.view.blocks_selected_index,
+            Some(1),
+            "expected selection to remain on block index 1"
+        );
+        assert!(
+            ctx.events.iter().any(|event| matches!(
+                event,
+                CoreEvent::StatusMessage(msg) if msg == "Added splitter at $1008"
+            )),
+            "expected addition status message in {:?}",
+            ctx.events
+        );
+        assert!(
+            ctx.events
+                .iter()
+                .any(|event| matches!(event, CoreEvent::StateChanged)),
+            "expected StateChanged event in {:?}",
+            ctx.events
+        );
+    }
+
+    #[test]
+    fn test_blocks_pane_toggle_splitter_rejects_non_addressable_block() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load 8-byte fixture");
+        state.block_types = vec![BlockType::DataByte; 8];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 8,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state.disassemble();
+
+        let non_addressable_idx = state
+            .blocks_view_items()
+            .iter()
+            .position(|item| matches!(item, BlockItem::Block { file_start: 4, .. }))
+            .expect("non-addressable block item");
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Blocks;
+        view.blocks_selected_index = Some(non_addressable_idx);
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::ToggleSplitter, &mut ctx)
+            .expect("ToggleSplitter returns Ok");
+
+        assert!(
+            ctx.state.splitters.is_empty(),
+            "non-addressable toggle must not insert splitters, got {:?}",
+            ctx.state.splitters
+        );
+        assert!(
+            ctx.events.iter().any(|event| matches!(
+                event,
+                CoreEvent::StatusMessage(msg) if msg.contains("non-addressable")
+            )),
+            "expected non-addressable status message in {:?}",
+            ctx.events
+        );
     }
 }

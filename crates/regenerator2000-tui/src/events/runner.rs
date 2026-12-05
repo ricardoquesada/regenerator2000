@@ -29,7 +29,7 @@ use regenerator2000_core::mcp::handler;
 use regenerator2000_core::navigation::{
     self, AlignedGridRange, sync_grid_pane_from_disassembly, sync_hex_pane_from_disassembly,
 };
-use regenerator2000_core::state::{AppState, BlockItemTarget, EntryAnalysisMode};
+use regenerator2000_core::state::{AppState, EntryAnalysisMode};
 use regenerator2000_unpacker::{UnpackError, UnpackResult};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -618,7 +618,6 @@ fn sync_views_before_render(app_state: &AppState, ui_state: &mut UIState) {
     // clear stale companion anchors.
     let allow_cursor_sync = line.external_label_address.is_none();
     let cursor_offset = app_state.line_offset(line);
-    let is_splitter = line.is_splitter();
     let sync_target_addr = disassembly_line_sync_addr(app_state, line);
     let disassembly_selection = ui_state.selection_start;
     let disassembly_cursor = ui_state.cursor_index;
@@ -626,22 +625,15 @@ fn sync_views_before_render(app_state: &AppState, ui_state: &mut UIState) {
     // Sync Blocks view and retain `items` for `BlocksView::render` in the same frame.
     if ui_state.right_pane == RightPane::Blocks && app_state.system_config.sync_blocks_view {
         let items = app_state.blocks_view_items();
-        if allow_cursor_sync
-            && let Some(index) = {
-                let target = if is_splitter {
-                    BlockItemTarget::Splitter
-                } else {
-                    BlockItemTarget::BlockOrScope
-                };
-                if let Some(off) = cursor_offset {
-                    AppState::find_block_index_for_offset(&items, off, target)
-                } else {
-                    sync_target_addr
-                        .and_then(|addr| AppState::find_block_index_in_items(&items, addr, target))
-                }
+        if allow_cursor_sync {
+            let index = match cursor_offset {
+                Some(offset) => AppState::find_block_index_for_offset(&items, offset),
+                None => sync_target_addr
+                    .and_then(|addr| AppState::find_block_index_in_items(&items, addr)),
+            };
+            if let Some(index) = index {
+                ui_state.blocks_list_state.select(Some(index));
             }
-        {
-            ui_state.blocks_list_state.select(Some(index));
         }
         ui_state.cached_blocks_items = Some(items);
     }

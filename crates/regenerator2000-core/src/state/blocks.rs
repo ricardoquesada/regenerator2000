@@ -7,9 +7,7 @@
 use super::address_map::{ExternalSpace, Location};
 use super::app_state::{AppState, BlockItem};
 use super::project::{self, Block};
-use super::types::{
-    Addr, AddrSpan, BlockItemTarget, BlockType, ExternalXRefs, LabelType, OffsetSpan,
-};
+use super::types::{Addr, AddrSpan, BlockType, ExternalXRefs, LabelType, OffsetSpan};
 use crate::commands::Command;
 use crate::disassembler::context;
 use crate::disassembler::formatter::Formatter;
@@ -190,12 +188,13 @@ impl AppState {
         self.toggle_splitter_at(loc);
     }
 
-    /// Builds the sorted list of [`BlockItem`] entries (`RegionHeader`, `Scope`, `Splitter`, and
-    /// `Block`) for the Blocks View, splitting blocks at manual splitters, scope boundaries, and
+    /// Builds the sorted list of [`BlockItem`] entries (`RegionHeader`, `Scope`, and `Block`)
+    /// for the Blocks View, splitting blocks at manual splitters, scope boundaries, and
     /// [`AddressRegion`](super::address_map::AddressRegion) boundaries.
     #[must_use]
     pub fn blocks_view_items(&self) -> Vec<BlockItem> {
         let compressed_blocks = self.compressed_blocks();
+        let has_splitters = !self.splitters.is_empty();
         let has_scopes = !self.annotations.scopes().is_empty();
         let has_regions = !self.address_map.regions().is_empty();
         let mut items = Vec::with_capacity(
@@ -205,15 +204,14 @@ impl AppState {
                 + self.address_map.regions().len(),
         );
 
-        let manual_splitter_offsets: BTreeSet<usize> = self
-            .splitters
-            .iter()
-            .filter_map(|&loc| loc.offset())
-            .filter(|&off| off < self.raw_data.len())
-            .collect();
         let mut virtual_splitters = BTreeSet::new();
-        if !manual_splitter_offsets.is_empty() || has_scopes || has_regions {
-            virtual_splitters.extend(manual_splitter_offsets.iter().copied());
+        if has_splitters || has_scopes || has_regions {
+            virtual_splitters.extend(
+                self.splitters
+                    .iter()
+                    .filter_map(|&loc| loc.offset())
+                    .filter(|&off| off < self.raw_data.len()),
+            );
             virtual_splitters.extend(self.annotations.scopes().keys().copied());
             virtual_splitters.extend(self.annotations.scope_ends_set().iter().copied());
             for region in self.address_map.regions() {
@@ -248,13 +246,6 @@ impl AppState {
                             file_end: end_off,
                             type_: block.type_,
                             collapsed: block.collapsed,
-                        });
-                    }
-
-                    if manual_splitter_offsets.contains(&splitter_idx) {
-                        items.push(BlockItem::Splitter {
-                            addr: display_addr(splitter_idx),
-                            location: Location::Offset(splitter_idx),
                         });
                     }
 
@@ -300,15 +291,11 @@ impl AppState {
 
         if has_scopes || has_regions {
             // Sort items by byte offset, breaking ties with `type_rank` (`RegionHeader` = 0,
-            // `Scope` = 1, `Splitter` = 2, `Block` = 3) so region and scope headers precede
-            // nested splitters and blocks.
+            // `Scope` = 1, `Block` = 2) so region and scope headers precede nested blocks.
             items.sort_by_key(|item| match item {
                 BlockItem::RegionHeader(region) => (region.file_start, 0u8),
                 BlockItem::Scope { file_start, .. } => (*file_start, 1u8),
-                BlockItem::Splitter { location, .. } => {
-                    (location.offset().unwrap_or(usize::MAX), 2u8)
-                }
-                BlockItem::Block { file_start, .. } => (*file_start, 3u8),
+                BlockItem::Block { file_start, .. } => (*file_start, 2u8),
             });
         }
 
@@ -317,78 +304,45 @@ impl AppState {
 
     /// Returns the index in `items` that matches byte `offset`.
     ///
-    /// When `target` is [`BlockItemTarget::Splitter`], this method matches a [`BlockItem::Splitter`]
-    /// at `Location::Offset(offset)` or a [`BlockItem::Scope`] that contains `offset`. When
-    /// `target` is [`BlockItemTarget::BlockOrScope`], it matches the first [`BlockItem::Scope`] or
-    /// [`BlockItem::Block`] whose inclusive byte range `file_start..=file_end` contains `offset`.
+    /// Matches the first [`BlockItem::Scope`] or [`BlockItem::Block`] whose inclusive byte range
+    /// `file_start..=file_end` contains `offset`.
     #[must_use]
-    pub fn find_block_index_for_offset(
-        items: &[BlockItem],
-        offset: usize,
-        target: BlockItemTarget,
-    ) -> Option<usize> {
-        let match_splitter = target == BlockItemTarget::Splitter;
+    pub fn find_block_index_for_offset(items: &[BlockItem], offset: usize) -> Option<usize> {
         items.iter().position(|item| match item {
             BlockItem::RegionHeader(_) => false,
             BlockItem::Block {
                 file_start,
                 file_end,
                 ..
-            } => !match_splitter && offset >= *file_start && offset <= *file_end,
-            BlockItem::Splitter { location, .. } => {
-                match_splitter && *location == Location::Offset(offset)
             }
-            BlockItem::Scope {
+            | BlockItem::Scope {
                 file_start,
                 file_end,
                 ..
-            } => offset >= *file_start && offset <= *file_end,
+            } => (*file_start..=*file_end).contains(&offset),
         })
     }
 
     /// Returns the index in [`AppState::blocks_view_items`] that matches byte `offset`.
     #[must_use]
-    pub fn block_index_for_offset(&self, offset: usize, target: BlockItemTarget) -> Option<usize> {
+    pub fn block_index_for_offset(&self, offset: usize) -> Option<usize> {
         let items = self.blocks_view_items();
-        Self::find_block_index_for_offset(&items, offset, target)
+        Self::find_block_index_for_offset(&items, offset)
     }
 
     /// Returns the index in `items` that matches `address`.
     ///
-    /// When `target` is [`BlockItemTarget::Splitter`], this method matches a [`BlockItem::Splitter`]
-    /// at `address` or a [`BlockItem::Scope`] that contains `address`. When `target` is
-    /// [`BlockItemTarget::BlockOrScope`], it matches the first [`BlockItem::Scope`] or
-    /// [`BlockItem::Block`] whose inclusive range `start..=end` contains `address`.
+    /// Matches the first [`BlockItem::Scope`] or [`BlockItem::Block`] whose inclusive range
+    /// `start..=end` contains `address`.
     #[must_use]
-    pub fn find_block_index_in_items(
-        items: &[BlockItem],
-        address: Addr,
-        target: BlockItemTarget,
-    ) -> Option<usize> {
-        let match_splitter = target == BlockItemTarget::Splitter;
+    pub fn find_block_index_in_items(items: &[BlockItem], address: Addr) -> Option<usize> {
         items.iter().position(|item| match item {
             BlockItem::RegionHeader(_) => false,
-            BlockItem::Block { start, end, .. } => {
-                if !match_splitter {
-                    let s = *start;
-                    let e = *end;
-                    if s <= e {
-                        address >= s && address <= e
-                    } else {
-                        address >= s || address <= e
-                    }
+            BlockItem::Block { start, end, .. } | BlockItem::Scope { start, end, .. } => {
+                if start <= end {
+                    (*start..=*end).contains(&address)
                 } else {
-                    false
-                }
-            }
-            BlockItem::Splitter { addr, .. } => match_splitter && *addr == address,
-            BlockItem::Scope { start, end, .. } => {
-                let s = *start;
-                let e = *end;
-                if s <= e {
-                    address >= s && address <= e
-                } else {
-                    address >= s || address <= e
+                    address >= *start || address <= *end
                 }
             }
         })
@@ -396,14 +350,12 @@ impl AppState {
 
     /// Returns the index in [`AppState::blocks_view_items`] that matches `address`.
     ///
-    /// When `target` is [`BlockItemTarget::Splitter`], this method matches a [`BlockItem::Splitter`]
-    /// at `address` or a [`BlockItem::Scope`] that contains `address`. When `target` is
-    /// [`BlockItemTarget::BlockOrScope`], it matches the first [`BlockItem::Scope`] or
-    /// [`BlockItem::Block`] whose inclusive range `start..=end` contains `address`.
+    /// Matches the first [`BlockItem::Scope`] or [`BlockItem::Block`] whose inclusive range
+    /// `start..=end` contains `address`.
     #[must_use]
-    pub fn block_index_for_address(&self, address: Addr, target: BlockItemTarget) -> Option<usize> {
+    pub fn block_index_for_address(&self, address: Addr) -> Option<usize> {
         let items = self.blocks_view_items();
-        Self::find_block_index_in_items(&items, address, target)
+        Self::find_block_index_in_items(&items, address)
     }
 
     /// Builds a single external label equate [`DisassemblyLine`] with side comments and optional cross-references.
@@ -1002,10 +954,6 @@ mod tests {
         assert_eq!(
             items,
             vec![
-                BlockItem::Splitter {
-                    addr: Addr(0x1000),
-                    location: Location::Offset(0),
-                },
                 BlockItem::Block {
                     start: Addr(0x1000),
                     end: Addr(0x1003),
@@ -1013,10 +961,6 @@ mod tests {
                     file_end: 3,
                     type_: BlockType::DataByte,
                     collapsed: false,
-                },
-                BlockItem::Splitter {
-                    addr: Addr(0x1004),
-                    location: Location::Offset(4),
                 },
                 BlockItem::Block {
                     start: Addr(0x1004),
@@ -1026,10 +970,6 @@ mod tests {
                     type_: BlockType::DataByte,
                     collapsed: false,
                 },
-                BlockItem::Splitter {
-                    addr: Addr(0x1005),
-                    location: Location::Offset(5),
-                },
                 BlockItem::Block {
                     start: Addr(0x1005),
                     end: Addr(0x1008),
@@ -1037,10 +977,6 @@ mod tests {
                     file_end: 8,
                     type_: BlockType::DataByte,
                     collapsed: false,
-                },
-                BlockItem::Splitter {
-                    addr: Addr(0x1009),
-                    location: Location::Offset(9),
                 },
                 BlockItem::Block {
                     start: Addr(0x1009),
@@ -1097,10 +1033,6 @@ mod tests {
                     file_end: 15,
                     name: Some("my_scope".to_string()),
                 },
-                BlockItem::Splitter {
-                    addr: Addr(0x1008),
-                    location: Location::Offset(8),
-                },
                 BlockItem::Block {
                     start: Addr(0x1008),
                     end: Addr(0x100F),
@@ -1152,17 +1084,37 @@ mod tests {
             .update(Location::Offset(0xC000), |e| e.scope = Some(0xFFFF));
 
         let items = app_state.blocks_view_items();
-        assert!(items.contains(&BlockItem::Splitter {
-            addr: Addr(0x0000),
-            location: Location::Offset(0x0000),
+        assert!(items.contains(&BlockItem::Block {
+            start: Addr(0x0000),
+            end: Addr(0x7FFF),
+            file_start: 0x0000,
+            file_end: 0x7FFF,
+            type_: BlockType::Code,
+            collapsed: false,
         }));
-        assert!(items.contains(&BlockItem::Splitter {
-            addr: Addr(0x8000),
-            location: Location::Offset(0x8000),
+        assert!(items.contains(&BlockItem::Block {
+            start: Addr(0x8000),
+            end: Addr(0xBFFF),
+            file_start: 0x8000,
+            file_end: 0xBFFF,
+            type_: BlockType::Code,
+            collapsed: false,
         }));
-        assert!(items.contains(&BlockItem::Splitter {
-            addr: Addr(0xFFFF),
-            location: Location::Offset(0xFFFF),
+        assert!(items.contains(&BlockItem::Block {
+            start: Addr(0xC000),
+            end: Addr(0xFFFE),
+            file_start: 0xC000,
+            file_end: 0xFFFE,
+            type_: BlockType::Code,
+            collapsed: false,
+        }));
+        assert!(items.contains(&BlockItem::Block {
+            start: Addr(0xFFFF),
+            end: Addr(0xFFFF),
+            file_start: 0xFFFF,
+            file_end: 0xFFFF,
+            type_: BlockType::Code,
+            collapsed: false,
         }));
         assert!(items.contains(&BlockItem::Scope {
             start: Addr(0xC000),
@@ -1518,7 +1470,6 @@ mod tests {
     fn test_blocks_hard_boundaries_and_offset_splitters() {
         use super::super::address_map::{AddressMap, AddressRegion, RegionId, RegionKind};
         use super::super::app_state::BlockItem;
-        use super::super::types::BlockItemTarget;
 
         let mut state = AppState::new();
         // Base [0, 4) @ $0801: LoHiAddress ($1001, $1002 -> lo=[01,02], hi=[10,10])
@@ -1684,10 +1635,6 @@ mod tests {
                     type_: BlockType::Code,
                     collapsed: false,
                 },
-                BlockItem::Splitter {
-                    addr: Addr(0x0335),
-                    location: Location::Offset(9),
-                },
                 BlockItem::Block {
                     start: Addr(0x0335),
                     end: Addr(0x0337),
@@ -1707,10 +1654,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(
-            AppState::find_block_index_for_offset(&items, 9, BlockItemTarget::Splitter),
-            Some(5)
-        );
+        assert_eq!(AppState::find_block_index_for_offset(&items, 9), Some(5));
 
         // 5. set_block_type_region via byte offsets works on Base Space lines without crossing into R1
         state.disassemble();

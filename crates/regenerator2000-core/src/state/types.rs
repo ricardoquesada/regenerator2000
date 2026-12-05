@@ -1597,15 +1597,6 @@ pub enum Reanalysis {
     Run,
 }
 
-/// Identifies which block-view entries match when locating an address in `Blocks` items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlockItemTarget {
-    /// Match a contiguous [`BlockItem::Block`](crate::state::BlockItem::Block) or enclosing [`BlockItem::Scope`](crate::state::BlockItem::Scope).
-    BlockOrScope,
-    /// Match a manual [`BlockItem::Splitter`](crate::state::BlockItem::Splitter) or enclosing [`BlockItem::Scope`](crate::state::BlockItem::Scope).
-    Splitter,
-}
-
 /// Controls whether external label equates include inline cross-reference summaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalXRefs {

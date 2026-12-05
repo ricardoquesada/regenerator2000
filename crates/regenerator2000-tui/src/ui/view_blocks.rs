@@ -1,10 +1,10 @@
 //! Interactive Blocks View side-pane widget.
 //!
-//! [`BlocksView`] renders the memory blocks, manual splitters, and lexical scopes from
-//! [`AppState::blocks_view_items`]. It handles keyboard and mouse navigation to jump the
-//! disassembly view to a selected block. It renders only the visible viewport window
-//! (`[render_start, render_end)`) and uses 1-line placeholders outside the viewport to preserve
-//! [`ratatui::widgets::ListState`] scroll offsets.
+//! [`BlocksView`] renders the memory blocks (split at manual splitters, scopes, and regions),
+//! address region headers, and lexical scopes from [`AppState::blocks_view_items`]. It handles
+//! keyboard and mouse navigation to jump the disassembly view to a selected block. It renders
+//! only the visible viewport window (`[render_start, render_end)`) and uses 1-line placeholders
+//! outside the viewport to preserve [`ratatui::widgets::ListState`] scroll offsets.
 
 use crate::state::{AppState, BlockItem, BlockType, RegionKind};
 use crate::ui::navigable::{self, Navigable, handle_nav_input};
@@ -18,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem};
 use regenerator2000_core::disassembler::DisassemblyLineKind;
 
-/// Side-pane widget that displays memory blocks, manual splitters, and lexical scopes.
+/// Side-pane widget that displays memory blocks, address region headers, and lexical scopes.
 pub struct BlocksView;
 
 impl BlocksView {
@@ -70,30 +70,6 @@ impl BlocksView {
                     .filter(|r| r.kind == RegionKind::NonAddressable)
                     .map(|_| *file_start);
                 (*start, idx, na_off)
-            }
-            BlockItem::Splitter { addr, location } => {
-                let idx = app_state
-                    .disassembly
-                    .iter()
-                    .position(|line| {
-                        line.is_splitter()
-                            && location
-                                .offset()
-                                .map_or(line.address == *addr, |off| line.file_offset == Some(off))
-                    })
-                    .or_else(|| {
-                        app_state
-                            .disassembly
-                            .iter()
-                            .position(|line| line.address == *addr && line.is_splitter())
-                    });
-                let na_off = location.offset().filter(|&off| {
-                    app_state
-                        .address_map
-                        .region_at_offset(off)
-                        .is_some_and(|r| r.kind == RegionKind::NonAddressable)
-                });
-                (*addr, idx, na_off)
             }
             BlockItem::Scope {
                 start, file_start, ..
@@ -252,7 +228,7 @@ impl Widget for BlocksView {
             .min(total_items);
 
         // Update `current_scope_end_offset` across all items before the visibility check.
-        // Visible `Block` and `Splitter` rows keep 2-space indentation when their `Scope` header scrolls off screen.
+        // Visible `Block` rows keep 2-space indentation when their `Scope` header scrolls off screen.
         let mut current_scope_end_offset: Option<usize> = None;
         let items: Vec<ListItem> = block_items
             .iter()
@@ -360,36 +336,6 @@ impl Widget for BlocksView {
                         let text = format!("{indent}{collapse_char} {span_text}");
                         ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
                     }
-                    BlockItem::Splitter { addr, location } => {
-                        if let Some(scope_end) = current_scope_end_offset
-                            && location.offset().is_some_and(|off| off > scope_end)
-                        {
-                            current_scope_end_offset = None;
-                        }
-                        if !is_visible {
-                            return ListItem::new(Line::default());
-                        }
-                        let indent = if current_scope_end_offset.is_some() {
-                            "  "
-                        } else {
-                            ""
-                        };
-                        let addr_text = if let Some(off) = location.offset().filter(|&off| {
-                            app_state
-                                .address_map
-                                .region_at_offset(off)
-                                .is_some_and(|r| r.kind == RegionKind::NonAddressable)
-                        }) {
-                            format!("+${off:04X}")
-                        } else {
-                            format!("${addr:04X}")
-                        };
-                        let text = format!("{indent}  {addr_text} -----------------");
-                        ListItem::new(Line::from(Span::styled(
-                            text,
-                            Style::default().fg(ui_state.theme.block_splitter_fg),
-                        )))
-                    }
                 }
             })
             .collect();
@@ -465,7 +411,11 @@ mod tests {
         app_state.disassemble();
 
         let items = app_state.blocks_view_items();
-        assert!(items.len() > 60);
+        assert_eq!(
+            items.len(),
+            33,
+            "expected 1 scope + 30 scoped blocks + 2 unscoped blocks"
+        );
 
         let mut ui_state = UIState::new(Theme::default());
         ui_state.active_pane = ActivePane::Blocks;
@@ -500,7 +450,7 @@ mod tests {
                 })
                 .collect();
             // Every visible row inside $1000..=$10FF has highlight prefix ("> " or "  ")
-            // followed by the 2-space scope indentation ("  ") before collapse char / splitter
+            // followed by the 2-space scope indentation ("  ") before collapse char
             assert!(
                 line_str.contains("   $") || line_str.contains(">    $"),
                 "Expected scoped indentation in visible scrolled row {y}, got: '{line_str}'"
@@ -586,7 +536,7 @@ mod tests {
             WidgetResult::Action(AppAction::ToggleCollapsedBlock)
         );
 
-        // 3. Enter jumps to selected Scope (idx 0), Block (idx 1), and Splitter (idx 2)
+        // 3. Enter jumps to selected Scope (idx 0), Block (idx 1), and split Block (idx 2)
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
         for idx in 0..3 {
             ui_state.blocks_list_state.select(Some(idx));

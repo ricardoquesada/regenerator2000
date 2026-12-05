@@ -170,7 +170,7 @@ Production code must never panic silently.
 - Derive `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` for all small value types. Add `Hash` when the type is used as a map key, `Ord`/`PartialOrd` when ordering is needed.
 - Implement standard library traits (`Display`, `From`/`TryFrom`, `Error`) where appropriate instead of custom conversion or formatting methods.
 - Implement `Default` for options/config structs (`UnpackConfig`, `DocumentSettings`); use `#[derive(Default)]` and `#[default]` on enum variants when zero-values apply, or an explicit `Default` impl for non-zero defaults.
-- **Avoid `bool` parameters in public APIs**: Use descriptive two-variant enums instead (`AssetReload`, `Reanalysis`, `ExternalXRefs`, `BlockItemTarget`, `LabelLocality`, `PetsciiCharset`, `TrimMode`) so call sites are self-documenting and cannot transpose arguments.
+- **Avoid `bool` parameters in public APIs**: Use descriptive two-variant enums instead (`AssetReload`, `Reanalysis`, `ExternalXRefs`, `LabelLocality`, `PetsciiCharset`, `TrimMode`) so call sites are self-documenting and cannot transpose arguments.
 
 ### Ownership and Borrowing
 

@@ -186,7 +186,7 @@ Switch to any companion view in the right pane (++tab++ moves focus between pane
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 
 /// caption
-The Blocks View (Alt+1) maps every Code, Data, Undefined, Address Region, Scope, and Splitter span across your binary.
+The Blocks View (Alt+1) maps every Code, Data, Undefined, Address Region, and Scope span across your binary.
 ///
 
 ### Relocated Code (++shift+r++)

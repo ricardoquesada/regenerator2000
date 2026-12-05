@@ -63,7 +63,7 @@ Inspect code, raw memory, graphics, and live execution side by side (see [Views]
 
 === "Blocks"
 
-    See the macro layout of Code, Data, Undefined regions, Address Regions, Scopes, and Splitters at a glance.
+    See the macro layout of Code, Data, Undefined regions, Address Regions, and Scopes at a glance.
 
     ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 

@@ -65,13 +65,6 @@ pub enum BlockItem {
         /// Whether the block is currently collapsed into a single summary line in the disassembly view.
         collapsed: bool,
     },
-    /// A user-defined manual splitter at the specified [`Addr`] and [`Location`].
-    Splitter {
-        /// Display [`Addr`] of the splitter (or physical address for `NonAddressable`).
-        addr: Addr,
-        /// Exact [`Location`] of the splitter.
-        location: Location,
-    },
     /// A lexical symbol scope spanning the inclusive range `file_start..=file_end`.
     Scope {
         /// Inclusive start [`Addr`] of the lexical scope.
