@@ -23,7 +23,7 @@ All scrollable views share standard cursor navigation:
 
 The **Disassembly View** is your primary workspace for decoding instructions, defining data blocks, adding comments, and tracing control flow:
 
-- **Control-Flow Margin:** Draws jump and branch arrows, marks active Address Region boundaries (`R1`, `R2`), and dims unreferenced code blocks.
+- **Control-Flow Margin:** Draws jump and branch arrows, nests outer Address Region rails (`╔═`/`║`/`╚═`) around inner lexical Scope brackets (`┌─`/`│`/`└─`), and dims unreferenced code blocks.
 - **Interactive Minimap:** Shows block classification and Address Region markers across the binary below the menu bar. Click anywhere on it to jump there.
 
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)

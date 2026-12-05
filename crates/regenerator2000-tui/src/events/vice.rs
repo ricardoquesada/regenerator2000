@@ -690,14 +690,20 @@ mod tests {
             .collect();
         let r1_row = rows
             .iter()
-            .find(|r| {
-                r.contains("[R1]") && r.contains("$0334") && r.contains("lda") && r.contains("#$11")
+            .find(|row| {
+                row.starts_with("║ ")
+                    && row.contains("$0334")
+                    && row.contains("lda")
+                    && row.contains("#$11")
             })
             .unwrap_or_else(|| panic!("R1 $0334 row missing in:\n{}", rows.join("\n")));
         let r2_row = rows
             .iter()
-            .find(|r| {
-                r.contains("[R2]") && r.contains("$0334") && r.contains("lda") && r.contains("#$22")
+            .find(|row| {
+                row.starts_with("║ ")
+                    && row.contains("$0334")
+                    && row.contains("lda")
+                    && row.contains("#$22")
             })
             .unwrap_or_else(|| panic!("R2 $0334 row missing in:\n{}", rows.join("\n")));
         assert!(
@@ -797,10 +803,17 @@ mod tests {
                     .collect::<String>()
             })
             .collect();
-        for row in rows
+        let overlay_rows: Vec<&String> = rows
             .iter()
-            .filter(|r| (r.contains("[R1]") || r.contains("[R2]")) && r.contains("$0334"))
-        {
+            .filter(|row| row.starts_with("║ ") && row.contains("$0334") && row.contains("lda"))
+            .collect();
+        assert_eq!(
+            overlay_rows.len(),
+            2,
+            "expected 2 overlay $0334 rows in:\n{}",
+            rows.join("\n")
+        );
+        for row in overlay_rows {
             assert!(
                 !row.contains("  >  "),
                 "Ambiguous mismatch must NOT render '>' gutter: '{row}'"

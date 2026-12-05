@@ -10,7 +10,8 @@
 //! - Sub-row span construction for mid-instruction relative labels ([`render_mid_instruction_sub_rows`]),
 //!   multi-line block comments ([`render_line_comment_sub_rows`]), standalone [`LabelPlacement::OwnLine`]
 //!   labels, and main instruction/directive rows ([`render_instruction_sub_rows`]).
-//! - Lexical scope tree gutter drawing (`┌─`, `│ `, `└─` via [`build_scope_gutter_span`]).
+//! - Outer address-region rail drawing (`╔═`, `║ `, `╚═` via [`build_region_gutter_span`]) and
+//!   inner lexical scope tree gutter drawing (`┌─`, `│ `, `└─` via [`build_scope_gutter_span`]).
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -67,6 +68,17 @@ enum ArrowRowKind {
     },
 }
 
+/// Address region membership flags for a [`DisassemblyLine`] belonging to an `AddressRegion`.
+#[derive(Debug, Clone, Copy)]
+struct RegionBounds {
+    /// `true` if this line is the first navigable line of the `AddressRegion`.
+    is_start: bool,
+    /// `true` if this line is the last navigable line of the `AddressRegion`.
+    is_end: bool,
+    /// `true` if the enclosing `AddressRegion` is [`RegionKind::NonAddressable`].
+    is_non_addressable: bool,
+}
+
 /// Lexical scope membership flags for a single [`DisassemblyLine`].
 #[derive(Clone, Copy)]
 struct ScopeBounds {
@@ -97,8 +109,8 @@ struct RowRenderContext<'a> {
     current_inst: usize,
     /// Character width of the control-flow arrow gutter (`max_arrow_columns * 2 + 1`).
     arrow_width: usize,
-    /// Dynamic width of the left-margin region badge column (`0` when no regions exist).
-    region_badge_width: usize,
+    /// Width of the outer address-region rail (`2` when any regions exist, `0` otherwise).
+    region_rail_width: usize,
     /// Inner width of the disassembly [`List`] area (used to size `{splitter}` rulers).
     list_width: u16,
     /// Base style for `line` (including range-selection highlight and unexplored-block dimming).
@@ -670,6 +682,66 @@ fn compute_scope_bounds(ctx: &RowRenderContext<'_>) -> ScopeBounds {
     }
 }
 
+/// Returns active [`RegionBounds`] when `ctx.line` belongs to an `AddressRegion`, or `None`
+/// for Base Space lines.
+#[must_use]
+fn compute_region_bounds(ctx: &RowRenderContext<'_>) -> Option<RegionBounds> {
+    let region_id = ctx.line.region_id?;
+    let prev_same_region = ctx
+        .app_state
+        .disassembly
+        .get(..ctx.current_inst)
+        .and_then(|before| before.iter().rev().find(|line| line.is_navigable()))
+        .is_some_and(|line| line.region_id == Some(region_id));
+    let next_same_region = ctx
+        .app_state
+        .disassembly
+        .get(ctx.current_inst + 1..)
+        .and_then(|after| after.iter().find(|line| line.is_navigable()))
+        .is_some_and(|line| line.region_id == Some(region_id));
+    let is_non_addressable = ctx
+        .app_state
+        .address_map
+        .region_by_id(region_id)
+        .is_some_and(|region| region.kind == RegionKind::NonAddressable);
+
+    Some(RegionBounds {
+        is_start: !prev_same_region,
+        is_end: !next_same_region,
+        is_non_addressable,
+    })
+}
+
+/// Builds the 2-column outer address-region rail span (`"╔═"`, `"║ "`, `"╚═"`, or `"  "`)
+/// for sub-row `idx`.
+#[must_use]
+fn build_region_gutter_span(
+    ctx: &RowRenderContext<'_>,
+    region: Option<RegionBounds>,
+    idx: usize,
+    part_count: usize,
+) -> Span<'static> {
+    let Some(bounds) = region else {
+        return Span::styled("  ", ctx.base_style);
+    };
+    let rail = if bounds.is_start && idx == 0 {
+        "╔═"
+    } else if bounds.is_end && idx == part_count.saturating_sub(1) {
+        "╚═"
+    } else {
+        "║ "
+    };
+
+    let style = if bounds.is_non_addressable {
+        ctx.base_style
+            .fg(ctx.ui_state.theme.comment)
+            .add_modifier(Modifier::DIM)
+    } else {
+        ctx.base_style.fg(ctx.ui_state.theme.label_def)
+    };
+    Span::styled(rail, style)
+}
+
 /// Builds the 2-column lexical scope tree gutter span (`"┌─"`, `"│ "`, `"└─"`, or `"  "`)
 /// for sub-row `idx`, honoring `prefix_parts_count` so comments and mid-instruction labels
 /// above a scope start render outside the scope box (`"  "`).
@@ -713,33 +785,11 @@ fn build_scope_gutter_span(
     )
 }
 
-#[must_use]
-fn format_region_margin_badge(
-    app_state: &AppState,
-    line: &DisassemblyLine,
-    badge_width: usize,
-) -> Option<String> {
-    if badge_width == 0 {
-        return None;
-    }
-    let badge = if let Some(rid) = line.region_id {
-        match app_state.address_map.region_by_id(rid) {
-            Some(region) if region.kind == RegionKind::NonAddressable => "[NA]".to_string(),
-            Some(_) => format!("[R{}]", rid.0),
-            None => String::new(),
-        }
-    } else {
-        String::new()
-    };
-    Some(format!("{badge:<badge_width$}"))
-}
-
 /// Renders mid-instruction relative label sub-rows (`0..counts.labels`) using
 /// [`DisassemblyLine::mid_instruction_labels`] and
 /// [`MidInstructionLabel::format_definition`](regenerator2000_core::disassembler::MidInstructionLabel::format_definition),
 /// padded to [`CODE_COLUMN_WIDTH`] (`41`) so trailing x-ref comments align with instruction comments.
 fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<'static>>) {
-    let region_badge_pad = (ctx.region_badge_width > 0).then(|| " ".repeat(ctx.region_badge_width));
     for mid in ctx.line.mid_instruction_labels(ctx.app_state) {
         let mid_addr = mid.address;
         let mid_loc = ctx.app_state.line_offset(ctx.line).map_or_else(
@@ -799,9 +849,6 @@ fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<L
                 sub_addr: Some(mid_addr.0),
             },
         );
-        if let Some(ref badge_pad) = region_badge_pad {
-            spans.push(Span::styled(badge_pad.clone(), ctx.base_style));
-        }
         // 17 spaces equal the 7-column `$XXXX  ` address field plus the 10-column hex bytes field.
         spans.push(Span::styled(
             "                 ".to_string(),
@@ -832,8 +879,6 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
         return;
     }
     if let Some(line_comment) = &ctx.line.line_comment {
-        let region_badge_pad =
-            (ctx.region_badge_width > 0).then(|| " ".repeat(ctx.region_badge_width));
         for comment_part in line_comment.lines() {
             let mut spans = build_arrow_prefix_spans(
                 ctx,
@@ -841,9 +886,6 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
                 ctx.base_style.fg(ctx.ui_state.theme.bytes),
                 ArrowRowKind::SubRow { sub_addr: None },
             );
-            if let Some(ref badge_pad) = region_badge_pad {
-                spans.push(Span::styled(badge_pad.clone(), ctx.base_style));
-            }
             spans.push(Span::styled(
                 "                 ".to_string(),
                 ctx.base_style,
@@ -976,8 +1018,6 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     // unindented `{` / `}` scope delimiter), emit the standalone label at sub-index `L + C`
     // (`counts.own_line_label_sub_index()`) immediately before the main opcode row at `L + C + 1`
     // (`counts.opcode_sub_index()`).
-    let region_badge = format_region_margin_badge(ctx.app_state, line, ctx.region_badge_width);
-
     if label_placement == LabelPlacement::OwnLine && !label_text.is_empty() {
         let mut own_label_spans = build_arrow_prefix_spans(
             ctx,
@@ -985,12 +1025,6 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
             ctx.base_style,
             ArrowRowKind::SubRow { sub_addr: None },
         );
-        if region_badge.is_some() {
-            own_label_spans.push(Span::styled(
-                " ".repeat(ctx.region_badge_width),
-                ctx.base_style,
-            ));
-        }
         own_label_spans.push(Span::styled(
             "                 ".to_string(),
             ctx.base_style,
@@ -1017,16 +1051,6 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     let (gutter, gutter_style) = compute_instruction_gutter(ctx);
     let mut inst_spans =
         build_arrow_prefix_spans(ctx, gutter, gutter_style, ArrowRowKind::Instruction);
-    if let Some(badge) = region_badge {
-        let badge_style = if is_non_addressable {
-            ctx.base_style
-                .fg(ctx.ui_state.theme.comment)
-                .add_modifier(Modifier::DIM)
-        } else {
-            ctx.base_style.fg(ctx.ui_state.theme.label_def)
-        };
-        inst_spans.push(Span::styled(badge, badge_style));
-    }
     inst_spans.push(Span::styled(
         address_str.clone(),
         ctx.base_style.fg(ctx.ui_state.theme.address),
@@ -1046,7 +1070,7 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     match kind {
         DisassemblyLineKind::Splitter => {
             let prefix_len =
-                gutter.len() + ctx.arrow_width + ctx.region_badge_width + address_str.len() + 10;
+                gutter.len() + ctx.arrow_width + ctx.region_rail_width + address_str.len() + 10;
             let ruler_len = (ctx.list_width as usize).saturating_sub(prefix_len + 1);
             let ruler = "─".repeat(ruler_len);
             inst_spans.push(Span::styled(
@@ -1208,20 +1232,11 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
     let active_arrows =
         compute_visible_arrows(app_state, scroll_inst_idx, scroll_sub_idx, visible_height);
     let arrow_width = (app_state.settings.max_arrow_columns * 2) + 1;
-    let region_badge_width = app_state
-        .address_map
-        .regions()
-        .iter()
-        .map(|r| match r.kind {
-            RegionKind::NonAddressable => 5,
-            RegionKind::Relocated { .. } => {
-                // "[R" + digits + "] " (minimum 5 columns to align with "[NA] ")
-                let digits = r.id.0.checked_ilog10().unwrap_or(0) as usize + 1;
-                (digits + 4).max(5)
-            }
-        })
-        .max()
-        .unwrap_or(0);
+    let region_rail_width = if app_state.address_map.regions().is_empty() {
+        0
+    } else {
+        2
+    };
     // Resolve the focused companion item range (`None` when a Disassembly selection is active).
     let companion_span = AlignedGridRange::active_pane_item_addr_range(app_state, &ui_state.core);
 
@@ -1274,7 +1289,7 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
             line,
             current_inst,
             arrow_width,
-            region_badge_width,
+            region_rail_width,
             list_width: list_area.width,
             base_style,
         };
@@ -1289,6 +1304,7 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
         let prefix_parts_count = parts.len();
         render_instruction_sub_rows(&ctx, &mut parts);
 
+        let region = compute_region_bounds(&ctx);
         let scope = compute_scope_bounds(&ctx);
         let part_count = parts.len();
 
@@ -1296,6 +1312,10 @@ pub fn render_disassembly(f: &mut Frame, area: Rect, app_state: &AppState, ui_st
             let scope_span =
                 build_scope_gutter_span(&ctx, scope, idx, prefix_parts_count, part_count);
             part.spans.insert(0, scope_span);
+            if ctx.region_rail_width > 0 {
+                let region_span = build_region_gutter_span(&ctx, region, idx, part_count);
+                part.spans.insert(0, region_span);
+            }
             let manipulated_part = part;
 
             if idx >= current_sub {
@@ -2566,7 +2586,7 @@ mod tests {
     }
 
     #[test]
-    fn test_render_disassembly_regions_banners_badges_non_addressable_and_bookmarks() {
+    fn test_disassembly_render_region_rails_non_addressable_and_offset_bookmarks() {
         let mut app_state = AppState::new();
         app_state
             .load_binary(Addr(0x0800), vec![0xEA; 12])
@@ -2641,23 +2661,38 @@ mod tests {
             full.contains("Region #1"),
             "expected Region #1 banner:\n{full}"
         );
-        assert!(full.contains("[R1]"), "expected [R1] badge:\n{full}");
-        assert!(full.contains("[R2]"), "expected [R2] badge:\n{full}");
-        assert!(full.contains("[NA]"), "expected [NA] badge:\n{full}");
+        assert!(
+            !full.contains("[R1]") && !full.contains("[R2]") && !full.contains("[NA]"),
+            "repeated [R*]/[NA] margin badge column must be replaced by outer rails:\n{full}"
+        );
         assert!(
             rows.iter()
-                .any(|r| r.contains("[NA]") && r.contains("----")),
-            "expected '----' address on NonAddressable row:\n{full}"
+                .any(|r| r.starts_with("╔═") && r.contains("Region #1")),
+            "Region #1 banner must open with '╔═':\n{full}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("╔═") && r.contains("Region #2")),
+            "Region #2 banner must open with '╔═':\n{full}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("╔═") && r.contains("Region #3")),
+            "Region #3 banner must open with '╔═':\n{full}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| (r.starts_with("║ ") || r.starts_with("╚═")) && r.contains("----")),
+            "expected '----' address inside NonAddressable region rail:\n{full}"
         );
 
-        let r1_0334_row = rows
+        let r0334_rows: Vec<&String> = rows
             .iter()
-            .find(|r| r.contains("[R1]") && r.contains("$0334") && r.contains("nop"))
-            .expect("R1 $0334 instruction row");
-        let r2_0334_row = rows
-            .iter()
-            .find(|r| r.contains("[R2]") && r.contains("$0334") && r.contains("nop"))
-            .expect("R2 $0334 instruction row");
+            .filter(|r| r.starts_with("║ ") && r.contains("$0334") && r.contains("nop"))
+            .collect();
+        let [r1_0334_row, r2_0334_row] = r0334_rows.as_slice() else {
+            panic!("expected 2 $0334 nop rows inside R1 and R2:\n{full}");
+        };
         assert!(
             r1_0334_row.contains("  +  "),
             "Bookmarked R1 row must show '+' gutter: '{r1_0334_row}'"
@@ -2669,7 +2704,7 @@ mod tests {
     }
 
     #[test]
-    fn test_disassembly_render_wide_region_badge_and_mid_instruction_active_pc() {
+    fn test_disassembly_render_region_rail_and_mid_instruction_active_pc() {
         let mut app_state = AppState::new();
         let mut raw = vec![0xEA; 12];
         // JSR $0337 inside R10 at offset 4..7 ($0334..$0337)
@@ -2715,17 +2750,191 @@ mod tests {
                     .collect::<String>()
             })
             .collect();
+        let full = rows.join("\n");
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("╔═") && r.contains("Region #10")),
+            "Region #10 banner must open with '╔═':\n{full}"
+        );
         let r10_row = rows
             .iter()
-            .find(|r| r.contains("[R10]") && r.contains("$0334") && r.contains("jsr"))
+            .find(|r| r.starts_with("║ ") && r.contains("$0334") && r.contains("jsr"))
             .expect("R10 JSR row");
-        assert!(
-            r10_row.contains("[R10] $0334"),
-            "R10 badge must leave space before address column: '{r10_row}'"
-        );
         assert!(
             r10_row.contains("  >  "),
             "Mid-instruction active_pc_offset at offset 5 must highlight instruction row at offset 4: '{r10_row}'"
+        );
+    }
+
+    #[test]
+    fn test_disassembly_render_nested_region_and_scope_rails() {
+        let mut app_state = AppState::new();
+        // 0..2: Base NOPs ($1000..$1001)
+        // 2..8: R1 ($0340..$0345) containing:
+        //   - Scope [2..=5]: LDA $1234 (AD 34 12, mid-label at offset 3) + RTS (60)
+        //   - Trailing NOPs at offsets 6..8 ($0344..$0345) inside R1 outside scope
+        // 8..10: Base Scope [8..=9]: NOP + RTS ($1008..$1009)
+        let mut raw = vec![0xEA; 10];
+        raw[2] = 0xAD;
+        raw[3] = 0x34;
+        raw[4] = 0x12;
+        raw[5] = 0x60;
+        raw[9] = 0x60;
+        app_state
+            .load_binary(Addr(0x1000), raw)
+            .expect("load 10-byte nested fixture");
+        app_state.block_types = vec![BlockType::Code; 10];
+        app_state.settings.assembler = Assembler::Tass64;
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 2,
+                file_end: 8,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0340),
+                },
+                name: Some("stub".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut app_state);
+        app_state.annotations.update(Location::Offset(2), |entry| {
+            entry.scope = Some(5);
+            entry.user_line_comment = Some("pre-scope comment".to_string());
+        });
+        app_state.labels.insert(
+            Location::Offset(2),
+            vec![Label {
+                name: "reloc_sub".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        app_state.labels.insert(
+            Location::Offset(3),
+            vec![Label {
+                name: "mid_lbl".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        app_state
+            .annotations
+            .update(Location::Offset(8), |entry| entry.scope = Some(9));
+        app_state.labels.insert(
+            Location::Offset(8),
+            vec![Label {
+                name: "base_sub".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        let mut terminal =
+            Terminal::new(TestBackend::new(110, 30)).expect("create 110x30 terminal");
+        terminal
+            .draw(|f| render_disassembly(f, Rect::new(0, 0, 110, 30), &app_state, &mut ui_state))
+            .expect("draw nested region/scope frame");
+
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (1..29)
+            .map(|y| {
+                (1..109)
+                    .map(|x| buffer.cell((x, y)).map_or("", |c| c.symbol()))
+                    .collect::<String>()
+            })
+            .collect();
+        let prefix = |row: &str| -> String { row.chars().take(4).collect() };
+        let find_row = |needle: &str| -> &String {
+            rows.iter().find(|r| r.contains(needle)).unwrap_or_else(|| {
+                panic!("missing row containing '{needle}' in:\n{}", rows.join("\n"))
+            })
+        };
+
+        assert_eq!(
+            prefix(find_row("Region #1")),
+            "╔═  ",
+            "Region #1 banner must open with outer '╔═' and no scope rail"
+        );
+        assert_eq!(
+            prefix(find_row(".logical")),
+            "║   ",
+            ".logical directive must sit inside region rail outside scope"
+        );
+        assert_eq!(
+            prefix(find_row("pre-scope comment")),
+            "║   ",
+            "pre-scope comment must keep region rail without scope rail"
+        );
+        assert_eq!(
+            prefix(find_row(".block")),
+            "║ ┌─",
+            "nested .block must open inner scope rail inside region rail"
+        );
+        assert_eq!(
+            prefix(find_row("mid_lbl")),
+            "║ │ ",
+            "mid-instruction label inside scope must keep both region and scope rails"
+        );
+        assert_eq!(
+            prefix(find_row("lda")),
+            "║ │ ",
+            "lda instruction inside scope must keep both region and scope rails"
+        );
+        assert_eq!(
+            prefix(find_row("$0343")),
+            "║ │ ",
+            "$0343 rts inside scope must keep both region and scope rails"
+        );
+        let reloc_bend = rows
+            .iter()
+            .find(|r| r.starts_with("║ ") && r.contains(".bend"))
+            .expect("reloc .bend row");
+        assert_eq!(
+            prefix(reloc_bend),
+            "║ └─",
+            "relocated .bend must close inner scope rail while keeping region rail"
+        );
+        let trailing_nop = rows
+            .iter()
+            .find(|r| r.contains("$0345") && r.contains("nop"))
+            .expect("trailing $0345 nop row inside R1");
+        assert_eq!(
+            prefix(trailing_nop),
+            "║   ",
+            "trailing nop after scope must keep only outer region rail"
+        );
+        assert_eq!(
+            prefix(find_row(".endlogical")),
+            "╚═  ",
+            ".endlogical must close outer region rail"
+        );
+        assert_eq!(
+            prefix(find_row("base_sub")),
+            "  ┌─",
+            "Base Space scope must leave outer region rail blank and open scope rail"
+        );
+        let base_nop = rows
+            .iter()
+            .find(|r| r.contains("$1008") && r.contains("nop"))
+            .expect("base $1008 nop row inside Base Scope");
+        assert_eq!(
+            prefix(base_nop),
+            "  │ ",
+            "Base Space instruction inside scope must keep only inner scope rail"
+        );
+        let base_bend = rows
+            .iter()
+            .find(|r| r.starts_with("  └─") && r.contains(".bend"))
+            .expect("base .bend row");
+        assert_eq!(
+            prefix(base_bend),
+            "  └─",
+            "Base Space .bend must close inner scope rail"
         );
     }
 
