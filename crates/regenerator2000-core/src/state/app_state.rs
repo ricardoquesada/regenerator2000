@@ -859,6 +859,36 @@ impl AppState {
         self.addr_to_location_fallback(line.address)
     }
 
+    /// Returns the starting byte offset of a lexical scope if disassembly row `index` is its
+    /// dedicated opening header line (`.block`, `.proc`, or `{`).
+    #[must_use]
+    pub fn scope_start_header_offset(&self, index: usize) -> Option<usize> {
+        let line = self.disassembly.get(index)?;
+        if line.file_offset.is_some()
+            || line.is_splitter()
+            || line.external_label_address.is_some()
+            || matches!(
+                line.kind,
+                DisassemblyLineKind::RegionStart(_)
+                    | DisassemblyLineKind::RegionEnd(_)
+                    | DisassemblyLineKind::PreLabel(_)
+                    | DisassemblyLineKind::HeaderComment
+                    | DisassemblyLineKind::ExternalEquate(_)
+                    | DisassemblyLineKind::EnumDefinition
+            )
+        {
+            return None;
+        }
+        let (_, start_mnemonic, _) = self.formatter().format_scope_start(None)?;
+        if line.mnemonic != start_mnemonic {
+            return None;
+        }
+        self.disassembly
+            .get(index + 1)
+            .and_then(|next| next.file_offset)
+            .filter(|offset| self.annotations.scopes().contains_key(offset))
+    }
+
     /// Resolves the scope start offset if disassembly row `index` is a lexical scope header,
     /// footer, or boundary line (ignoring [`AddressRegion`] delimiters).
     #[must_use]
@@ -891,18 +921,12 @@ impl AppState {
                 .map(|(&start, _)| start);
         }
 
-        let formatter = self.formatter();
-        if formatter
-            .format_scope_start(None)
-            .is_some_and(|(_, m, _)| m == line.mnemonic)
-        {
-            return self
-                .disassembly
-                .get(index + 1)
-                .and_then(|next| next.file_offset)
-                .filter(|off| self.annotations.scopes().contains_key(off));
+        if let Some(start) = self.scope_start_header_offset(index) {
+            return Some(start);
         }
-        if formatter
+
+        if self
+            .formatter()
             .format_scope_end()
             .is_some_and(|m| m == line.mnemonic)
         {

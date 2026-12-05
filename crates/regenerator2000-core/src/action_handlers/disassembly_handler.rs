@@ -39,29 +39,36 @@ impl DisassemblyActionHandler {
 }
 
 /// Opens the side or line comment dialog when the cursor sits on a binary row (including
-/// non-addressable bytes) or an equate.
+/// non-addressable bytes), an equate, or — for `CommentKind::Line` — a lexical scope header
+/// line (`.block`, `.proc`, or `{`).
 fn handle_comment_dialog(ctx: &mut ActionContext<'_>, kind: CommentKind) {
     let Some(line) = ctx.state.disassembly.get(ctx.view.cursor_index) else {
         return;
     };
-    if (line.file_offset.is_none() && line.external_label_address.is_none())
-        || matches!(
-            line.kind,
-            DisassemblyLineKind::RegionStart(_)
-                | DisassemblyLineKind::RegionEnd(_)
-                | DisassemblyLineKind::PreLabel(_)
-                | DisassemblyLineKind::HeaderComment
-        )
+    let loc = if kind == CommentKind::Line
+        && let Some(scope_start) = ctx.state.scope_start_header_offset(ctx.view.cursor_index)
     {
-        return;
-    }
+        Location::Offset(scope_start)
+    } else {
+        if (line.file_offset.is_none() && line.external_label_address.is_none())
+            || matches!(
+                line.kind,
+                DisassemblyLineKind::RegionStart(_)
+                    | DisassemblyLineKind::RegionEnd(_)
+                    | DisassemblyLineKind::PreLabel(_)
+                    | DisassemblyLineKind::HeaderComment
+            )
+        {
+            return;
+        }
+        ctx.state.line_location(line)
+    };
     let address = if ctx.state.is_line_non_addressable(line) {
         line.file_offset
             .map_or(line.address, |off| ctx.state.address_map.physical_addr(off))
     } else {
         line.address
     };
-    let loc = ctx.state.line_location(line);
     let current = ctx.state.annotations.get(loc).and_then(|e| match kind {
         CommentKind::Side => e.user_side_comment.clone(),
         CommentKind::Line => e.user_line_comment.clone(),
@@ -630,7 +637,11 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
 
     let is_external = line.external_label_address.is_some();
     let target_addr = line.address_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
-    let target_loc = line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index);
+    let target_loc = ctx
+        .state
+        .scope_start_header_offset(ctx.view.cursor_index)
+        .map(Location::Offset)
+        .unwrap_or_else(|| line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index));
     let user_label = ctx
         .state
         .labels
@@ -6051,5 +6062,211 @@ mod tests {
             Some(&6),
             "NudgeScopeBoundary expand must grow onto adjacent collapsed block [3..=6], not skip to RTS"
         );
+    }
+
+    #[test]
+    fn test_line_comment_and_label_on_scope_header_base_and_relocated() {
+        use crate::state::Assembler;
+
+        struct ScopeHeaderCase {
+            scope_start: usize,
+            expected_addr: Addr,
+            initial_comment: &'static str,
+            expected_label: &'static str,
+            is_relocated: bool,
+        }
+
+        for assembler in [Assembler::Tass64, Assembler::Ca65, Assembler::Kick] {
+            let mut core = Core::new();
+            core.state
+                .load_binary(Addr(0x1000), vec![0xEA; 8])
+                .expect("load 8-byte fixture");
+            core.state.block_types = vec![BlockType::Code; 8];
+            core.state.settings.assembler = assembler;
+
+            core.state
+                .create_add_region_command(AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 8,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0340),
+                    },
+                    name: Some("stub".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                })
+                .expect("add relocated region R1")
+                .apply(&mut core.state);
+
+            core.state.annotations.update(Location::Offset(0), |entry| {
+                entry.scope = Some(2);
+                entry.user_line_comment = Some("base scope comment".to_string());
+            });
+            core.state.labels.insert(
+                Location::Offset(0),
+                vec![Label {
+                    name: "base_sub".to_string(),
+                    kind: LabelKind::User,
+                    label_type: LabelType::UserDefined,
+                }],
+            );
+            core.state.annotations.update(Location::Offset(4), |entry| {
+                entry.scope = Some(6);
+                entry.user_line_comment = Some("reloc scope comment".to_string());
+            });
+            core.state.labels.insert(
+                Location::Offset(4),
+                vec![Label {
+                    name: "reloc_sub".to_string(),
+                    kind: LabelKind::User,
+                    label_type: LabelType::UserDefined,
+                }],
+            );
+            core.state.disassemble();
+            core.view.active_pane = ActivePane::Disassembly;
+
+            let (_, start_mnemonic, _) = core
+                .state
+                .formatter()
+                .format_scope_start(None)
+                .expect("assembler supports scopes");
+
+            for ScopeHeaderCase {
+                scope_start,
+                expected_addr,
+                initial_comment,
+                expected_label,
+                is_relocated,
+            } in [
+                ScopeHeaderCase {
+                    scope_start: 0,
+                    expected_addr: Addr(0x1000),
+                    initial_comment: "base scope comment",
+                    expected_label: "base_sub",
+                    is_relocated: false,
+                },
+                ScopeHeaderCase {
+                    scope_start: 4,
+                    expected_addr: Addr(0x0340),
+                    initial_comment: "reloc scope comment",
+                    expected_label: "reloc_sub",
+                    is_relocated: true,
+                },
+            ] {
+                let header_idx = core
+                    .state
+                    .disassembly
+                    .iter()
+                    .position(|line| {
+                        line.mnemonic == start_mnemonic
+                            && line.address == expected_addr
+                            && line.file_offset.is_none()
+                    })
+                    .expect("scope header line");
+                core.view.cursor_index = header_idx;
+
+                let comment_events = core.apply_action(AppAction::LineComment);
+                assert!(
+                    comment_events.iter().any(|event| matches!(
+                        event,
+                        CoreEvent::DialogRequested(DialogType::Comment {
+                            address,
+                            location,
+                            current: Some(current_text),
+                            kind: CommentKind::Line,
+                        }) if *address == expected_addr
+                            && *location == Location::Offset(scope_start)
+                            && current_text == initial_comment
+                    )),
+                    "{assembler:?}: LineComment on scope header must open Comment dialog with existing text: {comment_events:?}"
+                );
+
+                let side_events = core.apply_action(AppAction::SideComment);
+                assert!(
+                    !side_events.iter().any(|event| matches!(
+                        event,
+                        CoreEvent::DialogRequested(DialogType::Comment { .. })
+                    )),
+                    "{assembler:?}: SideComment on scope header must not open Comment dialog: {side_events:?}"
+                );
+
+                let updated_comment = format!("updated comment {scope_start}");
+                let _ = core.apply_action(AppAction::ApplyComment {
+                    address: expected_addr,
+                    location: Location::Offset(scope_start),
+                    text: updated_comment.clone(),
+                    kind: CommentKind::Line,
+                });
+                assert_eq!(
+                    core.state
+                        .annotations
+                        .get(Location::Offset(scope_start))
+                        .and_then(|entry| entry.user_line_comment.as_deref()),
+                    Some(updated_comment.as_str()),
+                    "{assembler:?}: annotation comment must be updated at offset {scope_start}"
+                );
+                assert!(
+                    core.state.disassembly.iter().any(|line| {
+                        line.mnemonic == start_mnemonic
+                            && line.address == expected_addr
+                            && line.line_comment.as_deref() == Some(updated_comment.as_str())
+                    }),
+                    "{assembler:?}: rebuilt scope header line must show updated line_comment"
+                );
+
+                if is_relocated {
+                    let reloc_header_idx = core
+                        .state
+                        .disassembly
+                        .iter()
+                        .position(|line| {
+                            line.mnemonic == start_mnemonic
+                                && line.address == expected_addr
+                                && line.file_offset.is_none()
+                        })
+                        .expect("rebuilt relocated scope header line");
+                    core.view.cursor_index = reloc_header_idx;
+                    let label_events = core.apply_action(AppAction::SetLabel);
+                    assert!(
+                        label_events.iter().any(|event| matches!(
+                            event,
+                            CoreEvent::DialogRequested(DialogType::Label {
+                                address,
+                                location,
+                                initial_name,
+                                is_external: false,
+                                ..
+                            }) if *address == expected_addr
+                                && *location == Location::Offset(scope_start)
+                                && initial_name == expected_label
+                        )),
+                        "{assembler:?}: SetLabel on relocated scope header must resolve Offset({scope_start}): {label_events:?}"
+                    );
+                }
+            }
+
+            let end_mnemonic = core
+                .state
+                .formatter()
+                .format_scope_end()
+                .expect("assembler supports scope end");
+            let end_idx = core
+                .state
+                .disassembly
+                .iter()
+                .position(|line| line.mnemonic == end_mnemonic && line.file_offset.is_none())
+                .expect("closing scope delimiter line");
+            core.view.cursor_index = end_idx;
+            let end_events = core.apply_action(AppAction::LineComment);
+            assert!(
+                !end_events.iter().any(|event| matches!(
+                    event,
+                    CoreEvent::DialogRequested(DialogType::Comment { .. })
+                )),
+                "{assembler:?}: LineComment on closing scope delimiter must not open Comment dialog: {end_events:?}"
+            );
+        }
     }
 }
