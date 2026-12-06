@@ -14,7 +14,6 @@ description = "6502 emulation binary unpacker and 26-family packer detector for 
 exclude = ["tests/**/*"]
 
 [dependencies]
-log = { version = "0.4.29", features = ["max_level_info"] }
 mos6502 = "0.10.1"
 thiserror = "2.0"
 

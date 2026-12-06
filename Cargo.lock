@@ -2567,7 +2567,6 @@ dependencies = [
 name = "regenerator2000-unpacker"
 version = "1.0.0-beta2"
 dependencies = [
- "log",
  "mos6502",
  "thiserror 2.0.18",
 ]
