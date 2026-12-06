@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "regenerator2000"
-version = "1.0.0-beta2"
+version = "1.0.0-rc0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "regenerator2000-core"
-version = "1.0.0-beta2"
+version = "1.0.0-rc0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2544,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "regenerator2000-tui"
-version = "1.0.0-beta2"
+version = "1.0.0-rc0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "regenerator2000-unpacker"
-version = "1.0.0-beta2"
+version = "1.0.0-rc0"
 dependencies = [
  "mos6502",
  "thiserror 2.0.18",

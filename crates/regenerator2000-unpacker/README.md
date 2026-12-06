@@ -21,7 +21,7 @@ Add `regenerator2000-unpacker` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-regenerator2000-unpacker = "1.0.0-beta2"
+regenerator2000-unpacker = "1.0.0-rc0"
 ```
 
 Unpack a Commodore PRG program:

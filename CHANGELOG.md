@@ -6,6 +6,53 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc0] - 2026-12-05
+
+### Features
+
+- **Project Backups & Atomic Saves**: Create a `.v1.bak` backup before a save
+  overwrites a v1 `.regen2000proj` file in the v2 format. Write saved project
+  files atomically so interrupted saves do not corrupt data. Show upgrade and
+  backup notices in the TUI and MCP server.
+- **Disassembly & Blocks Rails**: Wrap Address Regions with an outer
+  double-line rail (`╔═`, `║`, `╚═`) in Disassembly View instead of per-line
+  badges. Draw tree rails (`├─`, `└─`, `│`) for regions and scopes in Blocks
+  View. Remove separate manual splitter rows from Blocks View and allow `|` on
+  any block header.
+- **Scope Header Editing**: Allow line comments (`:`) on scope headers and
+  their comment rows. Allow label edits (`l`) on relocated scope headers.
+- **CLI Options**: Add `--mcp-port <PORT>` to configure the HTTP MCP server
+  port (default `3000`). Rename `--import_lbl`, `--export_lbl`, `--export_asm`,
+  and `--export_html` to kebab-case flags (`--import-lbl`, `--export-lbl`,
+  `--export-asm`, `--export-html`). Keep the underscore flags as aliases.
+- **Release Packaging & Crates**: Include `SHA256SUMS.txt` checksums in GitHub
+  Releases. Add `README.md` files, license texts, and `docs.rs` links to all
+  published crates. Mark `UnpackResult` and `UnpackReport` non-exhaustive in
+  `regenerator2000-unpacker`.
+
+### Fixes
+
+- **About Dialog**: Show the Git commit SHA and commit date in the About dialog
+  instead of `unknown (unknown)`.
+- **File Browser**: Fix a panic when files in a directory change while the file
+  browser sorts them.
+- **Startup & Exit Codes**: Defer log file creation until after `--help`,
+  `--version`, and `--dump-*` commands finish. Return a non-zero exit code when
+  the TUI exits with an error.
+- **Views**: Fix an off-by-one mouse hit-test in the Hex Dump ASCII column. Fix
+  swapped 1-column and 2-column headers in Sprites View.
+- **Linux Release Archives**: Place the `regenerator2000` binary at the root of
+  Linux `.tar.gz` archives instead of inside `target/release/`.
+- **Library Crates**: Remove the global `log/max_level_info` feature from
+  `regenerator2000-core` and `regenerator2000-unpacker` so downstream binaries
+  keep debug and trace logs.
+
+### Documentation
+
+- **Docs & Examples**: Update `ROADMAP.md`, `CONTRIBUTING.md`, Disassembly and
+  Blocks View guides, and CLI flag examples. Refresh HTML disassembly examples
+  and remove the unused `c64_burnin_rubber_7080.html` sidecar.
+
 ## [1.0.0-beta2] - 2026-12-02
 
 ### Features
