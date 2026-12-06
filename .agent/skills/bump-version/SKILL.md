@@ -76,7 +76,12 @@ Apply the `asd-ste100` skill (when available) and enforce both rules below:
   `Support Kitty, iTerm2, and Sixel terminal graphics so the About dialog and
   Bitmap pane display high-resolution images.`
 
-## 5. Verify and Notify User
+## 5. Update Version Snippets & Regenerate Examples
+
+- Check `crates/regenerator2000-unpacker/README.md` and `docs/unpacker.md` and update their dependency version snippet if the major/minor version changed.
+- Re-run `./tools/export_to_html.sh` after bumping versions so `docs/examples/*.html` reflects the new release version.
+
+## 6. Verify and Notify User
 
 Verify that no previous version strings remain in `Cargo.toml` or `Cargo.lock`.
 Summarize the updated files, and do not commit or tag unless asked.

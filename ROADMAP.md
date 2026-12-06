@@ -9,8 +9,8 @@ we want the disassembler to _understand_ each target system—its memory maps,
 its specific graphics modes, custom chips, and hardware registers.
 
 To achieve this without compromising code quality, the core architecture has been modernized with a zero-cost
-`TargetSystem` domain model, modular action handlers, unified sparse address metadata (`AnnotationManager`), and an
-SRP-compliant 5-module binary unpacker.
+`TargetSystem` domain model, modular action handlers, unified sparse address metadata (`AnnotationManager`), and a
+standalone `regenerator2000-unpacker` crate.
 
 ---
 
@@ -31,11 +31,12 @@ Full native support for the entire Commodore 8-bit machine family is **100% Ship
 
 ### 📦 v1.0 - Polishing & Stability (Current Focus)
 
-_Target: Q3 2026_
+_Target: Q4 2026_
 
-- Finalize release readiness checklist and full test coverage.
-- High-grade architecture modernization across `regenerator2000-core` and `regenerator2000-tui`.
-- Cycle-accurate binary unpacker sandbox with 100% UNP64 benchmark parity.
+- Standalone `regenerator2000-unpacker` crate with 26-family packer detection and optional `embedded-roms`.
+- Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
+- Address Regions (`Shift+R`) for relocated overlays, gaps, and secondary-CPU spaces, plus Routine Scopes (`r`).
+- Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
 - Production-grade MCP server for automated AI agent collaboration (stdio and HTTP transports).
 - Final UX polish, documentation alignment, and roundtrip assembler verification.
 

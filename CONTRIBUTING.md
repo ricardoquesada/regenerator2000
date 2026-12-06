@@ -49,11 +49,12 @@ cargo test --test parser_malformed_input_tests # Run parser edge-case tests
 CI runs on every push and PR to `main` across macOS, Linux, and Windows. All of these must pass:
 
 ```bash
-cargo fmt -- --check              # Formatting (Linux only)
-cargo clippy -- -D warnings       # Lint — warnings are errors (all OSes)
-cargo build --verbose             # Build (all OSes)
-cargo test --verbose              # Tests (all OSes)
-cargo audit                       # Dependency vulnerability scan (Linux only)
+cargo fmt --all -- --check                                  # Formatting (Linux only)
+cargo clippy --workspace --all-targets --all-features -- -D warnings  # Lint — warnings are errors (all OSes)
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features  # Docs check (Linux only)
+cargo build --workspace --all-features --verbose            # Build (all OSes)
+cargo test --workspace --all-features --verbose             # Tests (all OSes)
+cargo audit                                                 # Dependency vulnerability scan (Linux only)
 ```
 
 ## Architecture
