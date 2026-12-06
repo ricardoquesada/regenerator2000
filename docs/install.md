@@ -90,7 +90,10 @@ regenerator2000 [OPTIONS] [FILE]
 #### MCP & Live Debugging
 
 `--mcp-server`
-: Start the HTTP/SSE MCP server on port `3000` (see [MCP Integration](mcp.md)). Cannot combine with `--headless` on non-project inputs.
+: Start the HTTP/SSE MCP server (default port `3000`, see [MCP Integration](mcp.md)). Cannot combine with `--headless` on non-project inputs.
+
+`--mcp-port <PORT>`
+: Override the HTTP/SSE MCP server port (defaults to `3000`).
 
 `--mcp-server-stdio`
 : Start the headless MCP server over stdio for subprocess clients.

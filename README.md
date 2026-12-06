@@ -114,7 +114,8 @@ regenerator2000 [OPTIONS] [path/to/file.prg]
 - `--assembler <NAME>`: Override the assembler format for export (`64tass`, `acme`, `ca65`, or `kick`).
 - `--headless`: Run in headless mode without the TUI for batch processing.
 - `--verify`: Check export roundtrip (export, assemble, and compare) for all assemblers. This flag implies `--headless`.
-- `--mcp-server`: Run the MCP server over HTTP on port 3000.
+- `--mcp-server`: Run the MCP server over HTTP (default port `3000`).
+- `--mcp-port <PORT>`: Set the port for the HTTP MCP server (defaults to `3000`).
 - `--mcp-server-stdio`: Run the MCP server over stdio.
 - `--vice <HOST:PORT>`: Connect to the VICE binary monitor at startup (for example, `--vice localhost:6502`).
 - `--dump-system-config-files <PATH>`: Write all built-in system config files (`system-*.toml`) to a directory and exit.

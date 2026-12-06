@@ -28,9 +28,9 @@ The Model Context Protocol (MCP) is an open standard that lets AI models call st
 
 ## Transport Modes
 
-| Mode                                        | CLI Flag                                        | Endpoint / Transport        | Best For                                                                             |
-| :------------------------------------------ | :---------------------------------------------- | :-------------------------- | :----------------------------------------------------------------------------------- |
-| **HTTP (Streamable / SSE)** _(Recommended)_ | `--mcp-server` _(add `--headless` to skip TUI)_ | `http://127.0.0.1:3000/mcp` | Live pair reverse-engineering where the AI updates the TUI in real time              |
+| Mode                                        | CLI Flag                                                               | Endpoint / Transport        | Best For                                                                             |
+| :------------------------------------------ | :--------------------------------------------------------------------- | :-------------------------- | :----------------------------------------------------------------------------------- |
+| **HTTP (Streamable / SSE)** _(Recommended)_ | `--mcp-server` _(optional `--mcp-port <PORT>`, `--headless` skips TUI)_ | `http://127.0.0.1:3000/mcp` | Live pair reverse-engineering where the AI updates the TUI in real time              |
 | **Stdio (Headless)**                        | `--mcp-server-stdio` _(implies `--headless`)_   | Standard I/O subprocess     | Automated pipelines or clients (like Claude Desktop) that start the server on demand |
 
 ---

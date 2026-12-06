@@ -89,9 +89,13 @@ struct Cli {
     #[arg(long)]
     verify: bool,
 
-    /// Run MCP server (HTTP port 3000)
+    /// Run MCP server (HTTP, default port 3000)
     #[arg(long = "mcp-server")]
     mcp_server: bool,
+
+    /// Port for the HTTP MCP server
+    #[arg(long = "mcp-port", value_name = "PORT", default_value_t = events::DEFAULT_MCP_PORT)]
+    mcp_port: u16,
 
     /// Run MCP server (stdio, headless)
     #[arg(long = "mcp-server-stdio")]
@@ -407,7 +411,7 @@ fn run_verify(app_state: &AppState) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Run the MCP server in headless mode (stdio or HTTP, no TUI).
-fn run_headless_mcp(mut app_state: AppState, use_stdio: bool) -> Result<()> {
+fn run_headless_mcp(mut app_state: AppState, use_stdio: bool, mcp_port: u16) -> Result<()> {
     if use_stdio {
         let _theme = Theme::from_name(&app_state.system_config.theme);
         let view_state = CoreViewState::new();
@@ -419,7 +423,7 @@ fn run_headless_mcp(mut app_state: AppState, use_stdio: bool) -> Result<()> {
         let rt = Runtime::new()?;
         rt.block_on(async {
             tokio::spawn(async move {
-                if let Err(e) = mcp::http::run_server(3000, mcp_req_tx).await {
+                if let Err(e) = mcp::http::run_server(mcp_port, mcp_req_tx).await {
                     eprintln!("Failed to start MCP server: {e}");
                     process::exit(1);
                 }
@@ -924,6 +928,7 @@ fn main() -> Result<()> {
     }
 
     let mcp_server_stdio = cli.mcp_server_stdio;
+    let mcp_port = cli.mcp_port;
     let headless = cli.headless || cli.verify || cli.mcp_server_stdio;
     let mcp_server = cli.mcp_server || cli.mcp_server_stdio;
 
@@ -1031,7 +1036,7 @@ fn main() -> Result<()> {
 
     // Headless MCP server (stdio or HTTP, no TUI)
     if headless && mcp_server {
-        return run_headless_mcp(core.state, mcp_server_stdio);
+        return run_headless_mcp(core.state, mcp_server_stdio, mcp_port);
     }
 
     // --- TUI mode ---
@@ -1049,6 +1054,7 @@ fn main() -> Result<()> {
         git_sha: clean_vergen_env(option_env!("VERGEN_GIT_SHA")),
         git_commit_date: clean_vergen_env(option_env!("VERGEN_GIT_COMMIT_DATE")),
     };
+    ui_state.mcp_port = mcp_port;
     // Replace the headless Halfblocks picker with the probed interactive terminal picker.
     ui_state.picker = Some(picker);
 
@@ -1474,5 +1480,12 @@ mod tests {
         assert_eq!(legacy.export_asm.as_deref(), Some("out.asm"));
         assert_eq!(legacy.export_html.as_deref(), Some("out.html"));
         assert_eq!(legacy.file.as_deref(), Some("game.regen2000proj"));
+        assert_eq!(legacy.mcp_port, events::DEFAULT_MCP_PORT);
+
+        let custom_port =
+            Cli::try_parse_from(["regenerator2000", "--mcp-server", "--mcp-port", "4567"])
+                .expect("--mcp-port should parse custom port");
+        assert!(custom_port.mcp_server);
+        assert_eq!(custom_port.mcp_port, 4567);
     }
 }

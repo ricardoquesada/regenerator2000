@@ -133,6 +133,8 @@ pub struct UIState {
     pub theme: Theme,
     /// Compile-time Git commit metadata rendered by `AboutDialog`.
     pub build_info: BuildInfo,
+    /// Local TCP port for the HTTP/SSE MCP server (configured via `--mcp-port`).
+    pub mcp_port: u16,
 
     // Vim-like search
     /// `true` while incremental `/` vim search input is open in the status bar.
@@ -233,6 +235,7 @@ impl UIState {
             bitmap_protocol: None,
             theme,
             build_info: BuildInfo::default(),
+            mcp_port: crate::events::DEFAULT_MCP_PORT,
 
             new_version_available: None,
             debugger_flash_remaining: 0,

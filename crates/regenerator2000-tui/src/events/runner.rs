@@ -2,7 +2,7 @@
 
 use super::app_event::AppEvent;
 use super::input::handle_global_input;
-use super::mcp::spawn_mcp_server_thread;
+use super::mcp::spawn_mcp_server_thread_on_port;
 use super::vice::{connect_vice_client, handle_vice_event};
 use crate::state::actions::AppAction;
 use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
@@ -82,7 +82,7 @@ pub fn run_app<B: Backend>(
                     ui_state.set_status_message("MCP Server is already running.".to_string());
                 } else {
                     ui_state.set_status_message("Starting MCP Server...".to_string());
-                    mcp_shutdown_tx = spawn_mcp_server_thread(event_tx);
+                    mcp_shutdown_tx = spawn_mcp_server_thread_on_port(event_tx, ui_state.mcp_port);
                 }
                 should_render = true;
             }
