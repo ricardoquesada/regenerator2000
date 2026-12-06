@@ -39,6 +39,15 @@ jobs:
       - name: Clippy (unpacker --no-default-features)
         run: cargo clippy -p regenerator2000-unpacker --no-default-features --all-targets -- -D warnings
 
+      - name: Clippy (core --no-default-features)
+        run: cargo clippy -p regenerator2000-core --no-default-features --all-targets -- -D warnings
+
+      - name: Check Rustdoc
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps --all-features
+
       - name: Build
         run: cargo build --workspace --all-features --verbose
 
@@ -49,6 +58,9 @@ jobs:
         run: |
           cargo test -p regenerator2000-unpacker --no-default-features --lib --test unpacker_fuzz_test --verbose
           cargo test --doc -p regenerator2000-unpacker --no-default-features --verbose
+
+      - name: Run tests (core --no-default-features)
+        run: cargo test -p regenerator2000-core --no-default-features --lib --verbose
 
       - name: Verify Project Roundtrips (Linux)
         if: matrix.os == 'ubuntu-latest'

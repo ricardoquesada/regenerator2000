@@ -115,7 +115,7 @@ jobs:
       - name: Package (Linux)
         if: startsWith(matrix.os, 'ubuntu')
         run: |
-          tar -czf ${{ matrix.asset_name }}.tar.gz target/release/${{ matrix.artifact_name }}
+          tar -C target/release -czf ${{ matrix.asset_name }}.tar.gz ${{ matrix.artifact_name }}
 
       # 6. Package (Windows)
       - name: Package (Windows)
@@ -154,6 +154,11 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          (cd release-assets && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
 
       - name: Extract release notes
         id: notes
@@ -233,17 +238,23 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Publish regenerator2000-unpacker
-        run: cargo publish -p regenerator2000-unpacker --no-verify
+        run: |
+          cargo publish -p regenerator2000-unpacker --no-verify
+          sleep 20
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       - name: Publish regenerator2000-core
-        run: cargo publish -p regenerator2000-core --no-verify
+        run: |
+          cargo publish -p regenerator2000-core --no-verify
+          sleep 20
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       - name: Publish regenerator2000-tui
-        run: cargo publish -p regenerator2000-tui --no-verify
+        run: |
+          cargo publish -p regenerator2000-tui --no-verify
+          sleep 20
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
