@@ -2,6 +2,9 @@
 members = [".", "crates/regenerator2000-unpacker", "crates/regenerator2000-unpacker-corpus", "crates/regenerator2000-core", "crates/regenerator2000-tui"]
 resolver = "3"
 
+[workspace.package]
+rust-version = "1.90"
+
 [workspace.lints.clippy]
 # ---------------------------------------------------------------------------
 # Panic-safety: flag patterns that can abort the process in production code.
@@ -25,15 +28,20 @@ description = "An interactive disassembler for the CPU 6502, focused mostly on C
 name = "regenerator2000"
 version = "1.0.0-beta2"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ricardoquesada/regenerator2000"
 homepage = "https://retro.moe/regenerator2000/"
+keywords = ["6502", "disassembler", "commodore", "c64", "tui"]
+categories = ["command-line-utilities", "development-tools::debugging", "emulators"]
 exclude = [
     "docs/**/*",
     "tests/**/*",
     "examples/**/*",
+    "tools/**/*",
     ".agent/**/*",
     ".github/**/*",
+    ".mcp.json",
     "mkdocs.yml",
     ".pre-commit-config.yaml",
     "AGENTS.md",
@@ -49,7 +57,6 @@ serde_json = "1.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 ratatui = "0.30.0"
 crossterm = "0.29"
-base64 = "0.23.1"
 log = { version = "0.4.29", features = ["max_level_info"] }
 simplelog = "0.12.2"
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "net", "macros"] }
@@ -60,6 +67,7 @@ vergen-gitcl = "9.1"
 
 [dev-dependencies]
 regenerator2000-unpacker = { version = "1.0.0-beta2", path = "crates/regenerator2000-unpacker" }
+base64 = "0.23.1"
 toml = "1.1"
 
 [lints]
@@ -79,3 +87,8 @@ opt-level = 3
 
 [profile.dev.package.ratatui-image]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

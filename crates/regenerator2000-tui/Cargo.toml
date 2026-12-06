@@ -2,9 +2,14 @@
 name = "regenerator2000-tui"
 version = "1.0.0-beta2"
 edition = "2024"
+rust-version.workspace = true
+authors = ["Ricardo Quesada <ricardoquesada@gmail.com>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ricardoquesada/regenerator2000"
-documentation = "https://retro.moe/regenerator2000/"
+homepage = "https://retro.moe/regenerator2000/"
+readme = "README.md"
+keywords = ["6502", "disassembler", "commodore", "c64", "tui"]
+categories = ["command-line-interface", "development-tools::debugging", "emulators"]
 description = "Terminal User Interface (TUI) for Regenerator 2000 using ratatui."
 
 [dependencies]
