@@ -61,6 +61,27 @@ pub struct DebuggerDisasmCache {
     pub lines: Vec<DisassemblyLine>,
 }
 
+/// Compile-time Git metadata displayed in the About dialog.
+///
+/// Populated by the binary crate's `build.rs` (`vergen-gitcl`), or `"unknown"` when
+/// built without Git metadata (such as from a `crates.io` tarball or in unit tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildInfo {
+    /// Git commit SHA (or `"unknown"` when unavailable).
+    pub git_sha: &'static str,
+    /// Git commit date (or `"unknown"` when unavailable).
+    pub git_commit_date: &'static str,
+}
+
+impl Default for BuildInfo {
+    fn default() -> Self {
+        Self {
+            git_sha: "unknown",
+            git_commit_date: "unknown",
+        }
+    }
+}
+
 /// Mutable transient TUI state wrapping [`CoreViewState`] via [`Deref`]/[`DerefMut`].
 pub struct UIState {
     /// Frontend-agnostic state (cursors, selections, panes, modes).
@@ -110,6 +131,8 @@ pub struct UIState {
 
     /// Active TUI color palette.
     pub theme: Theme,
+    /// Compile-time Git commit metadata rendered by `AboutDialog`.
+    pub build_info: BuildInfo,
 
     // Vim-like search
     /// `true` while incremental `/` vim search input is open in the status bar.
@@ -209,6 +232,7 @@ impl UIState {
             bitmap_cache: HashMap::new(),
             bitmap_protocol: None,
             theme,
+            build_info: BuildInfo::default(),
 
             new_version_available: None,
             debugger_flash_remaining: 0,

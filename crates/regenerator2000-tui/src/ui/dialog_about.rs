@@ -282,8 +282,8 @@ impl Widget for AboutDialog {
         let text = format!(
             "Regenerator 2000 v{}\nCommit: {} ({})\n(c) Ricardo Quesada 2026\nriq / L.I.A\nA tribute to the original Regenerator, by Tom-Cat / Nostalgia",
             env!("CARGO_PKG_VERSION"),
-            option_env!("VERGEN_GIT_SHA").unwrap_or("unknown"),
-            option_env!("VERGEN_GIT_COMMIT_DATE").unwrap_or("unknown")
+            ui_state.build_info.git_sha,
+            ui_state.build_info.git_commit_date
         );
         let text_height = 5u16.min(text_area.height);
         if text_area.width > 0 && text_height > 0 {
@@ -800,5 +800,41 @@ mod tests {
             .expect("theme switch reopen should emit updated Kitty transmission");
         assert_eq!(buf3[(logo_area.x, logo_area.y)].fg, fg1);
         assert_eq!(id3, id1);
+    }
+
+    #[test]
+    fn test_about_dialog_renders_build_info_from_ui_state() {
+        use crate::ui_state::BuildInfo;
+
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.logo = None;
+        ui_state.picker = None;
+        ui_state.build_info = BuildInfo {
+            git_sha: "deadbeef",
+            git_commit_date: "2026-12-05",
+        };
+        let (tx, _rx) = mpsc::channel();
+        let dialog = AboutDialog::new(&mut ui_state, tx);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("create test terminal");
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                dialog.render(f, area, &app_state, &mut ui_state);
+            })
+            .expect("draw AboutDialog with custom BuildInfo");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Commit: deadbeef (2026-12-05)"),
+            "expected BuildInfo commit metadata in AboutDialog, got:\n{rendered}"
+        );
     }
 }

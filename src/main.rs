@@ -28,7 +28,7 @@ use regenerator2000_tui::theme::Theme;
 use regenerator2000_tui::theme_file;
 use regenerator2000_tui::ui::dialog_container_picker::ContainerPickerDialog;
 use regenerator2000_tui::ui::dialog_crt_picker::CrtBankPickerDialog;
-use regenerator2000_tui::ui_state::UIState;
+use regenerator2000_tui::ui_state::{BuildInfo, UIState};
 use reqwest::Client;
 use serde_json::Value;
 use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
@@ -43,6 +43,16 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 use tokio::runtime::Runtime;
+
+/// Normalizes an optional `vergen-gitcl` compile-time variable into a displayable
+/// string, falling back to `"unknown"` when absent, empty, or idempotent.
+#[must_use]
+fn clean_vergen_env(value: Option<&'static str>) -> &'static str {
+    match value {
+        Some(v) if !v.is_empty() && v != "VERGEN_IDEMPOTENT_OUTPUT" => v,
+        _ => "unknown",
+    }
+}
 
 /// An interactive disassembler for the MOS 6502, focused on Commodore 8-bit computers.
 #[derive(Parser)]
@@ -1036,6 +1046,10 @@ fn main() -> Result<()> {
 
     let theme = Theme::from_name(&core.state.system_config.theme);
     let mut ui_state = UIState::new(theme);
+    ui_state.build_info = BuildInfo {
+        git_sha: clean_vergen_env(option_env!("VERGEN_GIT_SHA")),
+        git_commit_date: clean_vergen_env(option_env!("VERGEN_GIT_COMMIT_DATE")),
+    };
     // Replace the headless Halfblocks picker with the probed interactive terminal picker.
     ui_state.picker = Some(picker);
 
