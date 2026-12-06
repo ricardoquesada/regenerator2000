@@ -216,11 +216,11 @@ For build scripts and CI pipelines, export or check parity from the command line
 
 ```bash
 # Export to ASM or interactive HTML
-regenerator2000 --headless --export_asm output.asm my_game.regen2000proj
-regenerator2000 --headless --export_html output.html my_game.regen2000proj
+regenerator2000 --headless --export-asm output.asm my_game.regen2000proj
+regenerator2000 --headless --export-html output.html my_game.regen2000proj
 
 # Override target assembler and verify byte-identical roundtrip assembly
-regenerator2000 --headless --assembler acme --export_asm output.asm my_game.regen2000proj
+regenerator2000 --headless --assembler acme --export-asm output.asm my_game.regen2000proj
 regenerator2000 --verify my_game.regen2000proj
 ```
 

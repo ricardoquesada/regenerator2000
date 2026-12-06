@@ -64,10 +64,10 @@ regenerator2000 [OPTIONS] [FILE]
 `--version`
 : Print the current Regenerator 2000 version.
 
-`--import_lbl <PATH>`
+`--import-lbl <PATH>`
 : Import VICE `.lbl` symbol labels from `<PATH>`.
 
-`--export_lbl <PATH>`
+`--export-lbl <PATH>`
 : Export symbols to a VICE `.lbl` file after loading or analysis.
 
 #### Headless Export & Verification
@@ -75,10 +75,10 @@ regenerator2000 [OPTIONS] [FILE]
 `--headless`
 : Run without the TUI. Requires a `.regen2000proj` file and cannot combine with `--mcp-server`.
 
-`--export_asm <PATH>`
+`--export-asm <PATH>`
 : Export assembly source to `<PATH>`. Headless mode accepts `.regen2000proj` only.
 
-`--export_html <PATH>`
+`--export-html <PATH>`
 : Export interactive HTML disassembly with clickable X-Refs to `<PATH>`.
 
 `--assembler <NAME>`

@@ -154,4 +154,4 @@ Export any Regenerator 2000 project as a self-contained HTML disassembly:
 :   Select **File → Export → HTML** in the menu bar.
 
 **Headless CLI**
-:   Run `regenerator2000 --headless --export_html output.html your_project.regen2000proj`.
+:   Run `regenerator2000 --headless --export-html output.html your_project.regen2000proj`.

@@ -62,19 +62,19 @@ struct Cli {
     file: Option<String>,
 
     /// Import VICE labels from the specified file
-    #[arg(long = "import_lbl", value_name = "PATH")]
+    #[arg(long = "import-lbl", alias = "import_lbl", value_name = "PATH")]
     import_lbl: Option<String>,
 
     /// Export labels to the specified file (after analysis/import)
-    #[arg(long = "export_lbl", value_name = "PATH")]
+    #[arg(long = "export-lbl", alias = "export_lbl", value_name = "PATH")]
     export_lbl: Option<String>,
 
     /// Export assembly to the specified file (after analysis/import)
-    #[arg(long = "export_asm", value_name = "PATH")]
+    #[arg(long = "export-asm", alias = "export_asm", value_name = "PATH")]
     export_asm: Option<String>,
 
     /// Export HTML to the specified file (after analysis/import)
-    #[arg(long = "export_html", value_name = "PATH")]
+    #[arg(long = "export-html", alias = "export_html", value_name = "PATH")]
     export_html: Option<String>,
 
     /// Override assembler format (64tass, acme, ca65, kick)
@@ -1434,5 +1434,48 @@ mod tests {
                 "malformed current '{bad}' must not report newer"
             );
         }
+    }
+
+    #[test]
+    fn cli_accepts_kebab_case_and_legacy_underscore_flags() {
+        let kebab = Cli::try_parse_from([
+            "regenerator2000",
+            "--import-lbl",
+            "in.lbl",
+            "--export-lbl",
+            "out.lbl",
+            "--export-asm",
+            "out.asm",
+            "--export-html",
+            "out.html",
+            "game.regen2000proj",
+        ])
+        .expect("kebab-case CLI flags should parse");
+
+        assert_eq!(kebab.import_lbl.as_deref(), Some("in.lbl"));
+        assert_eq!(kebab.export_lbl.as_deref(), Some("out.lbl"));
+        assert_eq!(kebab.export_asm.as_deref(), Some("out.asm"));
+        assert_eq!(kebab.export_html.as_deref(), Some("out.html"));
+        assert_eq!(kebab.file.as_deref(), Some("game.regen2000proj"));
+
+        let legacy = Cli::try_parse_from([
+            "regenerator2000",
+            "--import_lbl",
+            "in.lbl",
+            "--export_lbl",
+            "out.lbl",
+            "--export_asm",
+            "out.asm",
+            "--export_html",
+            "out.html",
+            "game.regen2000proj",
+        ])
+        .expect("legacy underscore CLI flag aliases should still parse");
+
+        assert_eq!(legacy.import_lbl.as_deref(), Some("in.lbl"));
+        assert_eq!(legacy.export_lbl.as_deref(), Some("out.lbl"));
+        assert_eq!(legacy.export_asm.as_deref(), Some("out.asm"));
+        assert_eq!(legacy.export_html.as_deref(), Some("out.html"));
+        assert_eq!(legacy.file.as_deref(), Some("game.regen2000proj"));
     }
 }

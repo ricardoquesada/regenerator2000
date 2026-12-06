@@ -107,10 +107,10 @@ regenerator2000 [OPTIONS] [path/to/file.prg]
 
 - `--help`: Print the help message.
 - `--version`: Print version information.
-- `--import_lbl <PATH>`: Import VICE labels from a file.
-- `--export_lbl <PATH>`: Export labels to a file after analysis or import.
-- `--export_asm <PATH>`: Export assembly code to a file after analysis or import.
-- `--export_html <PATH>`: Export HTML to a file after analysis or import.
+- `--import-lbl <PATH>`: Import VICE labels from a file.
+- `--export-lbl <PATH>`: Export labels to a file after analysis or import.
+- `--export-asm <PATH>`: Export assembly code to a file after analysis or import.
+- `--export-html <PATH>`: Export HTML to a file after analysis or import.
 - `--assembler <NAME>`: Override the assembler format for export (`64tass`, `acme`, `ca65`, or `kick`).
 - `--headless`: Run in headless mode without the TUI for batch processing.
 - `--verify`: Check export roundtrip (export, assemble, and compare) for all assemblers. This flag implies `--headless`.

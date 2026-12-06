@@ -272,7 +272,7 @@ Regenerator 2000 speaks VICE's native binary monitor protocol. You can set break
 
 # 3. Multi-Assembler Export & Roundtrip Verification
 
-Turn any binary back into **100% re-assemblable source code** (`Ctrl+E` or `--export_asm`):
+Turn any binary back into **100% re-assemblable source code** (`Ctrl+E` or `--export-asm`):
 
 <!-- column_layout: [1, 1] -->
 
@@ -282,7 +282,7 @@ Turn any binary back into **100% re-assemblable source code** (`Ctrl+E` or `--ex
 - **ACME** (`--assembler acme`)
 - **KickAssembler** (`--assembler kick`)
 - **ca65** (`--assembler ca65`)
-- Plus standalone **HTML** export (`--export_html`) and **VICE Labels** (`--import_lbl` / `--export_lbl`)
+- Plus standalone **HTML** export (`--export-html`) and **VICE Labels** (`--import-lbl` / `--export-lbl`)
 
 <!-- column: 1 -->
 ### Zero-Trust Roundtrip (`--verify`)
@@ -341,8 +341,8 @@ Automate exports, label sync, and verification in your build scripts:
 # Headless export to 64tass + VICE labels
 regenerator2000 --headless \
   --assembler 64tass \
-  --export_asm build/demo.asm \
-  --export_lbl build/demo.lbl \
+  --export-asm build/demo.asm \
+  --export-lbl build/demo.lbl \
   project.regen2000proj
 ```
 

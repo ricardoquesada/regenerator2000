@@ -177,8 +177,8 @@ Press ++tab++ to switch focus between the Disassembly pane and the right pane. P
 Export directly to **64tass**, **ACME**, **KickAssembler**, and **ca65** via ++ctrl+e++ (or ++alt+e++ for *Export As*). For scripts and CI, run headless mode:
 
 ```bash
-regenerator2000 --headless --export_asm output.asm my_file.regen2000proj
-regenerator2000 --headless --assembler acme --export_asm output.asm my_file.regen2000proj
+regenerator2000 --headless --export-asm output.asm my_file.regen2000proj
+regenerator2000 --headless --assembler acme --export-asm output.asm my_file.regen2000proj
 ```
 
 You can also export VICE `.lbl` files from **File → Export VICE Labels...**, or isolate large binary assets into separate `.bin` includes with **External File** (++shift+e++). See [Target Assemblers](assemblers.md).
