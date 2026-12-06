@@ -8,29 +8,35 @@ use std::path::{Path, PathBuf};
 /// Sorts directories before files, and sorts entries within each group by file name.
 #[must_use]
 pub fn list_files(dir: &Path, extensions: &[String]) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+    let mut entries_with_kind = Vec::new();
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                files.push(path);
-            } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
-                && extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+            let is_dir = path.is_dir();
+            if is_dir
+                || (path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))))
             {
-                files.push(path);
+                entries_with_kind.push((is_dir, path));
             }
         }
     }
 
-    // Sort directories first, then sort entries by file name.
-    files.sort_by(|a, b| {
-        b.is_dir()
-            .cmp(&a.is_dir())
+    // Sort directories first using cached metadata so concurrent filesystem changes
+    // cannot violate strict weak ordering during `sort_by`, then sort by file name.
+    entries_with_kind.sort_by(|(a_dir, a), (b_dir, b)| {
+        b_dir
+            .cmp(a_dir)
             .then_with(|| a.file_name().cmp(&b.file_name()))
     });
 
-    files
+    entries_with_kind
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect()
 }
 
 /// Computes the Shannon entropy of `data` in bits per byte (`0.0` to `8.0`).
