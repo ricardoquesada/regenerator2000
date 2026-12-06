@@ -160,20 +160,19 @@ fn build_logger_config() -> Config {
         .build()
 }
 
-/// Initialize the global logger, writing to a temp-dir log file.
+/// Initialize the global logger on a best-effort basis, writing to a temp-dir log file.
 ///
 /// Uses [`LevelFilter::Info`] so third-party crates (in particular `mos6502::cpu`,
 /// which emits a `log::debug!` on every executed 6502 instruction) short-circuit at
 /// the inline `log::max_level()` check without formatting strings or locking the log file.
-fn init_logging() -> Result<()> {
+fn init_logging() {
     let log_path = env::temp_dir().join("regenerator2000.log");
-    let _ = WriteLogger::init(
-        LevelFilter::Info,
-        build_logger_config(),
-        File::create(&log_path).or_else(|_| File::create("regenerator2000.log"))?,
-    );
-    log::info!("Regenerator 2000 started");
-    Ok(())
+    let Ok(log_file) = File::create(&log_path) else {
+        return;
+    };
+    if WriteLogger::init(LevelFilter::Info, build_logger_config(), log_file).is_ok() {
+        log::info!("Regenerator 2000 started");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -870,8 +869,6 @@ fn is_newer_version(current: &str, remote: &str) -> bool {
 // ===========================================================================
 
 fn main() -> Result<()> {
-    init_logging()?;
-
     let config_dir_display = assets::user_config_systems_dir().map_or_else(
         || "(could not determine)".to_string(),
         |p| p.display().to_string(),
@@ -929,6 +926,8 @@ fn main() -> Result<()> {
     let mcp_server_stdio = cli.mcp_server_stdio;
     let headless = cli.headless || cli.verify || cli.mcp_server_stdio;
     let mcp_server = cli.mcp_server || cli.mcp_server_stdio;
+
+    init_logging();
 
     // Validate headless mode restrictions
     if headless && let Some(file_str) = &file_to_load {
@@ -1100,9 +1099,7 @@ fn main() -> Result<()> {
     // Restore terminal
     restore_terminal(&mut terminal)?;
 
-    if let Err(err) = res {
-        println!("{err:?}");
-    }
+    res?;
 
     Ok(())
 }
