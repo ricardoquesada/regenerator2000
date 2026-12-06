@@ -112,15 +112,15 @@ fn divergence_labels_include_details() {
 #[test]
 fn compare_all_renders_report_provenance() {
     let mut img = image(0x0801, 0x2000, 0x080D);
-    img.report = UnpackReport {
-        exit_reason: ExitReason::KnownEntryReached { pc: 0x080D },
-        find_depacker_instructions: 120,
-        decompress_instructions: 4_880,
-        start_source: BoundSource::PackerSpec { id: "dali" },
-        end_source: BoundSource::PointerAfterRun { addr: 0x00AE },
-        entry_source: BoundSource::ExitPc,
-        trace_tail: Vec::new(),
-    };
+    let mut report = UnpackReport::new(
+        ExitReason::KnownEntryReached { pc: 0x080D },
+        BoundSource::PackerSpec { id: "dali" },
+        BoundSource::PointerAfterRun { addr: 0x00AE },
+        BoundSource::ExitPc,
+    );
+    report.find_depacker_instructions = 120;
+    report.decompress_instructions = 4_880;
+    img.report = report;
 
     let obs = observation(
         bare_case("provenance.dali.prg"),

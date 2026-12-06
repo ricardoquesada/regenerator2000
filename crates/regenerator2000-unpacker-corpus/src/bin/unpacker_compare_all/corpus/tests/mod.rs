@@ -114,6 +114,14 @@ impl FixtureResolver for MemFixtures {
 /// Builds an R2000 image over `start..=end` with bytes from the shared memory.
 fn image(start: u16, end: u16, entry: u16) -> UnpackedImage {
     use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport};
+    let mut report = UnpackReport::new(
+        ExitReason::WrittenCodeReached { pc: entry },
+        BoundSource::WriteDiff,
+        BoundSource::WriteDiff,
+        BoundSource::ExitPc,
+    );
+    report.find_depacker_instructions = 345;
+    report.decompress_instructions = 12_000;
     UnpackedImage {
         start,
         end,
@@ -122,15 +130,7 @@ fn image(start: u16, end: u16, entry: u16) -> UnpackedImage {
         packer: Some("Test Packer".to_string()),
         instructions: 12_345,
         data: mem_bytes(start, end),
-        report: UnpackReport {
-            exit_reason: ExitReason::WrittenCodeReached { pc: entry },
-            find_depacker_instructions: 345,
-            decompress_instructions: 12_000,
-            start_source: BoundSource::WriteDiff,
-            end_source: BoundSource::WriteDiff,
-            entry_source: BoundSource::ExitPc,
-            trace_tail: Vec::new(),
-        },
+        report,
     }
 }
 

@@ -3019,37 +3019,29 @@ mod apply_unpack_result_tests {
 
     fn synthetic_unpack_result() -> UnpackResult {
         // $080D: LDA #$01 ($A9 $01); $080F: RTS ($60); $0810: .byte $EA (unreachable)
-        UnpackResult {
-            data: vec![0xA9, 0x01, 0x60, 0xEA],
-            start_addr: 0x080D,
-            end_addr: 0x0810,
-            entry_point: 0x080D,
-            dep_addr: 0x0334,
-            instructions_executed: 42,
-            packer: Some("byte_boozer2"),
-            packer_name: Some("ByteBoozer 2.0".to_string()),
-            report: UnpackReport {
-                exit_reason: ExitReason::WrittenCodeReached { pc: 0x080D },
-                find_depacker_instructions: 10,
-                decompress_instructions: 32,
-                start_source: BoundSource::WriteDiff,
-                end_source: BoundSource::PointerAfterRun { addr: 0x00AE },
-                entry_source: BoundSource::ExitPc,
-                trace_tail: Vec::new(),
-            },
-        }
+        let mut report = UnpackReport::new(
+            ExitReason::WrittenCodeReached { pc: 0x080D },
+            BoundSource::WriteDiff,
+            BoundSource::PointerAfterRun { addr: 0x00AE },
+            BoundSource::ExitPc,
+        );
+        report.find_depacker_instructions = 10;
+        report.decompress_instructions = 32;
+        let mut res =
+            UnpackResult::new(vec![0xA9, 0x01, 0x60, 0xEA], 0x080D, 0x0810, 0x080D, report);
+        res.dep_addr = 0x0334;
+        res.instructions_executed = 42;
+        res.packer = Some("byte_boozer2");
+        res.packer_name = Some("ByteBoozer 2.0".to_string());
+        res
     }
 
     #[test]
     fn apply_unpack_result_loads_at_start() {
         let mut state = AppState::new();
-        let res = UnpackResult {
-            data: vec![0xA9, 0x01, 0x60],
-            start_addr: 0x080D,
-            end_addr: 0x080F,
-            entry_point: 0x080D,
-            ..synthetic_unpack_result()
-        };
+        let mut res = synthetic_unpack_result();
+        res.data = vec![0xA9, 0x01, 0x60];
+        res.end_addr = 0x080F;
 
         state.apply_unpack_result(&res);
 
@@ -4898,25 +4890,20 @@ mod cartridge_import_tests {
         // 3. apply_unpack_result_with_mode resets address_map, pre_label_xrefs, and target_region pins
         let mut s3 = AppState::new();
         seed_multi_region_state(&mut s3);
-        let unpack = UnpackResult {
-            data: vec![0xA9, 0x01, 0x60, 0xEA],
-            start_addr: 0x080D,
-            end_addr: 0x0810,
-            entry_point: 0x080D,
-            dep_addr: 0x0334,
-            instructions_executed: 42,
-            packer: Some("byte_boozer2"),
-            packer_name: Some("ByteBoozer 2.0".to_string()),
-            report: UnpackReport {
-                exit_reason: ExitReason::WrittenCodeReached { pc: 0x080D },
-                find_depacker_instructions: 10,
-                decompress_instructions: 32,
-                start_source: BoundSource::WriteDiff,
-                end_source: BoundSource::PointerAfterRun { addr: 0x00AE },
-                entry_source: BoundSource::ExitPc,
-                trace_tail: Vec::new(),
-            },
-        };
+        let mut report = UnpackReport::new(
+            ExitReason::WrittenCodeReached { pc: 0x080D },
+            BoundSource::WriteDiff,
+            BoundSource::PointerAfterRun { addr: 0x00AE },
+            BoundSource::ExitPc,
+        );
+        report.find_depacker_instructions = 10;
+        report.decompress_instructions = 32;
+        let mut unpack =
+            UnpackResult::new(vec![0xA9, 0x01, 0x60, 0xEA], 0x080D, 0x0810, 0x080D, report);
+        unpack.dep_addr = 0x0334;
+        unpack.instructions_executed = 42;
+        unpack.packer = Some("byte_boozer2");
+        unpack.packer_name = Some("ByteBoozer 2.0".to_string());
         s3.apply_unpack_result_with_mode(&unpack, EntryAnalysisMode::AnalyzeAndLabel);
         assert_eq!(s3.origin(), Addr(unpack.start_addr));
         assert_eq!(s3.address_map.base_origin, Addr(unpack.start_addr));

@@ -178,6 +178,7 @@ impl Display for BoundSource {
 
 /// Structured provenance report explaining how [`UnpackResult`] bounds, entry point,
 /// and exit condition were determined.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpackReport {
     /// Why emulation stopped.
@@ -195,6 +196,27 @@ pub struct UnpackReport {
     /// Last [`TRACE_TAIL_CAPACITY`] program counters executed before exit when
     /// [`UnpackConfig::trace`] is `true`. Empty when `false`.
     pub trace_tail: Vec<u16>,
+}
+
+impl UnpackReport {
+    /// Creates an [`UnpackReport`] with the given exit reason and bound sources.
+    #[must_use]
+    pub fn new(
+        exit_reason: ExitReason,
+        start_source: BoundSource,
+        end_source: BoundSource,
+        entry_source: BoundSource,
+    ) -> Self {
+        Self {
+            exit_reason,
+            find_depacker_instructions: 0,
+            decompress_instructions: 0,
+            start_source,
+            end_source,
+            entry_source,
+            trace_tail: Vec::new(),
+        }
+    }
 }
 
 /// Fixed-capacity ring buffer recording the last [`TRACE_TAIL_CAPACITY`] executed PCs.

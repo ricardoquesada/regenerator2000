@@ -988,25 +988,17 @@ mod tests {
     fn import_dialog_confirm_after_apply_has_no_duplicate_start_label() {
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
-        let res = UnpackResult {
-            data: vec![0xA9, 0x01, 0x60],
-            start_addr: 0x080D,
-            end_addr: 0x080F,
-            entry_point: 0x080D,
-            dep_addr: 0x0334,
-            instructions_executed: 12,
-            packer: None,
-            packer_name: None,
-            report: UnpackReport {
-                exit_reason: ExitReason::WrittenCodeReached { pc: 0x080D },
-                find_depacker_instructions: 4,
-                decompress_instructions: 8,
-                start_source: BoundSource::WriteDiff,
-                end_source: BoundSource::WriteDiff,
-                entry_source: BoundSource::ExitPc,
-                trace_tail: Vec::new(),
-            },
-        };
+        let mut report = UnpackReport::new(
+            ExitReason::WrittenCodeReached { pc: 0x080D },
+            BoundSource::WriteDiff,
+            BoundSource::WriteDiff,
+            BoundSource::ExitPc,
+        );
+        report.find_depacker_instructions = 4;
+        report.decompress_instructions = 8;
+        let mut res = UnpackResult::new(vec![0xA9, 0x01, 0x60], 0x080D, 0x080F, 0x080D, report);
+        res.dep_addr = 0x0334;
+        res.instructions_executed = 12;
 
         app_state.apply_unpack_result(&res);
 
@@ -1069,25 +1061,17 @@ mod tests {
         data[0x21] = 0x01;
         data[0x22] = 0x60;
 
-        let res = UnpackResult {
-            data,
-            start_addr: 0x0800,
-            end_addr: 0x082F,
-            entry_point: 0x0810,
-            dep_addr: 0x0334,
-            instructions_executed: 20,
-            packer: None,
-            packer_name: None,
-            report: UnpackReport {
-                exit_reason: ExitReason::WrittenCodeReached { pc: 0x0810 },
-                find_depacker_instructions: 5,
-                decompress_instructions: 15,
-                start_source: BoundSource::WriteDiff,
-                end_source: BoundSource::WriteDiff,
-                entry_source: BoundSource::ExitPc,
-                trace_tail: Vec::new(),
-            },
-        };
+        let mut report = UnpackReport::new(
+            ExitReason::WrittenCodeReached { pc: 0x0810 },
+            BoundSource::WriteDiff,
+            BoundSource::WriteDiff,
+            BoundSource::ExitPc,
+        );
+        report.find_depacker_instructions = 5;
+        report.decompress_instructions = 15;
+        let mut res = UnpackResult::new(data, 0x0800, 0x082F, 0x0810, report);
+        res.dep_addr = 0x0334;
+        res.instructions_executed = 20;
 
         app_state.apply_unpack_result(&res);
         assert_eq!(app_state.block_types[0x10], BlockType::Code);

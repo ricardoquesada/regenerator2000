@@ -61,6 +61,7 @@ impl Default for UnpackConfig {
 }
 
 /// Result of a successful unpack operation.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpackResult {
     /// The unpacked binary data (`mem[start_addr..=end_addr]`).
@@ -81,6 +82,30 @@ pub struct UnpackResult {
     pub packer_name: Option<String>,
     /// Structured provenance report for how the unpacker reached its bounds and exit.
     pub report: UnpackReport,
+}
+
+impl UnpackResult {
+    /// Creates an [`UnpackResult`] from the unpacked payload, address range, entry point, and report.
+    #[must_use]
+    pub fn new(
+        data: Vec<u8>,
+        start_addr: u16,
+        end_addr: u16,
+        entry_point: u16,
+        report: UnpackReport,
+    ) -> Self {
+        Self {
+            data,
+            start_addr,
+            end_addr,
+            entry_point,
+            dep_addr: 0,
+            instructions_executed: 0,
+            packer: None,
+            packer_name: None,
+            report,
+        }
+    }
 }
 
 /// Unpacks a compressed Commodore 8-bit binary using 6502 emulation.

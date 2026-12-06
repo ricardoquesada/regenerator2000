@@ -59,6 +59,14 @@ fn range(start: u16, end: u16) -> AddrRange {
 
 /// Builds an R2000 image over `start..=end`.
 fn image(start: u16, end: u16, entry: u16) -> UnpackedImage {
+    let mut report = UnpackReport::new(
+        ExitReason::WrittenCodeReached { pc: entry },
+        BoundSource::WriteDiff,
+        BoundSource::WriteDiff,
+        BoundSource::ExitPc,
+    );
+    report.find_depacker_instructions = 100;
+    report.decompress_instructions = 900;
     UnpackedImage {
         start,
         end,
@@ -67,15 +75,7 @@ fn image(start: u16, end: u16, entry: u16) -> UnpackedImage {
         packer: Some("Test Packer".to_string()),
         instructions: 1_000,
         data: mem_bytes(start, end),
-        report: UnpackReport {
-            exit_reason: ExitReason::WrittenCodeReached { pc: entry },
-            find_depacker_instructions: 100,
-            decompress_instructions: 900,
-            start_source: BoundSource::WriteDiff,
-            end_source: BoundSource::WriteDiff,
-            entry_source: BoundSource::ExitPc,
-            trace_tail: Vec::new(),
-        },
+        report,
     }
 }
 

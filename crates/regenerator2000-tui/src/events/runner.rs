@@ -719,25 +719,20 @@ mod tests {
     use std::time::Duration;
 
     fn sample_unpack_result() -> UnpackResult {
-        UnpackResult {
-            data: vec![0xA9, 0x01, 0x60],
-            start_addr: 0x080D,
-            end_addr: 0x080F,
-            entry_point: 0x080D,
-            dep_addr: 0x0334,
-            instructions_executed: 42,
-            packer: Some("byte_boozer2"),
-            packer_name: Some("ByteBoozer 2.0".to_string()),
-            report: UnpackReport {
-                exit_reason: ExitReason::WrittenCodeReached { pc: 0x080D },
-                find_depacker_instructions: 10,
-                decompress_instructions: 32,
-                start_source: BoundSource::WriteDiff,
-                end_source: BoundSource::PointerAfterRun { addr: 0x00AE },
-                entry_source: BoundSource::ExitPc,
-                trace_tail: Vec::new(),
-            },
-        }
+        let mut report = UnpackReport::new(
+            ExitReason::WrittenCodeReached { pc: 0x080D },
+            BoundSource::WriteDiff,
+            BoundSource::PointerAfterRun { addr: 0x00AE },
+            BoundSource::ExitPc,
+        );
+        report.find_depacker_instructions = 10;
+        report.decompress_instructions = 32;
+        let mut res = UnpackResult::new(vec![0xA9, 0x01, 0x60], 0x080D, 0x080F, 0x080D, report);
+        res.dep_addr = 0x0334;
+        res.instructions_executed = 42;
+        res.packer = Some("byte_boozer2");
+        res.packer_name = Some("ByteBoozer 2.0".to_string());
+        res
     }
 
     #[test]
