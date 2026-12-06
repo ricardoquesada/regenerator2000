@@ -55,7 +55,7 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1.0"
 serde_json = "1.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
-ratatui = "0.30.0"
+ratatui = "0.30.2"
 crossterm = "0.29"
 log = { version = "0.4.29", features = ["max_level_info"] }
 simplelog = "0.12.2"

@@ -7,7 +7,7 @@ tmp/
 a.out
 
 .idea/
-.DS_store
+.DS_Store
 
 site/
 .cache/
