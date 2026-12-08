@@ -66,7 +66,7 @@ When connected, the **Disassembly View** highlights `PC` and active breakpoints.
 ![Debugger Only](regenerator2000_debugger_screenshot_only.png){ loading=lazy }
 
 /// caption
-Single-column Debugger View (wide terminals lay out Stack and Hardware Registers side-by-side).
+Debugger pane showing live PC disassembly, 64-byte memory dump, registers, stack, vectors, and hardware chips (narrow panes use one column).
 ///
 
 ---

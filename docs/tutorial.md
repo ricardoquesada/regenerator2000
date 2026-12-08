@@ -28,12 +28,12 @@ For raw binaries, `.prg` files, and cartridges, the **Import Context** dialog op
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 
 /// caption
-Disassembly View on the left with control-flow arrows, decoded instructions, auto-labels, and inline X-Refs.
+Disassembly View with control-flow arrows, Address Region rails, decoded instructions, auto-labels, and comments.
 ///
 
 - **Grey lines**: Unexplored (`Undefined`) bytes waiting for classification.
 - **Highlighted instructions**: Decoded 6502 code (unreferenced code blocks dim slightly for contrast).
-- **Left margin**: Decimal line numbers, jump/branch arrows, and `$XXXX` memory addresses.
+- **Left margin**: Jump/branch arrows, Address Region rails, and `$XXXX` memory addresses.
 
 ### Essential Navigation
 

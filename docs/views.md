@@ -33,7 +33,7 @@ The **Disassembly View** is your primary workspace for decoding instructions, de
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 
 /// caption
-Split workspace with the Disassembly View on the left and the Hexdump companion pane on the right.
+Disassembly View showing flow arrows, Address Region rails, comments, minimap, and the live MCP badge.
 ///
 
 ### Column Anatomy
@@ -41,31 +41,28 @@ Split workspace with the Disassembly View on the left and the Hexdump companion 
 ![Disassembly Only](regenerator2000_disassembly_only.png){ loading=lazy }
 
 /// caption
-Column breakdown (`a`–`h`) in the Disassembly View.
+Column breakdown (`a`–`g`) in the Disassembly View.
 ///
 
-`a` — **Line number**
-: Decimal row index used for line-number jumps.
-
-`b` — **Flow arrows**
+`a` — **Flow arrows**
 : Jump and branch paths rendered along the left margin.
 
-`c` — **Address**
+`b` — **Address**
 : Hexadecimal memory address (`$XXXX`), or `----` followed by a `+$XXXX` file offset inside non-addressable regions.
 
-`d` — **Raw bytes**
+`c` — **Raw bytes**
 : Hexadecimal machine bytes for the instruction or data row.
 
-`e` — **Label**
+`d` — **Label**
 : Optional symbol with auto-prefix (`s_`, `j_`, `a_`, etc.). See [Analysis — Label Prefixes](analysis.md#label-prefixes).
 
-`f` — **Mnemonic**
+`e` — **Mnemonic**
 : Decoded 6502 instruction or assembler directive.
 
-`g` — **Operand**
+`f` — **Operand**
 : Target address, immediate constant, enum constant, or data values.
 
-`h` — **Side comment**
+`g` — **Side comment**
 : Inline user comment, system register note, or `; x-ref:` callers.
 
 /// details | Disassembly View Keyboard Shortcuts
@@ -279,7 +276,7 @@ Press ++alt+6++ (or ++ctrl+6++) to toggle the live [VICE](https://vice-emu.sourc
 ![Debugger Only](regenerator2000_debugger_screenshot_only.png){ loading=lazy }
 
 /// caption
-Single-column Debugger View (wide terminals arrange Stack and Hardware Registers side-by-side).
+Debugger pane showing live PC disassembly, 64-byte memory dump, registers, stack, vectors, and hardware chips (narrow panes use one column).
 ///
 
 See [Live Debugger (VICE)](debugger.md) for connection instructions and full details.
