@@ -13,13 +13,14 @@ use crate::ui::dialog_crt_picker::CrtBankPickerDialog;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui_textarea::{CursorMove, TextArea};
 use regenerator2000_core::navigation;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -163,6 +164,9 @@ pub struct FileBrowserDialog {
     pub focus: FileBrowserFocus,
     /// Active nested confirmation sub-dialog when overwriting an existing file.
     pub sub_dialog: Option<Box<dyn Widget>>,
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    list_state: RefCell<ListState>,
 }
 
 impl FileBrowserDialog {
@@ -192,6 +196,9 @@ impl FileBrowserDialog {
             history: Vec::new(),
             focus,
             sub_dialog: None,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_state: RefCell::new(ListState::default()),
         };
         dialog.refresh_files();
         dialog
@@ -341,13 +348,37 @@ impl FileBrowserDialog {
         let block = widget::create_dialog_block(self.mode.dialog_title(), theme);
 
         if !self.mode.is_save_or_export() {
-            let area = utils::centered_rect_adaptive(60, 40, 50, 14, area);
+            let area = utils::centered_rect_adaptive(60, 64, 50, 14, area);
             ui_state.active_dialog_area = area;
+            self.dialog_area.set(area);
             f.render_widget(Clear, area);
 
+            let inner = block.inner(area);
+            f.render_widget(block, area);
+
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Fill(1),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+
+            let dir_header = Paragraph::new(format!(
+                " Dir: {}",
+                widget::abbreviate_home(&self.current_dir)
+            ))
+            .style(
+                Style::default()
+                    .fg(theme.highlight_fg)
+                    .add_modifier(Modifier::BOLD),
+            );
+            f.render_widget(dir_header, layout[0]);
+
+            self.list_area.set(layout[1]);
             let items = self.format_directory_items();
             let list = List::new(items)
-                .block(block)
                 .highlight_style(
                     Style::default()
                         .bg(theme.menu_selected_bg)
@@ -356,14 +387,20 @@ impl FileBrowserDialog {
                 )
                 .highlight_symbol(">> ");
 
-            let mut state = ListState::default();
+            let mut state = self.list_state.borrow_mut();
             state.select(Some(self.selected_index));
-            f.render_stateful_widget(list, area, &mut state);
+            f.render_stateful_widget(list, layout[1], &mut state);
+
+            let footer =
+                Paragraph::new(" ↑↓/jk: move │ Enter: open │ Backspace: parent │ Esc: cancel")
+                    .style(Style::default().fg(theme.comment));
+            f.render_widget(footer, layout[2]);
             return;
         }
 
         let area = utils::centered_rect_adaptive(60, 40, 60, 18, area);
         ui_state.active_dialog_area = area;
+        self.dialog_area.set(area);
         f.render_widget(Clear, area);
 
         f.render_widget(block.clone(), area);
@@ -382,7 +419,7 @@ impl FileBrowserDialog {
         let list_block = Block::default()
             .title(format!(
                 " Directory: {} ",
-                self.current_dir.to_string_lossy()
+                widget::abbreviate_home(&self.current_dir)
             ))
             .borders(Borders::ALL)
             .border_style(if self.focus == FileBrowserFocus::DirectoryList {
@@ -390,6 +427,8 @@ impl FileBrowserDialog {
             } else {
                 Style::default().fg(Color::DarkGray)
             });
+
+        self.list_area.set(list_block.inner(dialog_layout[0]));
 
         let list = List::new(items)
             .block(list_block)
@@ -407,7 +446,7 @@ impl FileBrowserDialog {
                 "   "
             });
 
-        let mut state = ListState::default();
+        let mut state = self.list_state.borrow_mut();
         state.select(Some(self.selected_index));
         f.render_stateful_widget(list, dialog_layout[0], &mut state);
 
@@ -527,6 +566,60 @@ impl FileBrowserDialog {
             FileBrowserMode::OpenProjectOrFile | FileBrowserMode::ImportViceLabels => {
                 WidgetResult::Handled
             }
+        }
+    }
+
+    fn activate_selected_directory_item(
+        &mut self,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let Some(selected_path) = self.files.get(self.selected_index).cloned() else {
+            return WidgetResult::Handled;
+        };
+        if selected_path.is_dir() {
+            self.history.push(self.current_dir.clone());
+            self.current_dir = selected_path;
+            self.refresh_files();
+            self.selected_index = 0;
+            ui_state
+                .file_dialog_current_dir
+                .clone_from(&self.current_dir);
+            WidgetResult::Handled
+        } else if let Some(target_ext) = self.mode.target_extension() {
+            if let Some(name) = selected_path.file_name() {
+                let name_str = name.to_string_lossy();
+                let stem = match name_str.rsplit_once('.') {
+                    Some((prefix, ext))
+                        if !prefix.is_empty() && ext.eq_ignore_ascii_case(target_ext) =>
+                    {
+                        prefix
+                    }
+                    _ => &name_str,
+                };
+                self.textarea = TextArea::default();
+                self.textarea.insert_str(stem);
+                self.textarea.move_cursor(CursorMove::End);
+                self.focus = FileBrowserFocus::Filename;
+            }
+            WidgetResult::Handled
+        } else {
+            self.execute_open_file(selected_path, app_state, ui_state)
+        }
+    }
+
+    fn go_to_parent_or_history(&mut self, ui_state: &mut UIState) {
+        let target_dir = self
+            .history
+            .pop()
+            .or_else(|| self.current_dir.parent().map(Path::to_path_buf));
+        if let Some(prev_dir) = target_dir {
+            self.current_dir = prev_dir;
+            self.refresh_files();
+            self.selected_index = 0;
+            ui_state
+                .file_dialog_current_dir
+                .clone_from(&self.current_dir);
         }
     }
 
@@ -725,12 +818,20 @@ impl Widget for FileBrowserDialog {
 
         match self.focus {
             FileBrowserFocus::DirectoryList => match key.code {
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
                     self.next();
                     WidgetResult::Handled
                 }
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
                     self.previous();
+                    WidgetResult::Handled
+                }
+                KeyCode::Home => {
+                    self.selected_index = 0;
+                    WidgetResult::Handled
+                }
+                KeyCode::End => {
+                    self.selected_index = self.files.len().saturating_sub(1);
                     WidgetResult::Handled
                 }
                 KeyCode::PageUp => {
@@ -750,47 +851,10 @@ impl Widget for FileBrowserDialog {
                     WidgetResult::Handled
                 }
                 KeyCode::Backspace => {
-                    if let Some(prev_dir) = self.history.pop() {
-                        self.current_dir = prev_dir;
-                        self.refresh_files();
-                        self.selected_index = 0;
-                        ui_state.file_dialog_current_dir = self.current_dir.clone();
-                    }
+                    self.go_to_parent_or_history(ui_state);
                     WidgetResult::Handled
                 }
-                KeyCode::Enter => {
-                    let Some(selected_path) = self.files.get(self.selected_index).cloned() else {
-                        return WidgetResult::Handled;
-                    };
-                    if selected_path.is_dir() {
-                        self.history.push(self.current_dir.clone());
-                        self.current_dir = selected_path;
-                        self.refresh_files();
-                        self.selected_index = 0;
-                        ui_state.file_dialog_current_dir = self.current_dir.clone();
-                        WidgetResult::Handled
-                    } else if let Some(target_ext) = self.mode.target_extension() {
-                        if let Some(name) = selected_path.file_name() {
-                            let name_str = name.to_string_lossy();
-                            let stem = match name_str.rsplit_once('.') {
-                                Some((prefix, ext))
-                                    if !prefix.is_empty()
-                                        && ext.eq_ignore_ascii_case(target_ext) =>
-                                {
-                                    prefix
-                                }
-                                _ => &name_str,
-                            };
-                            self.textarea = TextArea::default();
-                            self.textarea.insert_str(stem);
-                            self.textarea.move_cursor(CursorMove::End);
-                            self.focus = FileBrowserFocus::Filename;
-                        }
-                        WidgetResult::Handled
-                    } else {
-                        self.execute_open_file(selected_path, app_state, ui_state)
-                    }
-                }
+                KeyCode::Enter => self.activate_selected_directory_item(app_state, ui_state),
                 _ => WidgetResult::Handled,
             },
             FileBrowserFocus::Filename => match key.code {
@@ -819,6 +883,69 @@ impl Widget for FileBrowserDialog {
                     WidgetResult::Handled
                 }
             },
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if let Some(sub) = &mut self.sub_dialog {
+            let res = sub.handle_mouse(mouse, app_state, ui_state);
+            match res {
+                WidgetResult::Close => {
+                    self.sub_dialog = None;
+                    return WidgetResult::Handled;
+                }
+                WidgetResult::Action(action) => {
+                    self.sub_dialog = None;
+                    if self.mode.matches_confirmed_action(&action) {
+                        return self.execute_save_or_export(app_state, ui_state);
+                    }
+                    return WidgetResult::Action(action);
+                }
+                WidgetResult::Handled | WidgetResult::Ignored => return WidgetResult::Handled,
+            }
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.previous();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.next();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let rel_row = usize::from(mouse.row.saturating_sub(list_area.y));
+                    let clicked_idx = self.list_state.borrow().offset().saturating_add(rel_row);
+                    if clicked_idx < self.files.len() {
+                        let already_selected = self.focus == FileBrowserFocus::DirectoryList
+                            && self.selected_index == clicked_idx;
+                        self.focus = FileBrowserFocus::DirectoryList;
+                        self.selected_index = clicked_idx;
+                        if already_selected {
+                            return self.activate_selected_directory_item(app_state, ui_state);
+                        }
+                    }
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
         }
     }
 }
@@ -1399,5 +1526,101 @@ mod tests {
         assert!(bad_ui.active_dialog.is_none());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_file_browser_open_mode_dir_header_jk_parent_backspace_and_mouse() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
+
+        let temp_root = env::temp_dir().join(format!("r2000_fb_ux_test_{}", process::id()));
+        let child_dir = temp_root.join("subdir");
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&child_dir).expect("create child test directory");
+        fs::write(child_dir.join("alpha.prg"), [0x01, 0x08, 0xEA]).expect("write alpha.prg");
+        fs::write(child_dir.join("beta.prg"), [0x01, 0x08, 0x60]).expect("write beta.prg");
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = FileBrowserDialog::new_open(child_dir);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render Open FileBrowserDialog");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Dir:"),
+            "Open mode must display current directory header: {rendered}"
+        );
+        assert!(
+            rendered.contains("Backspace: parent"),
+            "Open mode must display footer help: {rendered}"
+        );
+
+        // `j` / `k` / `End` / `Home` navigation
+        assert_eq!(dialog.selected_index, 0);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 1);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, dialog.files.len() - 1);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 0);
+
+        // Mouse scroll down / up updates selection
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 1);
+
+        // Backspace navigates to parent directory even when history is empty
+        assert!(dialog.history.is_empty());
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.current_dir, temp_root);
+
+        // Clicking outside dialog closes it
+        let res = dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(res, WidgetResult::Close);
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

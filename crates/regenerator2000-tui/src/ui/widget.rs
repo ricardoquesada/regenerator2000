@@ -10,6 +10,8 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::env;
+use std::path::Path;
 
 /// Outcome returned by widget key and mouse event handlers.
 #[derive(Debug, PartialEq)]
@@ -69,6 +71,30 @@ pub fn create_dialog_block<'title>(title: &'title str, theme: &Theme) -> Block<'
         .title_top(Line::from("[x]").alignment(Alignment::Right))
         .border_style(Style::default().fg(theme.dialog_border))
         .style(Style::default().bg(theme.dialog_bg).fg(theme.dialog_fg))
+}
+
+/// Returns `true` when `(col, row)` falls inside `rect`.
+#[must_use]
+pub(crate) const fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
+/// Replaces a leading `$HOME` directory prefix with `~` for compact path display.
+#[must_use]
+pub(crate) fn abbreviate_home(path: &Path) -> String {
+    if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty())
+        && let Ok(stripped) = path.strip_prefix(Path::new(&home))
+    {
+        return if stripped.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", stripped.to_string_lossy())
+        };
+    }
+    path.to_string_lossy().into_owned()
 }
 
 /// Strips whitespace and an optional leading `'$'` prefix from a hex address input.

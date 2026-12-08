@@ -95,7 +95,7 @@ fn apply_core_event(
                     )));
                 }
                 DialogType::OpenRecent => {
-                    ui_state.active_dialog = Some(Box::new(OpenRecentDialog));
+                    ui_state.active_dialog = Some(Box::new(OpenRecentDialog::new()));
                     ui_state.recent_list_state.select(Some(0));
                 }
                 DialogType::ImportViceLabels => {
