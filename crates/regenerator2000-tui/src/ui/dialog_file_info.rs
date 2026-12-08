@@ -4,7 +4,7 @@ use crate::state::AppState;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -40,7 +40,7 @@ impl Widget for FileInfoDialog {
 
         let block = widget::create_dialog_block(title, theme);
 
-        let area = utils::centered_rect_adaptive(56, 12, 20, 10, area);
+        let area = utils::centered_rect_adaptive(56, 64, 20, 10, area);
         ui_state.active_dialog_area = area;
 
         f.render_widget(Clear, area);
@@ -159,6 +159,22 @@ impl Widget for FileInfoDialog {
             _ => WidgetResult::Handled,
         }
     }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && ui_state.active_dialog_area.width > 0
+            && !widget::rect_contains(ui_state.active_dialog_area, mouse.column, mouse.row)
+        {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        WidgetResult::Handled
+    }
 }
 
 #[cfg(test)]
@@ -217,5 +233,49 @@ mod tests {
                 WidgetResult::Close
             );
         }
+    }
+
+    #[test]
+    fn test_file_info_dialog_80x24_does_not_clip_entropy_and_closes_on_outside_click() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0801), (0..=255u8).collect())
+            .expect("loading high-entropy test binary should succeed");
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = FileInfoDialog::new();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| {
+                dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("drawing FileInfoDialog at 80x24 should succeed");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("(High / Likely Compressed)"),
+            "Entropy note must not clip on 80x24 terminal: {rendered}"
+        );
+
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
     }
 }
