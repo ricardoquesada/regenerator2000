@@ -5,19 +5,21 @@ use crate::theme::Theme;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
+use std::cell::Cell;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 /// Modal dialog for editing global application settings and choosing the active UI theme.
 pub struct SettingsDialog {
     /// Highlighted setting row index (`0..=9`).
     pub selected_index: usize,
     /// Whether the theme picker sub-popup is open.
     pub is_selecting_theme: bool,
+    dialog_area: Cell<Rect>,
 }
 
 impl SettingsDialog {
@@ -68,8 +70,9 @@ impl Widget for SettingsDialog {
         let theme = &ui_state.theme;
         let block = widget::create_dialog_block(" Settings ", theme);
 
-        let area = utils::centered_rect_adaptive(50, 40, 40, 17, area);
+        let area = utils::centered_rect_adaptive(50, 66, 40, 18, area);
         ui_state.active_dialog_area = area;
+        self.dialog_area.set(area);
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
 
@@ -181,6 +184,17 @@ impl Widget for SettingsDialog {
             }
         }
 
+        // Footer hint at bottom of inner area
+        if inner.height > 1 && inner.width > 0 {
+            let footer =
+                Paragraph::new(" ↑↓/jk: move │ Space/Enter: toggle │ ←→/hl: adjust │ Esc: close")
+                    .style(Style::default().fg(theme.comment));
+            f.render_widget(
+                footer,
+                Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            );
+        }
+
         // Theme Selection Popup
         if self.is_selecting_theme {
             let popup_area = utils::centered_rect_adaptive(40, 30, 30, 13, area);
@@ -234,7 +248,7 @@ impl Widget for SettingsDialog {
                     WidgetResult::Close
                 }
             }
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
                 if self.is_selecting_theme {
                     Self::cycle_theme(app_state, ui_state, -1);
                 } else {
@@ -242,7 +256,7 @@ impl Widget for SettingsDialog {
                 }
                 WidgetResult::Handled
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
                 if self.is_selecting_theme {
                     Self::cycle_theme(app_state, ui_state, 1);
                 } else {
@@ -250,7 +264,7 @@ impl Widget for SettingsDialog {
                 }
                 WidgetResult::Handled
             }
-            KeyCode::Left => {
+            KeyCode::Left | KeyCode::Char('h') if key.modifiers.is_empty() => {
                 if !self.is_selecting_theme && self.selected_index == 8 {
                     app_state.system_config.entropy_threshold =
                         (app_state.system_config.entropy_threshold - 0.1).max(0.0);
@@ -260,7 +274,7 @@ impl Widget for SettingsDialog {
                 }
                 WidgetResult::Handled
             }
-            KeyCode::Right => {
+            KeyCode::Right | KeyCode::Char('l') if key.modifiers.is_empty() => {
                 if !self.is_selecting_theme && self.selected_index == 8 {
                     app_state.system_config.entropy_threshold =
                         (app_state.system_config.entropy_threshold + 0.1).min(8.0);
@@ -331,6 +345,48 @@ impl Widget for SettingsDialog {
             _ => WidgetResult::Handled,
         }
     }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if self.is_selecting_theme {
+                    Self::cycle_theme(app_state, ui_state, -1);
+                } else {
+                    self.previous();
+                }
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                if self.is_selecting_theme {
+                    Self::cycle_theme(app_state, ui_state, 1);
+                } else {
+                    self.next();
+                }
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) =>
+            {
+                if self.is_selecting_theme {
+                    self.is_selecting_theme = false;
+                    WidgetResult::Handled
+                } else {
+                    ui_state.set_status_message("Ready");
+                    WidgetResult::Close
+                }
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +452,74 @@ mod tests {
         assert_eq!(
             dialog.handle_input(
                 KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
+    }
+
+    #[test]
+    fn test_settings_dialog_jkhl_and_mouse() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = SettingsDialog::new();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("drawing SettingsDialog should succeed");
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 1);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 0);
+
+        dialog.selected_index = 8;
+        app_state.system_config.entropy_threshold = 5.0;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!((app_state.system_config.entropy_threshold - 5.1).abs() < 0.01);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!((app_state.system_config.entropy_threshold - 5.0).abs() < 0.01);
+
+        // Mouse scroll and outside click
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 9);
+
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
                 &mut app_state,
                 &mut ui_state,
             ),

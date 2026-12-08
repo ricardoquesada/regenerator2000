@@ -5,11 +5,12 @@ use crate::state::{Addr, AppState, ExternalSpace, Location};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, List, ListItem, Paragraph};
+use std::cell::Cell;
 
 struct BookmarkEntry<'app> {
     location: Location,
@@ -38,19 +39,39 @@ fn collect_bookmarks(app_state: &AppState) -> Vec<BookmarkEntry<'_>> {
 }
 
 /// Modal dialog listing all bookmarked addresses for quick navigation or removal.
-pub struct BookmarksDialog;
+#[derive(Debug, Default)]
+pub struct BookmarksDialog {
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+}
 
 impl BookmarksDialog {
     /// Creates a new [`BookmarksDialog`].
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
-}
 
-impl Default for BookmarksDialog {
-    fn default() -> Self {
-        Self::new()
+    fn move_next(bookmarks_len: usize, ui_state: &mut UIState) {
+        if bookmarks_len == 0 {
+            return;
+        }
+        let next = match ui_state.bookmarks_list_state.selected() {
+            Some(i) => (i + 1) % bookmarks_len,
+            None => 0,
+        };
+        ui_state.bookmarks_list_state.select(Some(next));
+    }
+
+    fn move_previous(bookmarks_len: usize, ui_state: &mut UIState) {
+        if bookmarks_len == 0 {
+            return;
+        }
+        let prev = match ui_state.bookmarks_list_state.selected() {
+            Some(0) | None => bookmarks_len - 1,
+            Some(i) => i - 1,
+        };
+        ui_state.bookmarks_list_state.select(Some(prev));
     }
 }
 
@@ -59,9 +80,10 @@ impl Widget for BookmarksDialog {
         let theme = &ui_state.theme;
         let block = widget::create_dialog_block(" Bookmarks ", theme);
 
-        let area = utils::centered_rect_adaptive(50, 40, 50, 20, area);
+        let area = utils::centered_rect_adaptive(50, 58, 50, 20, area);
 
         ui_state.active_dialog_area = area;
+        self.dialog_area.set(area);
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
 
@@ -70,6 +92,7 @@ impl Widget for BookmarksDialog {
         let bookmarks = collect_bookmarks(app_state);
 
         if bookmarks.is_empty() {
+            self.list_area.set(Rect::default());
             let p = Paragraph::new("No bookmarks set.\nPress Ctrl+B to toggle bookmark.")
                 .style(Style::default().fg(theme.menu_disabled_fg))
                 .alignment(Alignment::Center);
@@ -85,6 +108,12 @@ impl Widget for BookmarksDialog {
                 .split(inner);
             f.render_widget(p, v_layout[1]);
         } else {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(1)])
+                .split(inner);
+            self.list_area.set(layout[0]);
+
             let items: Vec<ListItem> = bookmarks
                 .iter()
                 .map(|entry| {
@@ -138,7 +167,11 @@ impl Widget for BookmarksDialog {
                 )
                 .highlight_symbol("> ");
 
-            f.render_stateful_widget(list, inner, &mut ui_state.bookmarks_list_state);
+            f.render_stateful_widget(list, layout[0], &mut ui_state.bookmarks_list_state);
+
+            let footer = Paragraph::new(" ↑↓/jk: select │ Enter: jump │ Del: delete │ Esc: close")
+                .style(Style::default().fg(theme.comment));
+            f.render_widget(footer, layout[1]);
         }
     }
 
@@ -158,35 +191,45 @@ impl Widget for BookmarksDialog {
                 ui_state.set_status_message("Ready");
                 WidgetResult::Close
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
+                Self::move_next(bookmarks.len(), ui_state);
+                WidgetResult::Handled
+            }
+            KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
+                Self::move_previous(bookmarks.len(), ui_state);
+                WidgetResult::Handled
+            }
+            KeyCode::Home => {
                 if !bookmarks.is_empty() {
-                    let i = match ui_state.bookmarks_list_state.selected() {
-                        Some(i) => {
-                            if i >= bookmarks.len() - 1 {
-                                0
-                            } else {
-                                i + 1
-                            }
-                        }
-                        None => 0,
-                    };
-                    ui_state.bookmarks_list_state.select(Some(i));
+                    ui_state.bookmarks_list_state.select(Some(0));
                 }
                 WidgetResult::Handled
             }
-            KeyCode::Up => {
+            KeyCode::End => {
                 if !bookmarks.is_empty() {
-                    let i = match ui_state.bookmarks_list_state.selected() {
-                        Some(i) => {
-                            if i == 0 {
-                                bookmarks.len() - 1
-                            } else {
-                                i - 1
-                            }
-                        }
-                        None => 0,
-                    };
-                    ui_state.bookmarks_list_state.select(Some(i));
+                    ui_state
+                        .bookmarks_list_state
+                        .select(Some(bookmarks.len() - 1));
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::PageDown => {
+                if !bookmarks.is_empty() {
+                    let next = ui_state
+                        .bookmarks_list_state
+                        .selected()
+                        .map_or(0, |i| (i + 10).min(bookmarks.len() - 1));
+                    ui_state.bookmarks_list_state.select(Some(next));
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::PageUp => {
+                if !bookmarks.is_empty() {
+                    let prev = ui_state
+                        .bookmarks_list_state
+                        .selected()
+                        .map_or(0, |i| i.saturating_sub(10));
+                    ui_state.bookmarks_list_state.select(Some(prev));
                 }
                 WidgetResult::Handled
             }
@@ -223,6 +266,49 @@ impl Widget for BookmarksDialog {
                 WidgetResult::Handled
             }
             _ => WidgetResult::Ignored,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        let bookmarks = collect_bookmarks(app_state);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                Self::move_previous(bookmarks.len(), ui_state);
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                Self::move_next(bookmarks.len(), ui_state);
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let rel_row = usize::from(mouse.row.saturating_sub(list_area.y));
+                    let clicked_idx = ui_state
+                        .bookmarks_list_state
+                        .offset()
+                        .saturating_add(rel_row);
+                    if let Some(entry) = bookmarks.get(clicked_idx) {
+                        ui_state.bookmarks_list_state.select(Some(clicked_idx));
+                        return WidgetResult::Action(AppAction::JumpToLocation(entry.location));
+                    }
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
         }
     }
 }
@@ -354,5 +440,86 @@ mod tests {
         }
         assert!(screen.contains("$0800 [Base] - base_bm"), "{screen}");
         assert!(screen.contains("$0800 [R1] - ovl_bm"), "{screen}");
+        assert!(screen.contains("Del: delete"), "{screen}");
+    }
+
+    #[test]
+    fn test_bookmarks_dialog_jk_navigation_and_mouse() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        app_state.set_bookmark(Addr(0x1000), Some("First".to_string()));
+        app_state.set_bookmark(Addr(0x2000), Some("Second".to_string()));
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.bookmarks_list_state.select(Some(0));
+        let mut dialog = BookmarksDialog::new();
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw bookmarks");
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(ui_state.bookmarks_list_state.selected(), Some(1));
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(ui_state.bookmarks_list_state.selected(), Some(0));
+
+        // Mouse scroll down -> index 1
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(ui_state.bookmarks_list_state.selected(), Some(1));
+
+        // Left-click first item inside list_area jumps to it
+        let list_area = dialog.list_area.get();
+        let res = dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: list_area.x + 1,
+                row: list_area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            res,
+            WidgetResult::Action(AppAction::JumpToLocation(Location::external_base(Addr(
+                0x1000
+            ))))
+        );
+
+        // Left-click outside dialog closes it
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
     }
 }
