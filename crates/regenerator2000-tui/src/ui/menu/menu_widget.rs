@@ -1,6 +1,6 @@
 //! Top-level menu bar [`Widget`] implementation and input/mouse handling.
 
-use super::menu_render::render_menu;
+use super::menu_render::{MenuStatusBadges, ViceStatusBadge, render_menu};
 use crate::state::AppState;
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::UIState;
@@ -12,14 +12,20 @@ use ratatui::layout::Rect;
 pub struct Menu;
 
 impl Widget for Menu {
-    fn render(&self, f: &mut Frame, area: Rect, _app_state: &AppState, ui_state: &mut UIState) {
-        render_menu(
-            f,
-            area,
-            &ui_state.menu,
-            &ui_state.theme,
-            ui_state.new_version_available.as_deref(),
-        );
+    fn render(&self, f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &mut UIState) {
+        let vice_status = app_state.is_vice_connected().then_some({
+            if app_state.vice_state.running {
+                ViceStatusBadge::Running
+            } else {
+                ViceStatusBadge::Paused
+            }
+        });
+        let badges = MenuStatusBadges {
+            new_version: ui_state.new_version_available.as_deref(),
+            mcp_port: app_state.mcp_server_running.then_some(ui_state.mcp_port),
+            vice_status,
+        };
+        render_menu(f, area, &ui_state.menu, &ui_state.theme, &badges);
     }
 
     fn handle_mouse(
@@ -353,7 +359,13 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         terminal
             .draw(|f| {
-                render_menu(f, f.area(), &ui_state.menu, &ui_state.theme, None);
+                render_menu(
+                    f,
+                    f.area(),
+                    &ui_state.menu,
+                    &ui_state.theme,
+                    &MenuStatusBadges::default(),
+                );
             })
             .expect("draw menu bar");
 
@@ -367,5 +379,158 @@ mod tests {
                 "Expected underlined accelerator at col {col}, got cell {cell:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_menu_status_badges_and_undo_redo_availability() {
+        use crate::state::{Addr, BlockType};
+        use crate::ui::menu::SearchHistory;
+        use crate::ui_state::ActivePane;
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA; 4])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 4];
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.menu.update_availability(
+            &app_state,
+            0,
+            SearchHistory::Empty,
+            ActivePane::Disassembly,
+        );
+        let edit_cat = ui_state
+            .menu
+            .categories
+            .iter()
+            .find(|c| c.name == "Edit")
+            .expect("Edit category must exist");
+        let undo_item = edit_cat
+            .items
+            .iter()
+            .find(|i| i.action == Some(AppAction::Undo))
+            .expect("Undo item must exist");
+        let redo_item = edit_cat
+            .items
+            .iter()
+            .find(|i| i.action == Some(AppAction::Redo))
+            .expect("Redo item must exist");
+        assert!(
+            undo_item.disabled,
+            "Undo should be disabled when stack is empty"
+        );
+        assert!(
+            redo_item.disabled,
+            "Redo should be disabled when stack is empty"
+        );
+
+        // Push a command -> Undo becomes enabled, Redo remains disabled; after undo, Redo becomes enabled.
+        app_state.set_bookmark(Addr(0x1000), Some("bm".to_string()));
+        ui_state.menu.update_availability(
+            &app_state,
+            0,
+            SearchHistory::Empty,
+            ActivePane::Disassembly,
+        );
+        let edit_cat = &ui_state.menu.categories[1];
+        assert!(
+            !edit_cat
+                .items
+                .iter()
+                .find(|i| i.action == Some(AppAction::Undo))
+                .expect("Undo item")
+                .disabled
+        );
+        assert!(
+            edit_cat
+                .items
+                .iter()
+                .find(|i| i.action == Some(AppAction::Redo))
+                .expect("Redo item")
+                .disabled
+        );
+
+        app_state.undo_last_command();
+        ui_state.menu.update_availability(
+            &app_state,
+            0,
+            SearchHistory::Empty,
+            ActivePane::Disassembly,
+        );
+        let edit_cat = &ui_state.menu.categories[1];
+        assert!(
+            edit_cat
+                .items
+                .iter()
+                .find(|i| i.action == Some(AppAction::Undo))
+                .expect("Undo item")
+                .disabled
+        );
+        assert!(
+            !edit_cat
+                .items
+                .iter()
+                .find(|i| i.action == Some(AppAction::Redo))
+                .expect("Redo item")
+                .disabled
+        );
+
+        // Render MCP + VICE + update badges on wide terminal (120 cols).
+        let badges = MenuStatusBadges {
+            new_version: Some("v1.0.1"),
+            mcp_port: Some(3000),
+            vice_status: Some(ViceStatusBadge::Paused),
+        };
+        let mut wide = Terminal::new(TestBackend::new(120, 1)).expect("wide terminal");
+        wide.draw(|f| render_menu(f, f.area(), &ui_state.menu, &ui_state.theme, &badges))
+            .expect("draw wide menu");
+        let wide_row: String = (0..120)
+            .map(|x| {
+                wide.backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .map_or("", |c| c.symbol())
+            })
+            .collect();
+        assert!(
+            wide_row.contains("File"),
+            "wide row missing File: {wide_row}"
+        );
+        assert!(
+            wide_row.contains("New version v1.0.1 available"),
+            "wide row missing update badge: {wide_row}"
+        );
+        assert!(
+            wide_row.contains("MCP :3000"),
+            "wide row missing MCP badge: {wide_row}"
+        );
+        assert!(
+            wide_row.contains("VICE: PAUSED"),
+            "wide row missing VICE badge: {wide_row}"
+        );
+
+        // Narrow terminal (52 cols) skips badges that would overlap category labels.
+        let mut narrow = Terminal::new(TestBackend::new(52, 1)).expect("narrow terminal");
+        narrow
+            .draw(|f| render_menu(f, f.area(), &ui_state.menu, &ui_state.theme, &badges))
+            .expect("draw narrow menu");
+        let narrow_row: String = (0..52)
+            .map(|x| {
+                narrow
+                    .backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .map_or("", |c| c.symbol())
+            })
+            .collect();
+        assert!(
+            narrow_row.contains("Help"),
+            "narrow row missing Help category: {narrow_row}"
+        );
+        assert!(
+            !narrow_row.contains("New version"),
+            "narrow row must skip overlapping update badge: {narrow_row}"
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Rendering functions for the top application menu bar and popup dropdowns.
 
-use super::menu_model::MenuState;
+use super::menu_model::{MenuCategory, MenuState};
 use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -8,12 +8,33 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
+/// Live VICE debugger execution state displayed on the top menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViceStatusBadge {
+    /// Target machine is currently executing.
+    Running,
+    /// Target machine is paused in the debugger.
+    Paused,
+}
+
+/// Optional live status badges rendered right-aligned on the top menu bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MenuStatusBadges<'status> {
+    /// Available upstream release version string, if a newer release was detected.
+    pub new_version: Option<&'status str>,
+    /// Active HTTP MCP server port when the MCP server is running.
+    pub mcp_port: Option<u16>,
+    /// Live VICE monitor execution status when connected.
+    pub vice_status: Option<ViceStatusBadge>,
+}
+
+/// Renders the top application menu bar and right-aligned live status badges.
 pub fn render_menu(
     f: &mut Frame,
     area: Rect,
     menu_state: &MenuState,
     theme: &Theme,
-    new_version: Option<&str>,
+    badges: &MenuStatusBadges<'_>,
 ) {
     let mut spans = Vec::new();
 
@@ -57,22 +78,62 @@ pub fn render_menu(
         .style(Style::default().bg(theme.menu_bg).fg(theme.menu_fg));
     f.render_widget(menu_bar, area);
 
-    // Render version update badge on the right side of the menu bar
-    if let Some(version) = new_version {
-        let badge_text = format!(" New version {version} available ");
-        let badge_width = badge_text.len() as u16;
-        if area.width > badge_width {
-            let badge_area = Rect::new(area.x + area.width - badge_width, area.y, badge_width, 1);
-            f.render_widget(
-                Paragraph::new(badge_text).style(
-                    Style::default()
-                        .bg(theme.highlight_fg)
-                        .fg(theme.menu_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                badge_area,
-            );
+    // Render status badges right-to-left on the right side of the menu bar without overlapping categories.
+    let categories_width: u16 = menu_state
+        .categories
+        .iter()
+        .map(MenuCategory::bar_width)
+        .sum();
+    let min_x = area.x.saturating_add(categories_width).saturating_add(1);
+    let mut right_edge = area.x.saturating_add(area.width);
+
+    let mut badge_specs: Vec<(String, Style)> = Vec::new();
+    if let Some(version) = badges.new_version {
+        badge_specs.push((
+            format!(" New version {version} available "),
+            Style::default()
+                .bg(theme.highlight_fg)
+                .fg(theme.menu_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(port) = badges.mcp_port {
+        badge_specs.push((
+            format!(" MCP :{port} "),
+            Style::default()
+                .bg(theme.menu_selected_bg)
+                .fg(theme.menu_selected_fg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(status) = badges.vice_status {
+        let label = match status {
+            ViceStatusBadge::Running => " VICE: RUN ",
+            ViceStatusBadge::Paused => " VICE: PAUSED ",
+        };
+        badge_specs.push((
+            label.to_string(),
+            Style::default()
+                .bg(theme.highlight_fg)
+                .fg(theme.menu_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    for (text, style) in badge_specs {
+        let badge_width = u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+        if badge_width == 0 {
+            continue;
         }
+        let Some(start_x) = right_edge.checked_sub(badge_width) else {
+            break;
+        };
+        if start_x < min_x {
+            break;
+        }
+        let badge_area = Rect::new(start_x, area.y, badge_width, 1);
+        f.render_widget(Paragraph::new(text).style(style), badge_area);
+        right_edge = start_x.saturating_sub(1);
     }
 }
 

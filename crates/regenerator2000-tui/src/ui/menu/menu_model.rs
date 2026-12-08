@@ -603,6 +603,12 @@ impl MenuState {
                             | AppAction::ApplyEnumDialog => {
                                 item.disabled = active_pane != ActivePane::Disassembly;
                             }
+                            AppAction::Undo => {
+                                item.disabled = !app_state.undo_stack.can_undo();
+                            }
+                            AppAction::Redo => {
+                                item.disabled = !app_state.undo_stack.can_redo();
+                            }
                             AppAction::ViceConnect => {
                                 item.disabled = app_state.is_vice_connected();
                             }
