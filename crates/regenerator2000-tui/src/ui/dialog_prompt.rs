@@ -8,7 +8,7 @@ use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
 use crate::vice::state::{BreakpointKind, ViceBreakpoint};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -52,10 +52,7 @@ impl PromptMode {
     /// Returns `true` when the input line renders a leading `$` prefix.
     #[must_use]
     fn has_dollar_prefix(self) -> bool {
-        matches!(
-            self,
-            Self::JumpToAddress | Self::BreakpointAddress | Self::MemoryDumpAddress
-        )
+        self.is_hex()
     }
 
     /// Returns the maximum number of input characters accepted in this mode.
@@ -63,16 +60,10 @@ impl PromptMode {
     fn max_input_len(self) -> usize {
         if self.is_hex() { 4 } else { 10 }
     }
-
-    /// Returns the minimum dialog height (including top and bottom borders).
-    #[must_use]
-    fn min_height(self) -> u16 {
-        match self {
-            Self::BreakpointAddress | Self::MemoryDumpAddress => 4,
-            Self::JumpToAddress | Self::JumpToLine | Self::Origin => 3,
-        }
-    }
 }
+
+/// Minimum height (in terminal rows, including borders) for [`PromptDialog`].
+const PROMPT_MIN_HEIGHT: u16 = 4;
 
 /// Unified single-line hex/number input dialog for address jumps, line jumps,
 /// origin changes, and VICE debugger breakpoint/memory-dump address prompts.
@@ -223,7 +214,7 @@ impl Widget for PromptDialog {
         } else {
             30
         };
-        let area = utils::centered_rect_adaptive(percent_x, 40, 0, self.mode.min_height(), area);
+        let area = utils::centered_rect_adaptive(percent_x, 48, 0, PROMPT_MIN_HEIGHT, area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
 
@@ -253,9 +244,14 @@ impl Widget for PromptDialog {
                         dim,
                     ),
                 ]),
-                None => Line::from(Span::styled("Enter sets breakpoint", dim)),
+                None => Line::from(Span::styled("Enter sets breakpoint  |  Ctrl+U: Clear", dim)),
             };
             lines.push(status_line);
+        } else {
+            lines.push(Line::from(Span::styled(
+                "Enter: OK  |  Esc: Cancel  |  Ctrl+U: Clear",
+                dim,
+            )));
         }
 
         let para = Paragraph::new(lines).block(block);
@@ -285,18 +281,40 @@ impl Widget for PromptDialog {
                 self.input.pop();
                 WidgetResult::Handled
             }
-            KeyCode::Char(c) => {
-                if self.input.len() < self.mode.max_input_len() {
-                    if self.mode.is_hex() && c.is_ascii_hexdigit() {
-                        self.input.push(c.to_ascii_uppercase());
-                    } else if !self.mode.is_hex() && c.is_ascii_digit() {
-                        self.input.push(c);
-                    }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.input.clear();
+                WidgetResult::Handled
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.mode.is_hex() {
+                    widget::push_filtered_hex_char(&mut self.input, c, self.mode.max_input_len());
+                } else if self.input.len() < self.mode.max_input_len() && c.is_ascii_digit() {
+                    self.input.push(c);
                 }
                 WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && ui_state.active_dialog_area.width > 0
+            && !widget::rect_contains(ui_state.active_dialog_area, mouse.column, mouse.row)
+        {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        WidgetResult::Handled
     }
 }
 
@@ -306,6 +324,9 @@ mod tests {
     use crate::state::BlockType;
     use crate::theme::Theme;
     use crossterm::event::KeyModifiers;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell;
 
     #[test]
     fn test_jump_to_line_updates_cursor_and_history() {
@@ -372,6 +393,87 @@ mod tests {
         assert_eq!(
             ui_state.status_message.as_deref(),
             Some("Error: Origin + Size exceeds $FFFF")
+        );
+    }
+
+    #[test]
+    fn test_prompt_dialog_ignores_ctrl_chords_strips_prefixes_and_handles_mouse() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = PromptDialog::new_origin(Addr(0x0801));
+
+        // Origin renders with leading '$'.
+        let backend = TestBackend::new(80, 10);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| {
+                dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("drawing Origin PromptDialog should succeed");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("$0801"),
+            "Origin prompt must render with leading '$' prefix: {rendered}"
+        );
+        assert!(
+            rendered.contains("Ctrl+U: Clear"),
+            "Prompt footer must show Ctrl+U clear hint: {rendered}"
+        );
+
+        // Ctrl+A must NOT append 'A'; Ctrl+U clears pre-filled origin.
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.input, "0801", "Ctrl+A must not append hex digit 'A'");
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.input, "", "Ctrl+U must clear the prompt input");
+
+        // Pasting "$C000" or "0x1234" strips the prefix cleanly.
+        for ch in ['$', 'c', '0', '0', '0'] {
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(dialog.input, "C000", "leading '$' prefix must be stripped");
+
+        dialog.input.clear();
+        for ch in ['0', 'x', '1', '2', '3', '4'] {
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(dialog.input, "1234", "leading '0x' prefix must be stripped");
+
+        // Left-click outside closes the dialog.
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
         );
     }
 }

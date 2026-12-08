@@ -6,7 +6,7 @@ use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
 use crate::vice::state::{BreakpointKind, ViceBreakpoint};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -172,12 +172,42 @@ impl Widget for WatchpointAddressDialog {
                 self.input.pop();
                 WidgetResult::Handled
             }
-            KeyCode::Char(c) if c.is_ascii_hexdigit() && self.input.len() < 4 => {
-                self.input.push(c.to_ascii_uppercase());
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.input.clear();
+                WidgetResult::Handled
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                widget::push_filtered_hex_char(&mut self.input, c, 4);
                 WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let area = ui_state.active_dialog_area;
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && area.width > 0 {
+            if !widget::rect_contains(area, mouse.column, mouse.row) {
+                ui_state.set_status_message("Ready");
+                return WidgetResult::Close;
+            }
+            // Clicking the second inner row (y + 2) cycles watchpoint mode when creating a new one.
+            if mouse.row == area.y.saturating_add(2)
+                && Self::existing_watchpoint(&self.input, app_state).is_none()
+            {
+                self.cycle_kind();
+            }
+        }
+        WidgetResult::Handled
     }
 }
 
@@ -282,6 +312,62 @@ mod tests {
         assert!(
             pos.x < 8 && pos.y < 4,
             "Expected clamped cursor inside 8x4 terminal, got {pos:?}"
+        );
+
+        // Ctrl+A does not append 'A', Ctrl+U clears, and 0x/$ prefixes are stripped.
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.input, "D020");
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.input, "");
+        for ch in ['0', 'x', 'd', '0', '2', '1'] {
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(dialog.input, "D021");
+
+        // Render on 80x10 then test click on mode row cycles kind and outside click closes.
+        terminal
+            .draw(|f| {
+                dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("redrawing WatchpointAddressDialog should succeed");
+        let mode_row = ui_state.active_dialog_area.y + 2;
+        let mode_col = ui_state.active_dialog_area.x + 2;
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: mode_col,
+                row: mode_row,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.kind, BreakpointKind::Load);
+
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
         );
     }
 }

@@ -103,6 +103,20 @@ pub(crate) fn strip_hex_prefix(raw: &str) -> &str {
     raw.trim().trim_start_matches('$')
 }
 
+/// Appends an uppercase hex digit to `buf` while ignoring `'$'` and stripping a leading `0x`/`0X`.
+pub(crate) fn push_filtered_hex_char(buf: &mut String, c: char, max_len: usize) {
+    if c == '$' {
+        return;
+    }
+    if matches!(c, 'x' | 'X') && buf == "0" {
+        buf.clear();
+        return;
+    }
+    if buf.len() < max_len && c.is_ascii_hexdigit() {
+        buf.push(c.to_ascii_uppercase());
+    }
+}
+
 /// Parses a 16-bit hexadecimal address string (with optional leading `'$'`).
 pub(crate) fn parse_hex_u16(raw: &str, field_name: &str) -> Result<u16, String> {
     let trimmed = strip_hex_prefix(raw);
