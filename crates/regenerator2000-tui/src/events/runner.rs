@@ -19,7 +19,7 @@ use crate::ui::view_sprites::SpritesView;
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::{ActivePane, RightPane, UIState};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -320,10 +320,40 @@ fn handle_key_event(
                 ui_state.vim_search_active = false;
                 dispatch_menu_action(AppAction::FindNext, core, ui_state, event_tx);
             }
-            KeyCode::Backspace => {
-                ui_state.vim_search_input.pop();
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                ui_state.vim_search_input.clear();
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+                let trimmed = ui_state.vim_search_input.trim_end();
+                let new_len = trimmed
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| c.is_whitespace())
+                    .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+                ui_state.vim_search_input.truncate(new_len);
+            }
+            KeyCode::Up if key.modifiers.is_empty() => {
+                if ui_state.vim_search_input.is_empty()
+                    && !ui_state.core.last_search_query.is_empty()
+                {
+                    ui_state
+                        .vim_search_input
+                        .clone_from(&ui_state.core.last_search_query);
+                }
+            }
+            KeyCode::Backspace => {
+                if ui_state.vim_search_input.is_empty() {
+                    ui_state.vim_search_active = false;
+                    ui_state.set_status_message("Ready");
+                } else {
+                    ui_state.vim_search_input.pop();
+                }
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 ui_state.vim_search_input.push(c);
             }
             _ => {}
@@ -1967,5 +1997,48 @@ mod tests {
                 collapsed: false,
             }
         );
+    }
+
+    #[test]
+    fn test_vim_search_inline_editing_recall_and_empty_backspace_exit() {
+        let mut core = Core::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.last_search_query = "irq handler".to_string();
+        ui_state.vim_search_active = true;
+        ui_state.vim_search_input.clear();
+
+        // Up on empty input recalls last_search_query.
+        process_key_event(
+            &mut core,
+            &mut ui_state,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        );
+        assert_eq!(ui_state.vim_search_input, "irq handler");
+
+        // Ctrl+W deletes the last word ("handler").
+        process_key_event(
+            &mut core,
+            &mut ui_state,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(ui_state.vim_search_input, "irq ");
+
+        // Ctrl+U clears the entire input.
+        process_key_event(
+            &mut core,
+            &mut ui_state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        assert!(ui_state.vim_search_input.is_empty());
+        assert!(ui_state.vim_search_active);
+
+        // Backspace on empty input exits inline Vim search cleanly.
+        process_key_event(
+            &mut core,
+            &mut ui_state,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        );
+        assert!(!ui_state.vim_search_active);
+        assert_eq!(ui_state.status_bar.message, "Ready");
     }
 }

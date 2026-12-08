@@ -7,8 +7,10 @@ use crate::disassembler::{DisassemblyLineKind, symbols};
 use crate::event::{CoreEvent, DialogType, FindReferencesTarget};
 use crate::navigation;
 use crate::state::actions::AppAction;
-use crate::state::{Addr, BlockItem, Location, RegionId, RegionKind, SymbolicOffsetBase, search};
+use crate::state::search::{self, SearchFilters};
+use crate::state::{Addr, AppState, BlockItem, Location, RegionId, RegionKind, SymbolicOffsetBase};
 use crate::view_state::{ActivePane, CoreViewState, NavigationTarget, RightPane};
+use regex::Regex;
 
 /// Handler for navigation, search, and view management actions.
 #[derive(Debug, Default)]
@@ -521,6 +523,78 @@ fn handle_jump_unexplored(ctx: &mut ActionContext<'_>, forward: bool) {
     }
 }
 
+/// 1-based ordinal index and total match count for a disassembly search result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SearchMatchPosition {
+    ordinal: usize,
+    total: usize,
+}
+
+/// Whether a search hit wrapped past the beginning or end of the disassembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchWrap {
+    Direct,
+    Wrapped,
+}
+
+/// Counts total matches for the active query across all disassembly lines and collapsed blocks,
+/// returning the 1-based ordinal of `(target_idx, target_sub)`.
+#[must_use]
+fn count_search_match_position(
+    state: &AppState,
+    query_lower: &str,
+    hex_pattern: Option<&[Option<u8>]>,
+    regex: Option<&Regex>,
+    filters: &SearchFilters,
+    target_idx: usize,
+    target_sub: usize,
+) -> SearchMatchPosition {
+    let mut total = 0usize;
+    let mut ordinal = 1usize;
+
+    for (idx, line) in state.disassembly.iter().enumerate() {
+        let matches = search::line_matches(line, state, query_lower, hex_pattern, regex, filters);
+        if !matches.is_empty() {
+            for sub in matches {
+                total += 1;
+                if idx == target_idx && sub == target_sub {
+                    ordinal = total;
+                }
+            }
+        } else if let Some(pc) = line.file_offset
+            && let Some(&(start, end)) = state.collapsed_blocks.iter().find(|(s, _)| *s == pc)
+            && search::search_collapsed_content(
+                state,
+                start,
+                end,
+                query_lower,
+                hex_pattern,
+                regex,
+                filters,
+            )
+        {
+            total += 1;
+            if idx == target_idx {
+                ordinal = total;
+            }
+        }
+    }
+
+    SearchMatchPosition {
+        ordinal,
+        total: total.max(1),
+    }
+}
+
+/// Formats the status bar message for a search match, including match ordinal/total and wrap hint.
+#[must_use]
+fn format_search_found_message(query: &str, pos: SearchMatchPosition, wrap: SearchWrap) -> String {
+    match wrap {
+        SearchWrap::Wrapped => format!("Found '{query}' ({}/{}, wrapped)", pos.ordinal, pos.total),
+        SearchWrap::Direct => format!("Found '{query}' ({}/{})", pos.ordinal, pos.total),
+    }
+}
+
 /// Searches disassembly lines and collapsed blocks in `forward` or reverse order for `last_search_query`.
 fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
     let query = ctx.view.last_search_query.clone();
@@ -537,6 +611,7 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
     }
 
     let start_idx = ctx.view.cursor_index;
+    let start_sub = ctx.view.sub_cursor_index;
 
     let regex = if ctx.view.search_filters.use_regex {
         match search::compile_regex(&query) {
@@ -569,24 +644,32 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
         );
 
         let candidate = if forward {
-            matches
-                .into_iter()
-                .find(|&sub| sub > ctx.view.sub_cursor_index)
+            matches.into_iter().find(|&sub| sub > start_sub)
         } else {
-            matches
-                .into_iter()
-                .rev()
-                .find(|&sub| sub < ctx.view.sub_cursor_index)
+            matches.into_iter().rev().find(|&sub| sub < start_sub)
         };
 
         if let Some(sub) = candidate {
+            let pos = count_search_match_position(
+                ctx.state,
+                &query_lower,
+                hex_pattern.as_deref(),
+                regex.as_ref(),
+                filters,
+                start_idx,
+                sub,
+            );
             ctx.view.navigation_history.push((
                 ActivePane::Disassembly,
                 NavigationTarget::Index(ctx.view.cursor_index),
             ));
             ctx.view.sub_cursor_index = sub;
             ctx.events
-                .push(CoreEvent::StatusMessage(format!("Found '{query}'")));
+                .push(CoreEvent::StatusMessage(format_search_found_message(
+                    &query,
+                    pos,
+                    SearchWrap::Direct,
+                )));
             ctx.events.push(CoreEvent::ViewChanged);
             return;
         }
@@ -612,18 +695,35 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
             );
 
             if !matches.is_empty() {
+                let target_sub = if forward {
+                    matches[0]
+                } else {
+                    matches[matches.len() - 1]
+                };
+                let wrap = if (forward && idx < start_idx) || (!forward && idx > start_idx) {
+                    SearchWrap::Wrapped
+                } else {
+                    SearchWrap::Direct
+                };
+                let pos = count_search_match_position(
+                    ctx.state,
+                    &query_lower,
+                    hex_pattern.as_deref(),
+                    regex.as_ref(),
+                    filters,
+                    idx,
+                    target_sub,
+                );
                 ctx.view.navigation_history.push((
                     ActivePane::Disassembly,
                     NavigationTarget::Index(ctx.view.cursor_index),
                 ));
                 ctx.view.cursor_index = idx;
-                ctx.view.sub_cursor_index = if forward {
-                    matches[0]
-                } else {
-                    matches[matches.len() - 1]
-                };
+                ctx.view.sub_cursor_index = target_sub;
                 ctx.events
-                    .push(CoreEvent::StatusMessage(format!("Found '{query}'")));
+                    .push(CoreEvent::StatusMessage(format_search_found_message(
+                        &query, pos, wrap,
+                    )));
                 ctx.events.push(CoreEvent::ViewChanged);
                 return;
             }
@@ -643,6 +743,20 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
                     filters,
                 )
             {
+                let wrap = if (forward && idx < start_idx) || (!forward && idx > start_idx) {
+                    SearchWrap::Wrapped
+                } else {
+                    SearchWrap::Direct
+                };
+                let pos = count_search_match_position(
+                    ctx.state,
+                    &query_lower,
+                    hex_pattern.as_deref(),
+                    regex.as_ref(),
+                    filters,
+                    idx,
+                    0,
+                );
                 ctx.view.navigation_history.push((
                     ActivePane::Disassembly,
                     NavigationTarget::Index(ctx.view.cursor_index),
@@ -650,7 +764,9 @@ fn perform_search(ctx: &mut ActionContext<'_>, forward: bool) {
                 ctx.view.cursor_index = idx;
                 ctx.view.sub_cursor_index = 0;
                 ctx.events
-                    .push(CoreEvent::StatusMessage(format!("Found '{query}'")));
+                    .push(CoreEvent::StatusMessage(format_search_found_message(
+                        &query, pos, wrap,
+                    )));
                 ctx.events.push(CoreEvent::ViewChanged);
                 return;
             }
@@ -3188,6 +3304,91 @@ mod tests {
             )),
             "expected non-addressable status message in {:?}",
             ctx.events
+        );
+    }
+
+    #[test]
+    fn test_perform_search_reports_match_counts_and_wrap() {
+        let mut state = AppState::new();
+        // 4 bytes: LDA #$01, LDA #$02 -> wait: 0xEA (NOP), 0x60 (RTS), 0xEA (NOP), 0xEA (NOP)
+        state
+            .load_binary(Addr(0x1000), vec![0xEA, 0x60, 0xEA, 0xEA])
+            .expect("load 4-byte fixture");
+        state.block_types = vec![BlockType::Code; 4];
+        state.disassemble();
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Disassembly;
+        view.cursor_index = 0;
+        view.last_search_query = "nop".to_string();
+
+        // Forward from line 0 -> matches line 2 (2/3, not wrapped).
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+        handler
+            .handle_action(&AppAction::FindNext, &mut ctx)
+            .expect("FindNext 1 succeeds");
+        assert_eq!(view.cursor_index, 2);
+        assert!(
+            events.contains(&CoreEvent::StatusMessage("Found 'nop' (2/3)".to_string())),
+            "expected Found 'nop' (2/3), got: {events:?}"
+        );
+
+        // Forward from line 2 -> matches line 3 (3/3, not wrapped).
+        events.clear();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+        handler
+            .handle_action(&AppAction::FindNext, &mut ctx)
+            .expect("FindNext 2 succeeds");
+        assert_eq!(view.cursor_index, 3);
+        assert!(
+            events.contains(&CoreEvent::StatusMessage("Found 'nop' (3/3)".to_string())),
+            "expected Found 'nop' (3/3), got: {events:?}"
+        );
+
+        // Forward from line 3 -> wraps to line 0 (1/3, wrapped).
+        events.clear();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+        handler
+            .handle_action(&AppAction::FindNext, &mut ctx)
+            .expect("FindNext wrap succeeds");
+        assert_eq!(view.cursor_index, 0);
+        assert!(
+            events.contains(&CoreEvent::StatusMessage(
+                "Found 'nop' (1/3, wrapped)".to_string()
+            )),
+            "expected Found 'nop' (1/3, wrapped), got: {events:?}"
+        );
+
+        // Backward from line 0 -> wraps to line 3 (3/3, wrapped).
+        events.clear();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+        handler
+            .handle_action(&AppAction::FindPrevious, &mut ctx)
+            .expect("FindPrevious wrap succeeds");
+        assert_eq!(view.cursor_index, 3);
+        assert!(
+            events.contains(&CoreEvent::StatusMessage(
+                "Found 'nop' (3/3, wrapped)".to_string()
+            )),
+            "expected Found 'nop' (3/3, wrapped), got: {events:?}"
         );
     }
 }

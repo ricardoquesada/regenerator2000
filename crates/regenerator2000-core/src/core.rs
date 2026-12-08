@@ -894,8 +894,8 @@ mod tests {
 
         assert_eq!(core.view.cursor_index, 1);
         assert!(
-            events.contains(&CoreEvent::StatusMessage("Found '42'".to_string())),
-            "Expected Found '42' status message, got: {events:?}"
+            events.contains(&CoreEvent::StatusMessage("Found '42' (1/1)".to_string())),
+            "Expected Found '42' (1/1) status message, got: {events:?}"
         );
     }
 }
