@@ -13,7 +13,7 @@ use crate::disassembler::handlers;
 use crate::disassembler::symbols::{
     ScopeNameMap, SymbolicOutcome, arrow_target_address_for_opcode, compute_local_label_names,
     compute_scope_names, has_active_address_offset, label_name, referenced_address_for_opcode,
-    resolve_line_label, resolve_target_symbolic_outcome,
+    resolve_line_label, resolve_pre_label_name, resolve_target_symbolic_outcome,
 };
 use crate::disassembler::{
     DisassembledChunk, Disassembler, DisassemblyLine, DisassemblyLineKind, SPLITTER_MNEMONIC,
@@ -402,7 +402,7 @@ fn push_pre_label(
     phys_start: Addr,
     needs_base_reanchor: &mut bool,
 ) {
-    let Some(pre_label) = region.pre_label.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(pre_label) = resolve_pre_label_name(ctx.address_map, ctx.labels, region.id) else {
         return;
     };
     // If a prior relocated region left `needs_base_reanchor` set (because we transitioned
@@ -431,8 +431,8 @@ fn push_pre_label(
         *needs_base_reanchor = false;
     }
     let pre_comment = ctx
-        .pre_label_xrefs
-        .get(&region.id)
+        .cross_refs
+        .get(&Location::PreLabel(region.id))
         .filter(|refs| !refs.is_empty() && ctx.settings.max_xref_count > 0)
         .map(|refs| format_cross_references(refs, ctx.settings.max_xref_count))
         .unwrap_or_default();
@@ -1054,7 +1054,6 @@ mod tests {
         annotations.update(Location::Offset(2), |e| e.scope = Some(5));
 
         let cross_refs = BTreeMap::new();
-        let pre_label_xrefs = BTreeMap::new();
         let splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
 
@@ -1075,7 +1074,6 @@ mod tests {
                 settings: &settings,
                 annotations: &annotations,
                 cross_refs: &cross_refs,
-                pre_label_xrefs: &pre_label_xrefs,
                 collapsed_blocks: &[],
                 splitters: &splitters,
                 scope_ends: annotations.scope_ends_set(),
@@ -1240,14 +1238,12 @@ mod tests {
             }],
         );
 
-        let mut pre_label_xrefs = BTreeMap::new();
-        pre_label_xrefs.insert(
-            RegionId(1),
+        let annotations = AnnotationManager::default();
+        let mut cross_refs = BTreeMap::new();
+        cross_refs.insert(
+            Location::PreLabel(RegionId(1)),
             vec![XRef::new_with_offset(Addr(0x0801), 0, XRefKind::Offset)],
         );
-
-        let annotations = AnnotationManager::default();
-        let cross_refs = BTreeMap::new();
         let splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
         let settings = DocumentSettings {
@@ -1264,7 +1260,6 @@ mod tests {
             settings: &settings,
             annotations: &annotations,
             cross_refs: &cross_refs,
-            pre_label_xrefs: &pre_label_xrefs,
             collapsed_blocks: &[],
             splitters: &splitters,
             scope_ends: annotations.scope_ends_set(),
@@ -1386,9 +1381,11 @@ mod tests {
 
         let labels = BTreeMap::new();
         let annotations = AnnotationManager::default();
-        let cross_refs = BTreeMap::new();
-        let mut pre_label_xrefs = BTreeMap::new();
-        pre_label_xrefs.insert(RegionId(2), vec![XRef::new(Addr(0x0809), XRefKind::Read)]);
+        let mut cross_refs = BTreeMap::new();
+        cross_refs.insert(
+            Location::PreLabel(RegionId(2)),
+            vec![XRef::new(Addr(0x0809), XRefKind::Read)],
+        );
         let splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
         let settings = DocumentSettings {
@@ -1404,7 +1401,6 @@ mod tests {
             settings: &settings,
             annotations: &annotations,
             cross_refs: &cross_refs,
-            pre_label_xrefs: &pre_label_xrefs,
             collapsed_blocks: &[],
             splitters: &splitters,
             scope_ends: annotations.scope_ends_set(),

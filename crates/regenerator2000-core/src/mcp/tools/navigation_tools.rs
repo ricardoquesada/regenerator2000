@@ -123,11 +123,12 @@ fn jump_to_address_impl(
         addr,
         space: ExternalSpace::Base,
     } = resolved.location
-        && let Some(region) = app_state.address_map.find_pre_label_region(addr)
+        && let Some(region) = app_state.find_active_pre_label_region(addr)
     {
         let rid = region.id;
-        if navigation::resolve_jump_content_line_index_for_pre_label(app_state, rid).is_some() {
-            navigation::perform_jump_to_pre_label(app_state, view_state, rid);
+        let pre_loc = Location::PreLabel(rid);
+        if navigation::resolve_jump_content_line_index_at_location(app_state, pre_loc).is_some() {
+            navigation::perform_jump_to_location(app_state, view_state, pre_loc);
             return Ok(json!({
                 "content": [{
                     "type": "text",

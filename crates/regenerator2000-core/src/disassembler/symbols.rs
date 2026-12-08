@@ -21,7 +21,7 @@ use crate::disassembler::context::DisassemblyContext;
 use crate::disassembler::formatter::Formatter;
 use crate::state::{
     Addr, AddressMap, AnnotationManager, DocumentSettings, Label, LabelKind, LabelType, Location,
-    OffsetAddressing, OffsetParentheses, ResolutionTarget, SymbolicOffset, SymbolicOffsetBase,
+    OffsetAddressing, OffsetParentheses, RegionId, ResolutionTarget, SymbolicOffset,
 };
 use std::collections::BTreeMap;
 
@@ -105,6 +105,36 @@ pub fn resolve_label<'a>(
     })
 }
 
+/// Resolves the effective physical storage `PreLabel` name for `region_id`, preferring an
+/// explicit user [`AddressRegion::pre_label`](crate::state::AddressRegion::pre_label) or `User`
+/// label at [`Location::PreLabel`] over an analyzer-generated `Auto` entry.
+#[must_use]
+pub(crate) fn resolve_pre_label_name<'a>(
+    address_map: &'a AddressMap,
+    labels: &'a BTreeMap<Location, Vec<Label>>,
+    region_id: RegionId,
+) -> Option<&'a str> {
+    if let Some(region_labels) = labels.get(&Location::PreLabel(region_id)) {
+        if let Some(user_label) = region_labels.iter().find(|l| l.kind == LabelKind::User) {
+            return Some(user_label.name.as_str());
+        }
+        if let Some(fallback_user) = address_map
+            .region_by_id(region_id)
+            .and_then(|r| r.pre_label.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(fallback_user);
+        }
+        if let Some(first) = region_labels.first() {
+            return Some(first.name.as_str());
+        }
+    }
+    address_map
+        .region_by_id(region_id)
+        .and_then(|r| r.pre_label.as_deref())
+        .filter(|s| !s.is_empty())
+}
+
 /// Resolves the symbol name for `location` across local labels, prefixes, and lexical scopes.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
@@ -124,6 +154,9 @@ pub fn resolve_label_name(
             .offset_to_addr(off)
             .unwrap_or_else(|| address_map.physical_addr(off)),
         Location::External { addr, .. } => addr,
+        Location::PreLabel(rid) => {
+            return resolve_pre_label_name(address_map, labels, rid).map(str::to_string);
+        }
     };
 
     // 1. Check formatter-generated local label names (for example, `l00`).
@@ -382,7 +415,7 @@ pub(crate) struct ResolvedTargetOutput {
 }
 
 /// Resolves the target location, active [`SymbolicOffset`], and ambiguity state for `resolution`
-/// across `Location`, `PreLabel`, and `Ambiguous` without formatting strings.
+/// across `Location` (including `Location::PreLabel`) and `Ambiguous` without formatting strings.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_target_symbolic_outcome(
@@ -424,16 +457,15 @@ pub(crate) fn resolve_target_symbolic_outcome(
                 )
             });
             SymbolicOutcome {
-                effective_loc: Some(eff_loc),
+                effective_loc: if matches!(eff_loc, Location::PreLabel(_)) {
+                    None
+                } else {
+                    Some(eff_loc)
+                },
                 sym,
                 is_ambiguous_without_override: false,
             }
         }
-        ResolutionTarget::PreLabel(_) => SymbolicOutcome {
-            effective_loc: None,
-            sym: tier1,
-            is_ambiguous_without_override: false,
-        },
         ResolutionTarget::Ambiguous(_) => SymbolicOutcome {
             effective_loc: None,
             sym: tier1,
@@ -510,11 +542,6 @@ pub(crate) fn resolve_target_symbol(
                 parens,
                 format_base_hex,
             ),
-            ResolutionTarget::PreLabel(rid) => address_map
-                .region_by_id(rid)
-                .and_then(|r| r.pre_label.as_deref())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
             ResolutionTarget::Ambiguous(_) => None,
         }
     };
@@ -547,38 +574,26 @@ pub(crate) fn format_symbolic_offset_expr(
     parens: OffsetParentheses,
     format_base_hex: impl FnOnce(Addr) -> String,
 ) -> String {
-    let base_name = match sym.base {
-        SymbolicOffsetBase::Location(base_loc) => {
-            (!has_active_address_offset(base_loc, labels, annotations, address_map))
-                .then(|| {
-                    resolve_label_name(
-                        base_loc,
-                        labels,
-                        address_map,
-                        settings,
-                        local_label_names,
-                        label_scope_names,
-                        current_scope_name,
-                        scope_separator,
-                        local_prefix,
-                    )
-                })
-                .flatten()
-                .unwrap_or_else(|| {
-                    let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
-                    format_base_hex(base_addr)
-                })
-        }
-        SymbolicOffsetBase::PreLabel(rid) => address_map
-            .region_by_id(rid)
-            .and_then(|r| r.pre_label.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
-                format_base_hex(base_addr)
-            }),
-    };
+    let base_loc = sym.base.to_location();
+    let base_name = (!has_active_address_offset(base_loc, labels, annotations, address_map))
+        .then(|| {
+            resolve_label_name(
+                base_loc,
+                labels,
+                address_map,
+                settings,
+                local_label_names,
+                label_scope_names,
+                current_scope_name,
+                scope_separator,
+                local_prefix,
+            )
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
+            format_base_hex(base_addr)
+        });
     sym.format_expression(&base_name, parens)
 }
 
@@ -929,6 +944,7 @@ pub fn label_name(
             .offset_to_addr(off)
             .unwrap_or_else(|| address_map.physical_addr(off)),
         Location::External { addr, .. } => addr,
+        Location::PreLabel(rid) => address_map.location_to_addr(Location::PreLabel(rid))?,
     };
     let v = labels.get(&location)?;
     let l = resolve_label(v, addr.0, settings)?;
@@ -1019,7 +1035,7 @@ pub fn referenced_address_for_opcode(opcode: &Opcode, bytes: &[u8], address: Add
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ExternalSpace, OffsetRadix};
+    use crate::state::{ExternalSpace, OffsetRadix, SymbolicOffsetBase};
 
     fn loc_compat(addr: Addr, map: &AddressMap, len: usize) -> Location {
         map.addr_to_location_fallback(addr, len)
@@ -1809,7 +1825,6 @@ mod tests {
             ..Default::default()
         };
         let empty_xrefs = BTreeMap::new();
-        let empty_pre_xrefs = BTreeMap::new();
         let empty_splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
         let ctx = DisassemblyContext {
@@ -1820,7 +1835,6 @@ mod tests {
             settings: &settings,
             annotations: &annotations,
             cross_refs: &empty_xrefs,
-            pre_label_xrefs: &empty_pre_xrefs,
             collapsed_blocks: &[],
             splitters: &empty_splitters,
             scope_ends: annotations.scope_ends_set(),

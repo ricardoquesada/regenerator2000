@@ -151,7 +151,8 @@ impl Widget for BookmarksDialog {
                         Location::External {
                             space: ExternalSpace::Base,
                             ..
-                        } => String::new(),
+                        }
+                        | Location::PreLabel(_) => String::new(),
                     };
 
                     ListItem::new(format!("${addr:04X}{space_tag} - {display_name}{label}"))

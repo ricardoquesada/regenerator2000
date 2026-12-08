@@ -143,8 +143,6 @@ pub struct AppState {
     pub annotations: AnnotationManager,
     /// Cross-reference map from target [`Location`] to typed [`XRef`]s.
     pub cross_refs: BTreeMap<Location, Vec<XRef>>,
-    /// Physical storage `PreLabel` cross-references keyed by [`RegionId`].
-    pub pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
 
     // Enums State
     /// Project-local enum definitions keyed by enum name.
@@ -270,7 +268,6 @@ impl AppState {
             settings: DocumentSettings::default(),
             annotations: AnnotationManager::default(),
             cross_refs: BTreeMap::new(),
-            pre_label_xrefs: BTreeMap::new(),
             enums: BTreeMap::new(),
             user_global_enums: BTreeMap::new(),
             builtin_enums: BTreeMap::new(),
@@ -364,10 +361,7 @@ impl AppState {
     /// Resolves a [`Location`] back to its 16-bit 6502 [`Addr`] if addressable.
     #[must_use]
     pub fn location_to_addr(&self, location: Location) -> Option<Addr> {
-        match location {
-            Location::Offset(off) => self.address_map.offset_to_addr(off),
-            Location::External { addr, .. } => Some(addr),
-        }
+        self.address_map.location_to_addr(location)
     }
 
     /// Reloads platform system labels, comments, and excluded addresses for [`DocumentSettings::system`].
@@ -410,7 +404,8 @@ impl AppState {
                 Location::External {
                     space: ExternalSpace::Isolated(_),
                     ..
-                } => {}
+                }
+                | Location::PreLabel(_) => {}
             }
         }
 
@@ -485,15 +480,12 @@ impl AppState {
         let result = analyzer::analyze(self);
         let old_labels = self.labels.clone();
         let old_cross_refs = self.cross_refs.clone();
-        let old_pre_label_xrefs = self.pre_label_xrefs.clone();
 
         let command = Command::SetAnalysisData {
             labels: result.labels,
             cross_refs: result.cross_refs,
-            pre_label_xrefs: result.pre_label_xrefs,
             old_labels,
             old_cross_refs,
-            old_pre_label_xrefs,
         };
         command.apply(self);
         self.disassemble();
@@ -518,15 +510,12 @@ impl AppState {
     pub fn apply_block_command_with_analysis(&mut self, block_cmd: Command) {
         let old_labels = self.labels.clone();
         let old_cross_refs = self.cross_refs.clone();
-        let old_pre_label_xrefs = self.pre_label_xrefs.clone();
         block_cmd.apply(self);
         let analysis_cmd = Command::SetAnalysisData {
             labels: self.labels.clone(),
             cross_refs: self.cross_refs.clone(),
-            pre_label_xrefs: self.pre_label_xrefs.clone(),
             old_labels,
             old_cross_refs,
-            old_pre_label_xrefs,
         };
         self.disassemble();
         self.push_command(Command::Batch(vec![analysis_cmd, block_cmd]));
@@ -787,10 +776,8 @@ impl AppState {
         let command = Command::SetAnalysisData {
             labels: new_labels,
             cross_refs: BTreeMap::new(),
-            pre_label_xrefs: BTreeMap::new(),
             old_labels: self.labels.clone(),
             old_cross_refs: self.cross_refs.clone(),
-            old_pre_label_xrefs: self.pre_label_xrefs.clone(),
         };
         command.apply(self);
         self.push_command(command);
@@ -826,6 +813,9 @@ impl AppState {
     /// Returns the canonical [`Location`] for `line`, preserving region and isolated-external identity.
     #[must_use]
     pub fn line_location(&self, line: &DisassemblyLine) -> Location {
+        if let DisassemblyLineKind::PreLabel(rid) = line.kind {
+            return Location::PreLabel(rid);
+        }
         if let Some(off) = line.file_offset {
             return Location::Offset(off);
         }
@@ -1332,8 +1322,7 @@ impl AppState {
         }
 
         let exists_in_pre_labels = self.address_map.regions().iter().any(|r| {
-            r.pre_label
-                .as_deref()
+            self.effective_pre_label(r.id)
                 .is_some_and(|pl| pl == normalized || pl == trimmed)
         });
         if exists_in_pre_labels {
@@ -1479,6 +1468,41 @@ impl AppState {
         }
     }
 
+    /// Returns the effective physical storage `PreLabel` name for `region_id`, preferring an
+    /// explicit user [`AddressRegion::pre_label`] over an analyzer-generated
+    /// `LabelKind::Auto` entry at [`Location::PreLabel`].
+    #[must_use]
+    pub fn effective_pre_label(&self, region_id: RegionId) -> Option<&str> {
+        symbols::resolve_pre_label_name(&self.address_map, &self.labels, region_id)
+    }
+
+    /// Synchronizes any explicit user [`AddressRegion::pre_label`] values into
+    /// `self.labels[Location::PreLabel(region.id)]`.
+    pub(crate) fn sync_all_region_pre_labels_into_labels(&mut self) {
+        for region in self.address_map.regions() {
+            if let Some(name) = region.pre_label.as_deref().filter(|s| !s.is_empty()) {
+                self.labels.insert(
+                    Location::PreLabel(region.id),
+                    vec![Label {
+                        name: name.to_string(),
+                        label_type: LabelType::UserDefined,
+                        kind: LabelKind::User,
+                    }],
+                );
+            }
+        }
+    }
+
+    /// Returns the first [`AddressRegion`] whose physical storage `PreLabel` (user or
+    /// auto-generated) sits at `addr` (without 16-bit wraparound past `$FFFF`), if any.
+    #[must_use]
+    pub fn find_active_pre_label_region(&self, addr: Addr) -> Option<&AddressRegion> {
+        self.address_map.regions().iter().find(|r| {
+            self.effective_pre_label(r.id).is_some()
+                && self.address_map.checked_physical_addr(r.file_start) == Some(addr)
+        })
+    }
+
     /// Normalizes and validates an optional [`AddressRegion::pre_label`].
     ///
     /// Empty or whitespace-only inputs normalize to `Ok(None)`.
@@ -1510,17 +1534,17 @@ impl AppState {
                 "Invalid pre-label name '{trimmed}' (must start with a letter or '_' and contain only ASCII letters, digits, or '_')"
             )));
         }
-        if self.labels.values().flatten().any(|l| l.name == trimmed) {
+        if self.labels.iter().any(|(&loc, label_vec)| {
+            exclude_region_id.is_none_or(|id| loc != Location::PreLabel(id))
+                && label_vec.iter().any(|l| l.name == trimmed)
+        }) {
             return Err(AddressMapError::InvalidPreLabel(format!(
                 "Pre-label '{trimmed}' collides with an existing label"
             )));
         }
-        if self
-            .address_map
-            .regions()
-            .iter()
-            .any(|r| Some(r.id) != exclude_region_id && r.pre_label.as_deref() == Some(trimmed))
-        {
+        if self.address_map.regions().iter().any(|r| {
+            Some(r.id) != exclude_region_id && self.effective_pre_label(r.id) == Some(trimmed)
+        }) {
             return Err(AddressMapError::InvalidPreLabel(format!(
                 "Pre-label '{trimmed}' collides with another region pre-label"
             )));
@@ -1674,7 +1698,7 @@ impl AppState {
                 .address_map
                 .regions()
                 .iter()
-                .any(|r| r.pre_label.as_deref() == Some(name))
+                .any(|r| self.effective_pre_label(r.id) == Some(name))
     }
 
     fn default_scope_label_name(&self, start_off: usize, start_addr: Addr) -> String {
@@ -1749,7 +1773,7 @@ impl AppState {
         );
 
         let prune_flags = RegionPruneFlags {
-            pre_label: old.pre_label.is_some() && region.pre_label.is_none(),
+            pre_label: old.supports_pre_label() && !region.supports_pre_label(),
             target_pin: region.kind == RegionKind::NonAddressable
                 || (!old.disallow_inward && region.disallow_inward),
             isolated: region.kind == RegionKind::NonAddressable && old.disallow_outward,
@@ -2166,28 +2190,30 @@ impl AppState {
             flags.isolated && self.labels.keys().any(|loc| loc.is_isolated_in(id));
         let has_isolated_xrefs =
             flags.isolated && self.cross_refs.keys().any(|loc| loc.is_isolated_in(id));
-        let has_pre_xrefs = flags.pre_label && self.pre_label_xrefs.contains_key(&id);
+        let pre_loc = Location::PreLabel(id);
+        let has_pre_xrefs = flags.pre_label
+            && (self.labels.contains_key(&pre_loc) || self.cross_refs.contains_key(&pre_loc));
         if has_isolated_labels || has_isolated_xrefs || has_pre_xrefs {
             let mut pruned_labels = self.labels.clone();
             if flags.isolated {
                 pruned_labels.retain(|loc, _| !loc.is_isolated_in(id));
             }
+            if flags.pre_label {
+                pruned_labels.remove(&pre_loc);
+            }
             let mut pruned_xrefs = self.cross_refs.clone();
             if flags.isolated {
                 pruned_xrefs.retain(|loc, _| !loc.is_isolated_in(id));
             }
-            let mut pruned_pre = self.pre_label_xrefs.clone();
             if flags.pre_label {
-                pruned_pre.remove(&id);
+                pruned_xrefs.remove(&pre_loc);
             }
 
             cmds.push(Command::SetAnalysisData {
                 labels: pruned_labels,
                 cross_refs: pruned_xrefs,
-                pre_label_xrefs: pruned_pre,
                 old_labels: self.labels.clone(),
                 old_cross_refs: self.cross_refs.clone(),
-                old_pre_label_xrefs: self.pre_label_xrefs.clone(),
             });
         }
 
@@ -2927,6 +2953,7 @@ impl AppState {
                 space: ExternalSpace::Base,
                 ..
             } => None,
+            Location::PreLabel(rid) => self.address_map.region_by_id(rid),
         }
     }
 
@@ -2947,8 +2974,9 @@ impl AppState {
                         pinned,
                         self.raw_data.len(),
                     ) {
-                        ResolutionTarget::Location(loc) => Ok(SymbolicOffsetBase::Location(loc)),
-                        ResolutionTarget::PreLabel(rid) => Ok(SymbolicOffsetBase::PreLabel(rid)),
+                        ResolutionTarget::Location(loc) => {
+                            Ok(SymbolicOffsetBase::from_location(loc))
+                        }
                         ResolutionTarget::Ambiguous(_) => Err(format!(
                             "Ambiguous base address '${:04X}' matches multiple regions",
                             addr.0
@@ -2969,7 +2997,8 @@ impl AppState {
                 Location::External {
                     space: ExternalSpace::Base,
                     ..
-                } => {}
+                }
+                | Location::PreLabel(_) => {}
             }
         }
         let candidates = self
@@ -3080,7 +3109,7 @@ impl AppState {
 
         // 4. Region `PreLabel` storage symbols.
         for region in self.address_map.regions() {
-            if region.pre_label.as_deref() == Some(trimmed) {
+            if self.effective_pre_label(region.id) == Some(trimmed) {
                 return Ok((
                     SymbolicOffsetBase::PreLabel(region.id),
                     self.address_map.physical_addr(region.file_start),
@@ -3111,7 +3140,8 @@ impl AppState {
                 Location::External {
                     space: ExternalSpace::Base,
                     ..
-                } => false,
+                }
+                | Location::PreLabel(_) => false,
             });
             for label in label_vec {
                 let matches_name = label.name == trimmed
@@ -3153,7 +3183,7 @@ impl AppState {
                 }
                 best_match = Some((rank, same_region, loc, addr));
                 if rank == 0 && same_region {
-                    return Ok((SymbolicOffsetBase::Location(loc), addr));
+                    return Ok((SymbolicOffsetBase::from_location(loc), addr));
                 }
             }
         }
@@ -3162,7 +3192,7 @@ impl AppState {
         let final_best = self.resolve_unreferenced_system_base(trimmed, reduced_best);
 
         final_best
-            .map(|(_, loc, addr)| (SymbolicOffsetBase::Location(loc), addr))
+            .map(|(_, loc, addr)| (SymbolicOffsetBase::from_location(loc), addr))
             .ok_or_else(|| format!("Unknown base symbol '{trimmed}'"))
     }
 
@@ -3545,22 +3575,22 @@ impl AppState {
                 .address_map
                 .region_by_id(rid)
                 .and_then(|r| {
-                    r.pre_label.clone().or_else(|| {
-                        let addr = self.address_map.physical_addr(r.file_start);
-                        Some(if addressing.is_zero_page() && addr.0 <= 0x00FF {
-                            formatter.format_byte(addr.0 as u8)
-                        } else {
-                            formatter.format_address(addr)
+                    self.effective_pre_label(r.id)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let addr = self.address_map.physical_addr(r.file_start);
+                            Some(if addressing.is_zero_page() && addr.0 <= 0x00FF {
+                                formatter.format_byte(addr.0 as u8)
+                            } else {
+                                formatter.format_address(addr)
+                            })
                         })
-                    })
                 })
                 .unwrap_or_else(|| formatter.format_address(Addr::ZERO));
             return sym.format_expression(&name, OffsetParentheses::Bare);
         }
 
-        let SymbolicOffsetBase::Location(base_loc) = sym.base else {
-            unreachable!()
-        };
+        let base_loc = sym.base.to_location();
         let supports_scopes = formatter.supports_scopes();
 
         let scope_header_name = |s_off: usize| -> Option<String> {
@@ -3627,6 +3657,7 @@ impl AppState {
                 let is_base_space = match base_loc {
                     Location::Offset(off) => self.address_map.region_at_offset(off).is_none(),
                     Location::External { space, .. } => space == ExternalSpace::Base,
+                    Location::PreLabel(_) => false,
                 };
                 is_base_space
                     .then(|| {
@@ -3689,7 +3720,7 @@ impl AppState {
                 self.raw_data.len(),
             ) {
                 ResolutionTarget::Location(loc) => Some(loc),
-                ResolutionTarget::PreLabel(_) | ResolutionTarget::Ambiguous(_) => None,
+                ResolutionTarget::Ambiguous(_) => None,
             };
         }
         let candidates = self
@@ -3723,7 +3754,8 @@ impl AppState {
             Location::External {
                 space: ExternalSpace::Isolated(_),
                 ..
-            } => None,
+            }
+            | Location::PreLabel(_) => None,
         };
         if let Some(addr) = base_addr
             && !self.excluded_addresses.contains(&addr)
@@ -3886,8 +3918,8 @@ impl AppState {
                     .regions()
                     .iter()
                     .find(|r| {
-                        r.pre_label.is_some()
-                            && self.address_map.physical_addr(r.file_start) == cand
+                        self.effective_pre_label(r.id).is_some()
+                            && self.address_map.checked_physical_addr(r.file_start) == Some(cand)
                     })
                     .map(|r| SymbolicOffset {
                         base: SymbolicOffsetBase::PreLabel(r.id),
@@ -3924,7 +3956,8 @@ impl AppState {
                 Location::External {
                     space: ExternalSpace::Base,
                     ..
-                } => false,
+                }
+                | Location::PreLabel(_) => false,
             }
         };
 
@@ -3942,7 +3975,8 @@ impl AppState {
                     Location::External {
                         space: ExternalSpace::Isolated(_),
                         ..
-                    } => false,
+                    }
+                    | Location::PreLabel(_) => false,
                     Location::Offset(off) => self
                         .address_map
                         .region_at_offset(off)
@@ -3990,7 +4024,8 @@ impl AppState {
                             Location::External {
                                 space: ExternalSpace::Isolated(_),
                                 ..
-                            } => false,
+                            }
+                            | Location::PreLabel(_) => false,
                         };
                         (is_base_loc
                             && (!addressing.is_zero_page() || cand.0 <= 0x00FF)
@@ -4009,8 +4044,12 @@ impl AppState {
                 self.address_map
                     .regions()
                     .iter()
-                    .filter(|r| r.pre_label.is_some())
-                    .map(|r| (self.address_map.physical_addr(r.file_start), r.id))
+                    .filter(|r| self.effective_pre_label(r.id).is_some())
+                    .filter_map(|r| {
+                        self.address_map
+                            .checked_physical_addr(r.file_start)
+                            .map(|phys| (phys, r.id))
+                    })
                     .filter(|&(cand, _)| {
                         cand < effective_addr
                             && effective_addr.0 - cand.0 <= 0x0400
@@ -4112,6 +4151,7 @@ impl AppState {
                 let is_base_space = match base_loc {
                     Location::Offset(off) => self.address_map.region_at_offset(off).is_none(),
                     Location::External { space, .. } => space == ExternalSpace::Base,
+                    Location::PreLabel(_) => false,
                 };
                 if is_base_space
                     && let Some(base_addr) = self.location_to_addr(base_loc)
@@ -7515,8 +7555,8 @@ mod tests {
                 label_type: LabelType::UserDefined,
             }],
         );
-        state.pre_label_xrefs.insert(
-            RegionId(3),
+        state.cross_refs.insert(
+            Location::PreLabel(RegionId(3)),
             vec![XRef::new_with_offset(Addr(0x03E0), 0, XRefKind::Read)],
         );
 
@@ -7527,7 +7567,11 @@ mod tests {
         state.push_command(remove_cmd);
 
         assert!(!state.labels.contains_key(&iso_loc));
-        assert!(!state.pre_label_xrefs.contains_key(&RegionId(3)));
+        assert!(
+            !state
+                .cross_refs
+                .contains_key(&Location::PreLabel(RegionId(3)))
+        );
         assert!(
             state
                 .labels
@@ -7538,7 +7582,11 @@ mod tests {
 
         state.undo_last_command();
         assert!(state.labels.contains_key(&iso_loc));
-        assert!(state.pre_label_xrefs.contains_key(&RegionId(3)));
+        assert!(
+            state
+                .cross_refs
+                .contains_key(&Location::PreLabel(RegionId(3)))
+        );
         assert!(
             !state.labels.contains_key(&screen_loc),
             "undoing remove R3 must strip Base Space $0400 system label again"
@@ -8597,5 +8645,141 @@ mod tests {
             .position(|l| l.file_offset == Some(20))
             .expect("JMP line at offset 20");
         assert_eq!(state.scope_for_disassembly_index(jmp_idx), Some(16));
+    }
+
+    #[test]
+    fn test_wrapped_physical_pre_label_rejected_by_find_active_and_location_to_addr() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0xFFF0), vec![0xEA; 20])
+            .expect("load wrapped binary");
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 16,
+                file_end: 20,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: Some("wrapped_pre".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add wrapped region")
+            .apply(&mut state);
+
+        assert!(
+            state.find_active_pre_label_region(Addr(0x0000)).is_none(),
+            "find_active_pre_label_region must ignore wrapped physical region start"
+        );
+        assert_eq!(
+            state.location_to_addr(Location::PreLabel(RegionId(1))),
+            None,
+            "location_to_addr(PreLabel) must return None when physical start wraps >= 0x10000"
+        );
+    }
+
+    #[test]
+    fn test_convert_relocated_to_non_addressable_prunes_pre_label_and_undo_restores() {
+        let mut state = AppState::new();
+        // 0..3 ($0801): JMP $0805 (references physical start of R1)
+        // 3    ($0804): RTS
+        // 4..6 (R1, relocated @ $0334, physical start $0805): RTS, NOP
+        state
+            .load_binary(Addr(0x0801), vec![0x4C, 0x05, 0x08, 0x60, 0x60, 0xEA])
+            .expect("load binary");
+        state.settings.auto_analyze = true;
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+
+        let add_cmd = state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("reloc".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("create add region command");
+        state.apply_command_with_analysis(add_cmd);
+
+        let sym = SymbolicOffset {
+            base: SymbolicOffsetBase::PreLabel(RegionId(1)),
+            offset: 1,
+            radix: OffsetRadix::Decimal,
+        };
+        state.annotations.update(Location::Offset(0), |e| {
+            e.operand_offset = Some(sym);
+        });
+
+        assert!(
+            state.labels.contains_key(&Location::PreLabel(RegionId(1))),
+            "auto pre-label must be populated before NonAddressable conversion"
+        );
+        assert!(
+            state
+                .cross_refs
+                .contains_key(&Location::PreLabel(RegionId(1))),
+            "PreLabel cross_refs must be populated before NonAddressable conversion"
+        );
+
+        let update_cmd = state
+            .create_update_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 6,
+                kind: RegionKind::NonAddressable,
+                name: Some("pad".to_string()),
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("create update region command");
+        state.apply_command_with_analysis(update_cmd);
+
+        assert!(
+            !state.labels.contains_key(&Location::PreLabel(RegionId(1))),
+            "converting Relocated -> NonAddressable must prune labels[PreLabel(R1)]"
+        );
+        assert!(
+            !state
+                .cross_refs
+                .contains_key(&Location::PreLabel(RegionId(1))),
+            "converting Relocated -> NonAddressable must prune cross_refs[PreLabel(R1)]"
+        );
+        assert!(
+            state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.operand_offset.as_ref())
+                .is_none(),
+            "converting Relocated -> NonAddressable must prune SymbolicOffset targeting PreLabel(R1)"
+        );
+
+        state.undo_last_command();
+
+        assert!(
+            state.labels.contains_key(&Location::PreLabel(RegionId(1))),
+            "Undo of NonAddressable conversion must restore labels[PreLabel(R1)]"
+        );
+        assert!(
+            state
+                .cross_refs
+                .contains_key(&Location::PreLabel(RegionId(1))),
+            "Undo of NonAddressable conversion must restore cross_refs[PreLabel(R1)]"
+        );
+        assert_eq!(
+            state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.operand_offset.as_ref()),
+            Some(&sym),
+            "Undo of NonAddressable conversion must restore SymbolicOffset targeting PreLabel(R1)"
+        );
     }
 }

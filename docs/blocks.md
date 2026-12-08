@@ -542,6 +542,6 @@ When you press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**), the dialog pro
 
 ### Region Options & Disambiguation
 
-- **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Press ++l++ on the region's opening directive line (or pre-label banner) to set or clear it.
+- **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Relocated regions automatically receive an auto-generated Pre-Label (with cross-references) whenever external code or data references their physical start address. Press ++l++ on the Pre-Label or opening directive line to set a custom name, or clear it to revert to the auto-generated label while still referenced.
 - **Isolate (Disallow Inward & Outward):** Enables both `disallow_inward` and `disallow_outward`. External references stay in a separate namespace so host labels do not collide with secondary-CPU code (like 1541 drive firmware). Set these flags separately via `.dis65` or MCP.
 - **Target Region Pin:** When two overlays share a runtime address, pin a call or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`). Flow analysis, labels, and cross-references then resolve deterministically.

@@ -812,8 +812,6 @@ mod tests {
     static EMPTY_LABELS: LazyLock<BTreeMap<Location, Vec<Label>>> = LazyLock::new(BTreeMap::new);
     static EMPTY_SPLITTERS: LazyLock<BTreeSet<Location>> = LazyLock::new(BTreeSet::new);
     static EMPTY_ENUMS: LazyLock<BTreeMap<String, EnumDefinition>> = LazyLock::new(BTreeMap::new);
-    static EMPTY_PRE_XREFS: LazyLock<BTreeMap<RegionId, Vec<XRef>>> = LazyLock::new(BTreeMap::new);
-
     fn make_fill_ctx<'a>(
         data: &'a [u8],
         block_types: &'a [BlockType],
@@ -851,7 +849,6 @@ mod tests {
             settings: settings_box,
             annotations: annotations_box,
             cross_refs,
-            pre_label_xrefs: &EMPTY_PRE_XREFS,
             collapsed_blocks: &[],
             splitters: &EMPTY_SPLITTERS,
             scope_ends: annotations_box.scope_ends_set(),

@@ -58,6 +58,7 @@ pub enum ExternalSpace {
 /// - `Location::Offset(off)` -> `"@{off:04x}"` (e.g. `"@0fff"`)
 /// - `Location::External { addr, space: ExternalSpace::Base }` -> `"${addr:04x}"` (e.g. `"$d020"`)
 /// - `Location::External { addr, space: ExternalSpace::Isolated(rid) }` -> `"R{rid}:{addr:04x}"` (e.g. `"R3:1800"`)
+/// - `Location::PreLabel(rid)` -> `"P{rid}"` (e.g. `"P1"`, in-memory unified key for region physical pre-labels)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Location {
     /// Byte offset within `AppState::raw_data` (invariant to origin and region edits).
@@ -69,6 +70,12 @@ pub enum Location {
         /// External namespace owning this address.
         space: ExternalSpace,
     },
+    /// Physical storage `PreLabel` slot emitted immediately before a region's pseudo-PC directive
+    /// (`base_origin + file_start`, non-wrapping).
+    ///
+    /// Unified in memory inside `AppState::labels` and `AppState::cross_refs`; projected to/from
+    /// [`AddressRegion::pre_label`] at `.regen2000proj` v2 save/load boundaries.
+    PreLabel(RegionId),
 }
 
 impl Location {
@@ -95,7 +102,16 @@ impl Location {
     pub const fn offset(self) -> Option<usize> {
         match self {
             Self::Offset(off) => Some(off),
-            Self::External { .. } => None,
+            Self::External { .. } | Self::PreLabel(_) => None,
+        }
+    }
+
+    /// Returns the owning [`RegionId`] when this location is [`Location::PreLabel`].
+    #[must_use]
+    pub const fn pre_label_region(self) -> Option<RegionId> {
+        match self {
+            Self::PreLabel(rid) => Some(rid),
+            Self::Offset(_) | Self::External { .. } => None,
         }
     }
 
@@ -124,6 +140,7 @@ impl Display for Location {
                 addr,
                 space: ExternalSpace::Isolated(rid),
             } => write!(f, "R{}:{:04x}", rid.0, addr.0),
+            Self::PreLabel(rid) => write!(f, "P{}", rid.0),
         }
     }
 }
@@ -131,18 +148,18 @@ impl Display for Location {
 /// Error returned when parsing a serialized [`Location`] key fails.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[must_use]
-#[error("Invalid location key '{0}' (expected '@<hex>', '$<hex4>', or 'R<id>:<hex4>')")]
+#[error("Invalid location key '{0}' (expected '@<hex>', '$<hex4>', 'R<id>:<hex4>', or 'P<id>')")]
 pub struct ParseLocationError(pub String);
 
 impl FromStr for Location {
     type Err = ParseLocationError;
 
-    /// Maps a serialized key (`"@xxxx"`, `"$xxxx"`, or `"R<id>:<hex4>"`) into a [`Location`].
+    /// Maps a serialized key (`"@xxxx"`, `"$xxxx"`, `"R<id>:<hex4>"`, or `"P<id>"`) into a [`Location`].
     ///
     /// # Errors
     ///
-    /// Returns [`ParseLocationError`] when `s` does not match `"@<hex>"`, `"$<hex4>"`, or
-    /// `"R<id>:<hex4>"` (with a positive region ID `>= 1`).
+    /// Returns [`ParseLocationError`] when `s` does not match `"@<hex>"`, `"$<hex4>"`,
+    /// `"R<id>:<hex4>"`, or `"P<id>"` (with a positive region ID `>= 1`).
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if let Some(hex) = s.strip_prefix('@') {
             if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -190,6 +207,19 @@ impl FromStr for Location {
             });
         }
 
+        if let Some(id_str) = s.strip_prefix('P') {
+            if id_str.is_empty() || !id_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ParseLocationError(s.to_string()));
+            }
+            let id: u32 = id_str
+                .parse()
+                .map_err(|_| ParseLocationError(s.to_string()))?;
+            if id == 0 {
+                return Err(ParseLocationError(s.to_string()));
+            }
+            return Ok(Self::PreLabel(RegionId(id)));
+        }
+
         Err(ParseLocationError(s.to_string()))
     }
 }
@@ -214,7 +244,7 @@ impl<'de> Deserialize<'de> for Location {
             type Value = Location;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a location key ('@xxxx', '$xxxx', or 'R<id>:xxxx')")
+                formatter.write_str("a location key ('@xxxx', '$xxxx', 'R<id>:xxxx', or 'P<id>')")
             }
 
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
@@ -334,15 +364,21 @@ impl AddressRegion {
             RegionKind::NonAddressable => None,
         }
     }
+
+    /// Returns `true` when this region supports a physical storage `PreLabel` — either via an
+    /// explicit user-defined `pre_label` or implicitly because it is [`RegionKind::Relocated`].
+    #[must_use]
+    pub fn supports_pre_label(&self) -> bool {
+        self.pre_label.as_deref().is_some_and(|s| !s.is_empty())
+            || matches!(self.kind, RegionKind::Relocated { .. })
+    }
 }
 
 /// Result of resolving a 16-bit operand target through [`AddressMap::resolve_target`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolutionTarget {
-    /// Unambiguous internal byte offset or scoped external address.
+    /// Unambiguous byte offset, scoped external address, or physical `PreLabel` location.
     Location(Location),
-    /// Reference targets the physical storage `PreLabel` of [`RegionId`] (for example, a copy loop).
-    PreLabel(RegionId),
     /// Multiple non-isolated spaces claim `target_addr` and no [`TargetSpace`] pin is set.
     Ambiguous(Vec<TargetSpace>),
 }
@@ -440,7 +476,7 @@ pub enum AddressMapError {
 /// assert_eq!(map.offset_to_addr(0x0010), Some(Addr(0x0334)));
 /// assert_eq!(
 ///     map.resolve_target(Some(0x0000), Addr(0x0811), None, 0x0030),
-///     ResolutionTarget::PreLabel(RegionId(1))
+///     ResolutionTarget::Location(Location::PreLabel(RegionId(1)))
 /// );
 /// assert_eq!(
 ///     map.resolve_target(Some(0x0012), Addr(0x0334), None, 0x0030),
@@ -624,6 +660,18 @@ impl AddressMap {
         self.base_origin.wrapping_add(offset as u16)
     }
 
+    /// Computes the physical storage [`Addr`] (`base_origin + offset`) without 16-bit
+    /// wraparound past `$FFFF`, returning `None` if `offset` overflows the address space.
+    #[must_use]
+    pub const fn checked_physical_addr(&self, offset: usize) -> Option<Addr> {
+        let max_offset = (u16::MAX - self.base_origin.0) as usize;
+        if offset <= max_offset {
+            Some(Addr(self.base_origin.0 + offset as u16))
+        } else {
+            None
+        }
+    }
+
     /// Maps `offset` to its effective 16-bit [`Addr`] (`O(log R)`), returning `None` when
     /// `offset` falls inside a [`RegionKind::NonAddressable`] region.
     #[must_use]
@@ -646,13 +694,19 @@ impl AddressMap {
         }
     }
 
-    /// Maps a [`Location`] to its 16-bit runtime [`Addr`], returning `None` if `loc` points into a
-    /// [`RegionKind::NonAddressable`] region.
+    /// Maps a [`Location`] to its 16-bit runtime [`Addr`] (or physical storage [`Addr`] for
+    /// [`Location::PreLabel`]), returning `None` if `loc` points into a
+    /// [`RegionKind::NonAddressable`] region, references a missing/unsupported `PreLabel`, or
+    /// wraps past `$FFFF`.
     #[must_use]
     pub fn location_to_addr(&self, loc: Location) -> Option<Addr> {
         match loc {
             Location::Offset(off) => self.offset_to_addr(off),
             Location::External { addr, .. } => Some(addr),
+            Location::PreLabel(rid) => self
+                .region_by_id(rid)
+                .filter(|r| r.supports_pre_label())
+                .and_then(|r| self.checked_physical_addr(r.file_start)),
         }
     }
 
@@ -728,17 +782,6 @@ impl AddressMap {
         self.collect_candidates(addr, data_len, |_| true)
     }
 
-    /// Returns the [`AddressRegion`] whose physical storage `PreLabel` sits at `addr`, if any.
-    #[must_use]
-    pub fn find_pre_label_region(&self, addr: Addr) -> Option<&AddressRegion> {
-        self.regions.iter().find(|r| {
-            r.pre_label
-                .as_deref()
-                .is_some_and(|label| !label.is_empty())
-                && self.physical_addr(r.file_start) == addr
-        })
-    }
-
     /// Resolves a 16-bit operand `target_addr` referenced from `from_offset` using the deterministic
     /// 4-step resolution rules:
     ///
@@ -748,10 +791,14 @@ impl AddressMap {
     /// 2. **Explicit Pin:** Honor `pinned_space` (`Base` or `Region(rid)`) when valid and permitted
     ///    by `disallow_inward`.
     /// 3. **Physical `PreLabel` Storage:** If `from_offset` is outside region `R` and
-    ///    `target_addr == physical_addr(R.file_start)` for a region with `pre_label.is_some()`,
-    ///    return [`ResolutionTarget::PreLabel`]`(R.id)`.
+    ///    `target_addr == checked_physical_addr(R.file_start)` for a region with `pre_label.is_some()`,
+    ///    return `ResolutionTarget::Location(`[`Location::PreLabel`]`(R.id))`.
     /// 4. **Global Candidate Search:** Search Base Space plus non-`disallow_inward` regions;
-    ///    return `External` (`0` hits), `Location::Offset` (`1` hit), or `Ambiguous` (`2+` hits).
+    ///    return `Location::Offset` (`1` hit) or `Ambiguous` (`2+` hits). When `0` hits match,
+    ///    fall back to [`Location::PreLabel`]`(R.id)` if `from_offset` is outside a
+    ///    [`RegionKind::Relocated`] region `R` whose physical start (`base_origin + R.file_start < 0x10000`)
+    ///    equals `target_addr` (keeping explicit `pre_label` in Step 3 so runtime overlays beat
+    ///    unnamed regions while explicit `pre_label` beats Step 4), otherwise return `External`.
     #[must_use]
     pub fn resolve_target(
         &self,
@@ -806,19 +853,29 @@ impl AddressMap {
                     .pre_label
                     .as_deref()
                     .is_some_and(|label| !label.is_empty())
-                && self.physical_addr(region.file_start) == target_addr
+                && self.checked_physical_addr(region.file_start) == Some(target_addr)
             {
-                return ResolutionTarget::PreLabel(region.id);
+                return ResolutionTarget::Location(Location::PreLabel(region.id));
             }
         }
 
         // 4. Global Candidate Search
         let candidates = self.candidates_for_addr(target_addr, data_len);
         match candidates.as_slice() {
-            [] => ResolutionTarget::Location(Location::External {
-                addr: target_addr,
-                space: ExternalSpace::Base,
-            }),
+            [] => {
+                if let Some(region) = self.regions.iter().find(|r| {
+                    from_region.is_none_or(|fr| fr.id != r.id)
+                        && matches!(r.kind, RegionKind::Relocated { .. })
+                        && self.checked_physical_addr(r.file_start) == Some(target_addr)
+                }) {
+                    ResolutionTarget::Location(Location::PreLabel(region.id))
+                } else {
+                    ResolutionTarget::Location(Location::External {
+                        addr: target_addr,
+                        space: ExternalSpace::Base,
+                    })
+                }
+            }
             &[candidate] => ResolutionTarget::Location(Location::Offset(candidate.offset)),
             _ => ResolutionTarget::Ambiguous(candidates.into_iter().map(|c| c.space).collect()),
         }
@@ -1095,7 +1152,7 @@ mod tests {
         // Step 3: Physical PreLabel storage match at $1800 (`0x0801 + 0x0FFF`)
         assert_eq!(
             map.resolve_target(Some(0x001F), Addr(0x1800), None, data_len),
-            ResolutionTarget::PreLabel(RegionId(1))
+            ResolutionTarget::Location(Location::PreLabel(RegionId(1)))
         );
 
         // Step 4: Global candidates & ambiguity
@@ -1120,13 +1177,50 @@ mod tests {
         r2_iso.disallow_inward = true;
         map.replace_region(r2_iso);
 
+        // R1 is Relocated and $1800 has no runtime candidate, so Step 4 implicitly resolves to Location::PreLabel(R1).
         assert_eq!(
             map.resolve_target(Some(0x001F), Addr(0x1800), None, data_len),
-            ResolutionTarget::Location(Location::external_base(Addr(0x1800)))
+            ResolutionTarget::Location(Location::PreLabel(RegionId(1))),
+            "unclaimed physical start of Relocated R1 should implicitly resolve to Location::PreLabel(R1)"
+        );
+        // Self-reference from inside R1 to its own physical start ($1800) must NOT resolve to PreLabel(R1).
+        assert_eq!(
+            map.resolve_target(Some(0x1000), Addr(0x1800), None, data_len),
+            ResolutionTarget::Location(Location::external_base(Addr(0x1800))),
+            "self-reference inside R1 to its own physical start should stay External"
+        );
+        // NonAddressable region R4 (phys $1A80) with pre_label: None stays External.
+        assert_eq!(
+            map.resolve_target(Some(0x001F), Addr(0x1A80), None, data_len),
+            ResolutionTarget::Location(Location::external_base(Addr(0x1A80))),
+            "NonAddressable R4 without explicit pre_label should stay External"
         );
         assert_eq!(
             map.resolve_target(Some(0x0020), Addr(0x0334), None, data_len),
-            ResolutionTarget::Location(Location::Offset(0x0FFF))
+            ResolutionTarget::Location(Location::Offset(0x0FFF)),
+            "R1 runtime reference to $0334 should resolve to R1 end offset"
+        );
+
+        // Runtime overlay claiming $1800 beats implicit (pre_label: None) PreLabel(R1) in Step 4,
+        // whereas explicit pre_label wins in Step 3.
+        let mut r2_claim_1800 = map.region_by_id(RegionId(2)).expect("R2").clone();
+        r2_claim_1800.kind = RegionKind::Relocated {
+            runtime_origin: Addr(0x1800),
+        };
+        r2_claim_1800.disallow_inward = false;
+        map.replace_region(r2_claim_1800);
+        assert_eq!(
+            map.resolve_target(Some(0x001F), Addr(0x1800), None, data_len),
+            ResolutionTarget::Location(Location::Offset(0x107F)),
+            "runtime overlay claiming $1800 should beat implicit PreLabel(R1) in Step 4"
+        );
+        let mut r1_with_pre = map.region_by_id(RegionId(1)).expect("R1").clone();
+        r1_with_pre.pre_label = Some("stub_src".to_string());
+        map.replace_region(r1_with_pre);
+        assert_eq!(
+            map.resolve_target(Some(0x001F), Addr(0x1800), None, data_len),
+            ResolutionTarget::Location(Location::PreLabel(RegionId(1))),
+            "explicit pre_label on R1 should win over runtime overlay in Step 3"
         );
     }
 
@@ -1192,5 +1286,55 @@ mod tests {
                 offset: 0x0020,
             }]
         );
+    }
+
+    #[test]
+    fn test_wrapped_physical_region_start_disables_pre_label_resolution() {
+        use crate::state::types::{OffsetRadix, SymbolicOffset, SymbolicOffsetBase};
+
+        let data_len = 20;
+        for pre_label in [None, Some("copy_src".to_string())] {
+            let region = AddressRegion {
+                id: RegionId(1),
+                file_start: 16,
+                file_end: 20,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: Some("wrapped".to_string()),
+                pre_label: pre_label.clone(),
+                disallow_inward: false,
+                disallow_outward: false,
+            };
+            let map = AddressMap::try_new(Addr(0xFFF0), vec![region], data_len)
+                .expect("wrapped physical region should still construct AddressMap");
+
+            // 0xFFF0 + 16 = 0x10000 wraps past $FFFF -> checked_physical_addr must reject it.
+            assert_eq!(
+                map.checked_physical_addr(16),
+                None,
+                "physical start >= 0x10000 must return None (pre_label={pre_label:?})"
+            );
+            assert_eq!(
+                map.location_to_addr(Location::PreLabel(RegionId(1))),
+                None,
+                "location_to_addr(PreLabel) must reject wrapped physical start (pre_label={pre_label:?})"
+            );
+            let sym = SymbolicOffset {
+                base: SymbolicOffsetBase::PreLabel(RegionId(1)),
+                offset: 1,
+                radix: OffsetRadix::Decimal,
+            };
+            assert_eq!(
+                sym.base_addr(&map),
+                None,
+                "SymbolicOffset::base_addr for PreLabel must reject wrapped physical start (pre_label={pre_label:?})"
+            );
+            assert_eq!(
+                map.resolve_target(Some(0), Addr(0x0000), None, data_len),
+                ResolutionTarget::Location(Location::external_base(Addr(0x0000))),
+                "resolve_target must fall back to External when physical start wraps (pre_label={pre_label:?})"
+            );
+        }
     }
 }

@@ -291,6 +291,9 @@ fn resolve_line_anchor(state: &AppState, anchor: LineAnchor) -> usize {
                 .line_index_containing_offset(off)
                 .or_else(|| state.line_index_for_location(loc))
                 .unwrap_or_else(|| anchor.raw_index.min(max_idx)),
+            Location::PreLabel(rid) => state
+                .line_index_for_pre_label(rid)
+                .unwrap_or_else(|| anchor.raw_index.min(max_idx)),
         }
     } else {
         anchor.raw_index.min(max_idx)

@@ -247,6 +247,7 @@ fn html_anchor_for_location(state: &AppState, location: Location) -> Option<Html
             ExternalSpace::Base => Some(HtmlAnchor::Base(addr)),
             ExternalSpace::Isolated(rid) => Some(HtmlAnchor::IsolatedEquate(rid, addr)),
         },
+        Location::PreLabel(rid) => Some(HtmlAnchor::PreLabel(rid)),
     }
 }
 
@@ -433,7 +434,7 @@ impl ExportComment {
         settings: &DocumentSettings,
         region_id: RegionId,
     ) -> Option<Self> {
-        let refs = state.pre_label_xrefs.get(&region_id)?;
+        let refs = state.cross_refs.get(&Location::PreLabel(region_id))?;
         Self::from_xref_slice(refs, state, settings)
     }
 
@@ -696,7 +697,7 @@ pub fn build_label_lookup_map(
         }
     }
     for region in state.address_map.regions() {
-        if let Some(pre_label) = region.pre_label.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(pre_label) = state.effective_pre_label(region.id) {
             label_name_to_anchor.insert(pre_label.to_string(), HtmlAnchor::PreLabel(region.id));
         }
     }
@@ -1033,7 +1034,9 @@ fn lower_instruction_row(
                 ResolutionTarget::Location(Location::Offset(off)) => {
                     html_anchor_for_location(state, Location::Offset(off))
                 }
-                ResolutionTarget::PreLabel(rid) => Some(HtmlAnchor::PreLabel(rid)),
+                ResolutionTarget::Location(Location::PreLabel(rid)) => state
+                    .effective_pre_label(rid)
+                    .map(|_| HtmlAnchor::PreLabel(rid)),
                 ResolutionTarget::Location(Location::External { .. })
                 | ResolutionTarget::Ambiguous(_) => None,
             }
@@ -1212,7 +1215,6 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
         settings: &settings,
         annotations: &state.annotations,
         cross_refs: &state.cross_refs,
-        pre_label_xrefs: &state.pre_label_xrefs,
         collapsed_blocks: &[],
         splitters: &state.splitters,
         scope_ends: state.annotations.scope_ends_set(),
@@ -3140,6 +3142,70 @@ mod tests {
         assert_eq!(
             html_anchor_for_location(&ext_state, Location::Offset(2)),
             Some(HtmlAnchor::Base(Addr(0x1002)))
+        );
+    }
+
+    #[test]
+    fn test_html_export_auto_analyze_false_omits_dangling_pre_label_link() {
+        use crate::state::{AddressRegion, RegionId, RegionKind};
+        use std::path::Path;
+
+        let mut state = AppState::new();
+        // 0..3 ($0801): JMP $0805
+        // 3    ($0804): RTS
+        // 4..6 (R1, relocated @ $0334, physical start $0805, pre_label: None)
+        state
+            .load_binary(Addr(0x0801), vec![0x4C, 0x05, 0x08, 0x60, 0x60, 0xEA])
+            .expect("load fixture");
+        state.settings.auto_analyze = false;
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut state);
+        state.disassemble();
+
+        assert!(
+            state.effective_pre_label(RegionId(1)).is_none(),
+            "R1 with auto_analyze=false and pre_label=None must have no effective pre_label"
+        );
+
+        let doc = build_export_document(&state, &ExportOptions::default());
+        let jmp_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.file_offset == Some(0) => Some(inst),
+                _ => None,
+            })
+            .expect("JMP instruction row at offset 0");
+        assert!(
+            !jmp_row.operand_tokens.iter().any(|tok| matches!(
+                tok,
+                OperandToken::InternalLink {
+                    target: HtmlAnchor::PreLabel(_),
+                    ..
+                }
+            )),
+            "operand must not link to dangling PreLabel anchor when effective_pre_label is None: {:?}",
+            jmp_row.operand_tokens
+        );
+
+        let html = crate::exporter::html::render_html(&state, Path::new("out.html"));
+        assert!(
+            !html.primary_content.contains("href=\"#P1\""),
+            "rendered HTML must not contain broken href=\"#P1\" link when R1 has no PreLabel"
         );
     }
 }

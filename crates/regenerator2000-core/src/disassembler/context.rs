@@ -30,8 +30,6 @@ pub struct DisassemblyContext<'app> {
     pub annotations: &'app AnnotationManager,
     /// Inverted cross-reference index that maps target [`Location`]s to typed [`XRef`]s.
     pub cross_refs: &'app BTreeMap<Location, Vec<XRef>>,
-    /// Inverted cross-reference index mapping physical `PreLabel` storage sites by [`RegionId`].
-    pub pre_label_xrefs: &'app BTreeMap<RegionId, Vec<XRef>>,
     /// Inclusive `(start_offset, end_offset)` byte-offset ranges of collapsed blocks.
     pub collapsed_blocks: &'app [(usize, usize)],
     /// Set of locations with manual user block splitters.
@@ -210,10 +208,7 @@ impl DisassemblyContext<'_> {
     /// Gets a descriptive comment for a [`SymbolicOffsetBase`], when backed by a [`Location`].
     #[must_use]
     pub fn target_comment_for_base(&self, base: SymbolicOffsetBase) -> Option<&str> {
-        match base {
-            SymbolicOffsetBase::Location(loc) => self.target_comment_at(loc),
-            SymbolicOffsetBase::PreLabel(_) => None,
-        }
+        self.target_comment_at(base.to_location())
     }
 
     /// Gets a descriptive comment for a [`Location`], preferring system comments on code targets.

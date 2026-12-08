@@ -90,7 +90,7 @@ When a project defines relocated overlays or non-addressable spans ([Block Types
 - **Region boundaries:** Static flow analysis stops at Address Region boundaries rather than bleeding across distinct physical/runtime spaces.
 - **Colliding auto-labels:** Auto-generated labels sharing a runtime address across multiple overlays receive deterministic region suffixes (for example, `s_0334_r1`).
 - **Inward / outward isolation:** Isolated secondary-CPU regions (such as 1541 drive code) block inward references from outside spaces. Outward hardware and ROM references stay in a separate external namespace so host registers (`$1800`, `$D020`) never collide.
-- **Pre-label references:** References targeting a region's physical storage address record `[O]` / read cross-references against its `PreLabel`.
+- **Pre-label references:** References targeting a region's physical storage start address record `[O]` cross-references against its `PreLabel`. Relocated regions without a custom `PreLabel` automatically receive a generated label (`f_XXXX`, `p_XXXX`, or `a_XXXX`) whenever referenced externally.
 
 ---
 

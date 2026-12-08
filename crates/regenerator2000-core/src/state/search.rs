@@ -556,7 +556,6 @@ pub fn search_collapsed_content(
         settings: &app_state.settings,
         annotations: &app_state.annotations,
         cross_refs: &app_state.cross_refs,
-        pre_label_xrefs: &app_state.pre_label_xrefs,
         collapsed_blocks: &other_collapsed,
         splitters: &app_state.splitters,
         scope_ends: app_state.annotations.scope_ends_set(),

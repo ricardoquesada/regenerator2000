@@ -680,7 +680,6 @@ mod tests {
         let labels = BTreeMap::new();
         let annotations = AnnotationManager::default();
         let cross_refs = BTreeMap::new();
-        let pre_label_xrefs = BTreeMap::new();
         let splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
         let settings = DocumentSettings {
@@ -695,7 +694,6 @@ mod tests {
             settings: &settings,
             annotations: &annotations,
             cross_refs: &cross_refs,
-            pre_label_xrefs: &pre_label_xrefs,
             collapsed_blocks: &[],
             splitters: &splitters,
             scope_ends: annotations.scope_ends_set(),
@@ -847,7 +845,6 @@ mod tests {
         let labels = BTreeMap::new();
         let annotations = AnnotationManager::default();
         let cross_refs = BTreeMap::new();
-        let pre_label_xrefs = BTreeMap::new();
         let splitters = BTreeSet::new();
         let empty_enums = BTreeMap::new();
         let settings = DocumentSettings {
@@ -862,7 +859,6 @@ mod tests {
             settings: &settings,
             annotations: &annotations,
             cross_refs: &cross_refs,
-            pre_label_xrefs: &pre_label_xrefs,
             collapsed_blocks: &[],
             splitters: &splitters,
             scope_ends: annotations.scope_ends_set(),

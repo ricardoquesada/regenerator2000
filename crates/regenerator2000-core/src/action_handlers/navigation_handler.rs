@@ -4,11 +4,11 @@
 use super::{ActionContext, CoreError, DomainActionHandler};
 use crate::commands::Command;
 use crate::disassembler::{DisassemblyLineKind, symbols};
-use crate::event::{CoreEvent, DialogType, FindReferencesTarget};
+use crate::event::{CoreEvent, DialogType};
 use crate::navigation;
 use crate::state::actions::AppAction;
 use crate::state::search::{self, SearchFilters};
-use crate::state::{Addr, AppState, BlockItem, Location, RegionId, RegionKind, SymbolicOffsetBase};
+use crate::state::{Addr, AppState, BlockItem, Location, RegionKind};
 use crate::view_state::{ActivePane, CoreViewState, NavigationTarget, RightPane};
 use regex::Regex;
 
@@ -258,15 +258,6 @@ fn handle_navigate_to_address(ctx: &mut ActionContext<'_>, target_addr: Addr) {
 /// Jumps the disassembly cursor to `location` and records navigation history.
 fn handle_jump_to_location(ctx: &mut ActionContext<'_>, location: Location) {
     navigation::perform_jump_to_location(ctx.state, ctx.view, location);
-    if let Some(msg) = &ctx.view.status_message {
-        ctx.events.push(CoreEvent::StatusMessage(msg.clone()));
-    }
-    ctx.events.push(CoreEvent::ViewChanged);
-}
-
-/// Jumps the disassembly cursor to `region_id`'s `PreLabel` row and records navigation history.
-fn handle_jump_to_pre_label(ctx: &mut ActionContext<'_>, region_id: RegionId) {
-    navigation::perform_jump_to_pre_label(ctx.state, ctx.view, region_id);
     if let Some(msg) = &ctx.view.status_message {
         ctx.events.push(CoreEvent::StatusMessage(msg.clone()));
     }
@@ -953,9 +944,7 @@ impl DomainActionHandler for NavigationActionHandler {
                     0 => handle_navigate_to_address(ctx, *target_addr),
                     1 => {
                         if let Some(target) = targets.pop() {
-                            if let Some(rid) = target.target_pre_label {
-                                handle_jump_to_pre_label(ctx, rid);
-                            } else if let Some(loc) = target.target_location {
+                            if let Some(loc) = target.target_location {
                                 handle_jump_to_location(ctx, loc);
                             } else {
                                 handle_navigate_to_address(ctx, target.target_address);
@@ -974,10 +963,6 @@ impl DomainActionHandler for NavigationActionHandler {
             }
             AppAction::JumpToLocation(location) => {
                 handle_jump_to_location(ctx, *location);
-                Ok(true)
-            }
-            AppAction::JumpToPreLabel(region_id) => {
-                handle_jump_to_pre_label(ctx, *region_id);
                 Ok(true)
             }
             AppAction::ToggleSplitter => {
@@ -1003,7 +988,7 @@ impl DomainActionHandler for NavigationActionHandler {
                                 .map_or(line.address, |r| {
                                     ctx.state.address_map.physical_addr(r.file_start)
                                 });
-                            Some((addr, FindReferencesTarget::PreLabel(rid)))
+                            Some((addr, Location::PreLabel(rid)))
                         }
                         DisassemblyLineKind::RegionStart(_)
                         | DisassemblyLineKind::RegionEnd(_)
@@ -1033,19 +1018,9 @@ impl DomainActionHandler for NavigationActionHandler {
                             {
                                 let base_addr =
                                     sym.base_addr(&ctx.state.address_map).unwrap_or(raw_addr);
-                                Some((
-                                    base_addr,
-                                    match sym.base {
-                                        SymbolicOffsetBase::Location(base_loc) => {
-                                            FindReferencesTarget::Location(base_loc)
-                                        }
-                                        SymbolicOffsetBase::PreLabel(rid) => {
-                                            FindReferencesTarget::PreLabel(rid)
-                                        }
-                                    },
-                                ))
+                                Some((base_addr, sym.base.to_location()))
                             } else {
-                                Some((raw_addr, FindReferencesTarget::Location(raw_loc)))
+                                Some((raw_addr, raw_loc))
                             }
                         }
                     };
@@ -1114,11 +1089,6 @@ impl DomainActionHandler for NavigationActionHandler {
                                 ctx.state, ctx.view, loc,
                             );
                         }
-                        NavigationTarget::PreLabel(rid) => {
-                            navigation::perform_jump_to_pre_label_no_history(
-                                ctx.state, ctx.view, rid,
-                            );
-                        }
                         NavigationTarget::Index(idx) => match pane {
                             ActivePane::Disassembly => {
                                 let max_idx = ctx.state.disassembly.len().saturating_sub(1);
@@ -1183,9 +1153,7 @@ impl DomainActionHandler for NavigationActionHandler {
                         }
                         1 => {
                             if let Some(target) = targets.pop() {
-                                if let Some(rid) = target.target_pre_label {
-                                    handle_jump_to_pre_label(ctx, rid);
-                                } else if let Some(loc) = target.target_location {
+                                if let Some(loc) = target.target_location {
                                     handle_jump_to_location(ctx, loc);
                                 } else {
                                     handle_navigate_to_address(ctx, target.target_address);
@@ -1290,7 +1258,7 @@ mod tests {
     use super::*;
     use crate::navigation::AlignedGridRange;
     use crate::state::types::HexdumpViewMode;
-    use crate::state::{AddressRegion, AppState, BlockType, ImmediateFormat, RegionKind};
+    use crate::state::{AddressRegion, AppState, BlockType, ImmediateFormat, RegionId, RegionKind};
     use std::iter;
 
     #[test]
@@ -2133,7 +2101,7 @@ mod tests {
             ctx.events
                 .contains(&CoreEvent::DialogRequested(DialogType::FindReferences {
                     address: Addr(0x1038),
-                    target: FindReferencesTarget::Location(Location::Offset(0x38))
+                    target: Location::Offset(0x38)
                 })),
             "FindReferences on Tier 2 struct field $1039 must redirect to base $1038 (Location::Offset(0x38)), got: {:?}",
             ctx.events
@@ -2919,7 +2887,7 @@ mod tests {
             ctx.events
         );
 
-        // FindReferences on PreLabel row opens FindReferencesTarget::PreLabel(RegionId(1))
+        // FindReferences on PreLabel row opens DialogType::FindReferences with Location::PreLabel(RegionId(1))
         let pre_idx = ctx
             .state
             .line_index_for_pre_label(RegionId(1))
@@ -2936,9 +2904,9 @@ mod tests {
             ctx.events
                 .contains(&CoreEvent::DialogRequested(DialogType::FindReferences {
                     address: Addr(0x1800),
-                    target: FindReferencesTarget::PreLabel(RegionId(1))
+                    target: Location::PreLabel(RegionId(1))
                 })),
-            "expected FindReferences dialog for PreLabel(R1), events={:?}",
+            "expected FindReferences dialog for Location::PreLabel(R1), events={:?}",
             ctx.events
         );
     }

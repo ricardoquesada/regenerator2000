@@ -10,7 +10,7 @@ use super::symbols::{self, ScopeNameMap};
 use crate::cpu::{AddressingMode, Opcode};
 use crate::state::{
     Addr, AddressMap, AnnotationManager, DocumentSettings, EnumDefinition, ImmediateFormat, Label,
-    Location, OffsetAddressing, OffsetParentheses, ResolutionTarget, SymbolicOffset,
+    Location, OffsetAddressing, OffsetParentheses, RegionId, ResolutionTarget, SymbolicOffset,
     SymbolicOffsetBase,
 };
 use std::borrow::Cow;
@@ -129,6 +129,16 @@ impl FormatContext<'_> {
     }
 
     #[must_use]
+    fn active_pre_label_offset(&self, region_id: RegionId) -> Option<usize> {
+        self.address_map
+            .region_by_id(region_id)
+            .filter(|_| {
+                symbols::resolve_pre_label_name(self.address_map, self.labels, region_id).is_some()
+            })
+            .map(|r| r.file_start)
+    }
+
+    #[must_use]
     fn symbolic_offset_target_offset(&self, sym: SymbolicOffset) -> Option<usize> {
         match sym.base {
             SymbolicOffsetBase::Location(Location::Offset(base_off))
@@ -141,11 +151,7 @@ impl FormatContext<'_> {
             {
                 Some(base_off)
             }
-            SymbolicOffsetBase::PreLabel(rid) => self
-                .address_map
-                .region_by_id(rid)
-                .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
-                .map(|r| r.file_start),
+            SymbolicOffsetBase::PreLabel(region_id) => self.active_pre_label_offset(region_id),
             _ => None,
         }
     }
@@ -241,6 +247,19 @@ impl FormatContext<'_> {
         let zp_addr = Addr::from(u16::from(self.operands[0]));
 
         match &*self.target_resolution(zp_addr) {
+            &ResolutionTarget::Location(Location::PreLabel(region_id)) => {
+                if let Some(sym) = symbols::resolve_tier1_symbolic_offset_for_mode(
+                    self.site_location,
+                    zp_addr,
+                    OffsetAddressing::ZeroPage,
+                    self.annotations,
+                    self.address_map,
+                ) {
+                    self.symbolic_offset_target_offset(sym)
+                } else {
+                    self.active_pre_label_offset(region_id)
+                }
+            }
             &ResolutionTarget::Location(eff_loc) => {
                 if let Some(sym) = symbols::resolve_effective_symbolic_offset_for_mode(
                     self.site_location,
@@ -264,22 +283,6 @@ impl FormatContext<'_> {
                     Some(off)
                 } else {
                     None
-                }
-            }
-            &ResolutionTarget::PreLabel(rid) => {
-                if let Some(sym) = symbols::resolve_tier1_symbolic_offset_for_mode(
-                    self.site_location,
-                    zp_addr,
-                    OffsetAddressing::ZeroPage,
-                    self.annotations,
-                    self.address_map,
-                ) {
-                    self.symbolic_offset_target_offset(sym)
-                } else {
-                    self.address_map
-                        .region_by_id(rid)
-                        .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
-                        .map(|r| r.file_start)
                 }
             }
             ResolutionTarget::Ambiguous(_) => symbols::resolve_tier1_symbolic_offset_for_mode(

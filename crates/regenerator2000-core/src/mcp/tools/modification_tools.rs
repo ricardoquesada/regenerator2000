@@ -352,7 +352,6 @@ fn disassemble_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mcp
 
     let old_labels = app_state.labels.clone();
     let old_cross_refs = app_state.cross_refs.clone();
-    let old_pre_label_xrefs = app_state.pre_label_xrefs.clone();
     let max_len = app_state.block_types.len();
     let mut commands = Vec::with_capacity(ranges.len());
 
@@ -374,10 +373,8 @@ fn disassemble_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mcp
     let analysis_cmd = Command::SetAnalysisData {
         labels: app_state.labels.clone(),
         cross_refs: app_state.cross_refs.clone(),
-        pre_label_xrefs: app_state.pre_label_xrefs.clone(),
         old_labels,
         old_cross_refs,
-        old_pre_label_xrefs,
     };
     let batch = Command::Batch(commands);
     app_state.push_command(Command::Batch(vec![analysis_cmd, batch]));
@@ -772,19 +769,26 @@ fn resolve_symbolic_target_span(
                 ),
             ));
         };
-        return Ok(match resolved.location {
-            Location::Offset(off) => SymbolicTargetSpan::InternalOffsets {
+        return match resolved.location {
+            Location::Offset(off) => Ok(SymbolicTargetSpan::InternalOffsets {
                 start_offset: off,
                 end_offset: off,
                 start_addr: addr,
                 end_addr: addr,
-            },
-            Location::External { addr, space } => SymbolicTargetSpan::ExternalRange {
+            }),
+            Location::External { addr, space } => Ok(SymbolicTargetSpan::ExternalRange {
                 start_addr: addr,
                 end_addr: addr,
                 space,
-            },
-        });
+            }),
+            Location::PreLabel(rid) => Err(make_mcp_error(
+                -32602,
+                format!(
+                    "Cannot apply symbolic offset to PreLabel of R{}; use scope 'operand' instead",
+                    rid.0
+                ),
+            )),
+        };
     }
 
     let has_off_range = args.get("start_offset").is_some_and(|v| !v.is_null())
@@ -1253,21 +1257,21 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
                         pinned,
                         app_state.raw_data.len(),
                     ) {
-                        ResolutionTarget::Location(loc) => loc,
-                        ResolutionTarget::Ambiguous(spaces) => {
-                            return Err(make_ambiguous_spaces_error(
-                                app_state,
-                                t.raw_target,
-                                &spaces,
-                            ));
-                        }
-                        ResolutionTarget::PreLabel(rid) => {
+                        ResolutionTarget::Location(Location::PreLabel(rid)) => {
                             return Err(make_mcp_error(
                                 -32602,
                                 format!(
                                     "Target ${:04X} resolves to PreLabel of R{}; use scope 'operand' instead of 'address'",
                                     t.raw_target.0, rid.0
                                 ),
+                            ));
+                        }
+                        ResolutionTarget::Location(loc) => loc,
+                        ResolutionTarget::Ambiguous(spaces) => {
+                            return Err(make_ambiguous_spaces_error(
+                                app_state,
+                                t.raw_target,
+                                &spaces,
                             ));
                         }
                     };
@@ -1742,8 +1746,7 @@ pub(crate) fn set_immediate_format_with_offset_at(
             pinned,
             app_state.raw_data.len(),
         ) {
-            ResolutionTarget::Location(base_loc) => Ok(SymbolicOffsetBase::Location(base_loc)),
-            ResolutionTarget::PreLabel(rid) => Ok(SymbolicOffsetBase::PreLabel(rid)),
+            ResolutionTarget::Location(base_loc) => Ok(SymbolicOffsetBase::from_location(base_loc)),
             ResolutionTarget::Ambiguous(spaces) => {
                 Err(make_ambiguous_spaces_error(app_state, base_addr, &spaces))
             }

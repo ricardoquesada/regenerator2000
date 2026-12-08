@@ -5,7 +5,7 @@ use super::address_map::{ExternalSpace, Location, RegionId, ResolutionTarget, Ta
 use super::app_state::AppState;
 use super::types::{
     Addr, BlockType, CachedArrow, ExternalXRefs, ImmediateFormat, OffsetAddressing,
-    OffsetParentheses, OperandJumpTarget, SymbolicOffsetBase,
+    OffsetParentheses, OperandJumpTarget,
 };
 use crate::cpu::AddressingMode;
 use crate::disassembler::context::DisassemblyContext;
@@ -29,7 +29,6 @@ impl AppState {
             settings: &self.settings,
             annotations: &self.annotations,
             cross_refs: &self.cross_refs,
-            pre_label_xrefs: &self.pre_label_xrefs,
             collapsed_blocks: &self.collapsed_blocks,
             splitters: &self.splitters,
             scope_ends: self.annotations.scope_ends_set(),
@@ -110,8 +109,9 @@ impl AppState {
                     self.raw_data.len(),
                 ) {
                     ResolutionTarget::Location(Location::Offset(off)) => off,
-                    ResolutionTarget::Location(Location::External { .. })
-                    | ResolutionTarget::PreLabel(_)
+                    ResolutionTarget::Location(
+                        Location::External { .. } | Location::PreLabel(_),
+                    )
                     | ResolutionTarget::Ambiguous(_) => continue,
                 };
 
@@ -234,6 +234,7 @@ impl AppState {
                         .flatten()
                     })
             }
+            Location::PreLabel(rid) => self.line_index_for_pre_label(rid),
         }
     }
 
@@ -486,13 +487,6 @@ impl AppState {
                         .with_location(Some(loc)),
                 ]
             }
-            ResolutionTarget::PreLabel(rid) => {
-                let preview = self.build_target_preview_for_pre_label(rid, target_addr);
-                vec![
-                    OperandJumpTarget::new(target_addr, operand_expr, preview)
-                        .with_pre_label(Some(rid)),
-                ]
-            }
             ResolutionTarget::Ambiguous(spaces) => {
                 let mut out = Vec::with_capacity(spaces.len());
                 for space in spaces {
@@ -607,22 +601,12 @@ impl AppState {
         if let Some(sym) = sym_opt
             && let Some(base_addr) = sym.base_addr(&self.address_map)
         {
-            return match sym.base {
-                SymbolicOffsetBase::PreLabel(rid) => {
-                    let preview = self.build_target_preview_for_pre_label(rid, base_addr);
-                    vec![
-                        OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
-                            .with_pre_label(Some(rid)),
-                    ]
-                }
-                SymbolicOffsetBase::Location(base_loc) => {
-                    let preview = self.build_target_preview_at_location(base_loc, base_addr, None);
-                    vec![
-                        OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
-                            .with_location(Some(base_loc)),
-                    ]
-                }
-            };
+            let base_loc = sym.base.to_location();
+            let preview = self.build_target_preview_at_location(base_loc, base_addr, None);
+            return vec![
+                OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
+                    .with_location(Some(base_loc)),
+            ];
         }
 
         self.expand_target_candidates(Some(site_loc), raw_target, make_expr(raw_target), None)
@@ -680,22 +664,12 @@ impl AppState {
             &self.address_map,
         ) && let Some(base_addr) = sym.base_addr(&self.address_map)
         {
-            return match sym.base {
-                SymbolicOffsetBase::PreLabel(rid) => {
-                    let preview = self.build_target_preview_for_pre_label(rid, base_addr);
-                    vec![
-                        OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
-                            .with_pre_label(Some(rid)),
-                    ]
-                }
-                SymbolicOffsetBase::Location(base_loc) => {
-                    let preview = self.build_target_preview_at_location(base_loc, base_addr, None);
-                    vec![
-                        OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
-                            .with_location(Some(base_loc)),
-                    ]
-                }
-            };
+            let base_loc = sym.base.to_location();
+            let preview = self.build_target_preview_at_location(base_loc, base_addr, None);
+            return vec![
+                OperandJumpTarget::new(base_addr, make_expr(base_addr), preview)
+                    .with_location(Some(base_loc)),
+            ];
         }
 
         if let Location::Offset(_) = ext_loc {
@@ -794,10 +768,7 @@ impl AppState {
                     return (
                         Some(site_loc),
                         base_addr,
-                        Some(match sym.base {
-                            SymbolicOffsetBase::Location(loc) => ResolutionTarget::Location(loc),
-                            SymbolicOffsetBase::PreLabel(rid) => ResolutionTarget::PreLabel(rid),
-                        }),
+                        Some(ResolutionTarget::Location(sym.base.to_location())),
                     );
                 }
                 (Some(site_loc), raw_target, Some(resolution))
@@ -916,10 +887,7 @@ impl AppState {
                     return (
                         Some(first_loc),
                         base_addr,
-                        Some(match sym.base {
-                            SymbolicOffsetBase::Location(loc) => ResolutionTarget::Location(loc),
-                            SymbolicOffsetBase::PreLabel(rid) => ResolutionTarget::PreLabel(rid),
-                        }),
+                        Some(ResolutionTarget::Location(sym.base.to_location())),
                     );
                 }
                 (Some(first_loc), raw_target, Some(resolution))
@@ -1010,13 +978,6 @@ impl AppState {
                             .with_location(Some(loc)),
                     ]
                 }
-                Some(ResolutionTarget::PreLabel(rid)) => {
-                    let preview = self.build_target_preview_for_pre_label(rid, target_addr);
-                    vec![
-                        OperandJumpTarget::new(target_addr, operand_expr, preview)
-                            .with_pre_label(Some(rid)),
-                    ]
-                }
                 Some(ResolutionTarget::Ambiguous(_)) | None => self.expand_target_candidates(
                     site_loc,
                     target_addr,
@@ -1026,11 +987,7 @@ impl AppState {
             };
 
             for cand in candidates {
-                let dedup_key = (
-                    cand.target_address,
-                    cand.target_location,
-                    cand.target_pre_label,
-                );
+                let dedup_key = (cand.target_address, cand.target_location);
                 if seen.insert(dedup_key) {
                     out.push(cand);
                 }
@@ -1088,6 +1045,9 @@ impl AppState {
         target_address: Addr,
         preview_index: Option<&JumpTargetIndex>,
     ) -> Option<String> {
+        if let Location::PreLabel(region_id) = location {
+            return self.build_target_preview_for_pre_label(region_id, target_address);
+        }
         let resolved_idx = match preview_index {
             Some(idx) => idx.resolve_content_line_index_at_location(self, location),
             None => navigation::resolve_jump_content_line_index_at_location(self, location),
@@ -1123,9 +1083,7 @@ impl AppState {
         {
             return Some(preview);
         }
-        self.address_map
-            .region_by_id(region_id)
-            .and_then(|r| r.pre_label.as_deref())
+        self.effective_pre_label(region_id)
             .map(|name| format!("{name} (${:04X})", target_address.0))
     }
 
@@ -1167,7 +1125,7 @@ impl AppState {
         let candidates = self
             .address_map
             .all_offset_candidates_for_addr(target_addr, self.raw_data.len());
-        let pre_region = self.address_map.find_pre_label_region(target_addr);
+        let pre_region = self.find_active_pre_label_region(target_addr);
         let total = candidates.len() + usize::from(pre_region.is_some());
         if total == 0 {
             return Vec::new();
@@ -1183,10 +1141,10 @@ impl AppState {
                 ];
             }
             if let Some(region) = pre_region {
-                let preview = region.pre_label.clone();
+                let preview = self.effective_pre_label(region.id).map(str::to_string);
                 return vec![
                     OperandJumpTarget::new(target_addr, addr_str, preview)
-                        .with_pre_label(Some(region.id)),
+                        .with_location(Some(Location::PreLabel(region.id))),
                 ];
             }
         }
@@ -1203,14 +1161,14 @@ impl AppState {
             })
             .collect();
         if let Some(region) = pre_region {
-            let preview = region.pre_label.clone();
+            let preview = self.effective_pre_label(region.id).map(str::to_string);
             out.push(
                 OperandJumpTarget::new(
                     target_addr,
                     format!("{addr_str} [R{} pre]", region.id.0),
                     preview,
                 )
-                .with_pre_label(Some(region.id)),
+                .with_location(Some(Location::PreLabel(region.id))),
             );
         }
         out

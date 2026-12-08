@@ -1,7 +1,7 @@
 //! Modal dialog (`Ctrl+P`) for searching and jumping to defined symbols.
 
 use crate::state::actions::AppAction;
-use crate::state::{AppState, ExternalSpace, LabelKind, Location, RegionId};
+use crate::state::{AppState, ExternalSpace, LabelKind, Location};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
@@ -12,15 +12,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use std::cell::{Cell, RefCell};
 
-/// Navigation target behind a symbol row in [`GoToSymbolDialog`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SymbolJumpTarget {
-    /// Jump to an exact [`Location`] (`Offset` or `External`).
-    Location(Location),
-    /// Jump to a region's pre-label row (`PreLabel(rid)`).
-    PreLabel(RegionId),
-}
-
 /// Address, display name, jump target, and optional region badge for a non-auto symbol listed in [`GoToSymbolDialog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolEntry {
@@ -28,8 +19,8 @@ pub struct SymbolEntry {
     pub address: u16,
     /// User or system label name.
     pub name: String,
-    /// Exact navigation destination for this symbol.
-    pub target: SymbolJumpTarget,
+    /// Exact navigation destination [`Location`] (`Offset`, `External`, or `PreLabel`).
+    pub target: Location,
     /// Optional region badge (`"R1"`, `"R1 ext"`, `"R1 pre"`) when the symbol belongs to an explicit region.
     pub badge: Option<String>,
 }
@@ -76,6 +67,7 @@ impl GoToSymbolDialog {
                     ..
                 } => Some(format!("R{} ext", rid.0)),
                 Location::External { .. } => None,
+                Location::PreLabel(rid) => Some(format!("R{} pre", rid.0)),
             };
             for label in labels {
                 if label.kind != LabelKind::Auto {
@@ -83,7 +75,7 @@ impl GoToSymbolDialog {
                         entry: SymbolEntry {
                             address: addr.0,
                             name: label.name.clone(),
-                            target: SymbolJumpTarget::Location(*loc),
+                            target: *loc,
                             badge: badge.clone(),
                         },
                         lower_name: label.name.to_lowercase(),
@@ -91,14 +83,22 @@ impl GoToSymbolDialog {
                 }
             }
         }
+        // Fallback for `AddressRegion::pre_label` constructed directly on raw `AppState` in tests.
         for region in app_state.address_map.regions() {
-            if let Some(pre) = &region.pre_label {
-                let phys = app_state.address_map.physical_addr(region.file_start);
+            if !app_state
+                .labels
+                .get(&Location::PreLabel(region.id))
+                .is_some_and(|ls| ls.iter().any(|l| l.kind == LabelKind::User))
+                && let Some(pre) = region.pre_label.as_deref().filter(|s| !s.is_empty())
+                && let Some(phys) = app_state
+                    .address_map
+                    .checked_physical_addr(region.file_start)
+            {
                 entries.push(RawSymbolEntry {
                     entry: SymbolEntry {
                         address: phys.0,
-                        name: pre.clone(),
-                        target: SymbolJumpTarget::PreLabel(region.id),
+                        name: pre.to_string(),
+                        target: Location::PreLabel(region.id),
                         badge: Some(format!("R{} pre", region.id.0)),
                     },
                     lower_name: pre.to_lowercase(),
@@ -134,10 +134,7 @@ impl GoToSymbolDialog {
     }
 
     fn action_for_entry(entry: &SymbolEntry) -> AppAction {
-        match entry.target {
-            SymbolJumpTarget::Location(loc) => AppAction::JumpToLocation(loc),
-            SymbolJumpTarget::PreLabel(rid) => AppAction::JumpToPreLabel(rid),
-        }
+        AppAction::JumpToLocation(entry.target)
     }
 
     fn next(&mut self) {

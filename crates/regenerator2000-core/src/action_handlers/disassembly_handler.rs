@@ -822,11 +822,11 @@ fn resolve_site_target_location(
     target_addr: Addr,
 ) -> Result<Location, String> {
     match resolve_site_resolution_target(state, Some(site_loc), target_addr) {
-        ResolutionTarget::Location(loc) => Ok(loc),
-        ResolutionTarget::PreLabel(_) => Err(
+        ResolutionTarget::Location(Location::PreLabel(_)) => Err(
             "Global address offset cannot target a region pre-label; use an operand offset instead"
                 .to_string(),
         ),
+        ResolutionTarget::Location(loc) => Ok(loc),
         ResolutionTarget::Ambiguous(_) => Err(format!(
             "Target address ${:04X} is ambiguous across multiple regions",
             target_addr.0
@@ -1383,6 +1383,7 @@ fn suggest_struct_range_base(
         let is_base_space = match start_loc {
             Location::Offset(off) => state.address_map.region_at_offset(off).is_none(),
             Location::External { space, .. } => space == ExternalSpace::Base,
+            Location::PreLabel(_) => false,
         };
         if is_base_space
             && !state.excluded_addresses.contains(&start_addr)
@@ -1657,7 +1658,9 @@ fn handle_symbolic_offset_dialog(ctx: &mut ActionContext<'_>) {
                             addr: next_addr,
                             space,
                         },
-                        Location::Offset(_) => ctx.state.addr_to_location_fallback(next_addr),
+                        Location::Offset(_) | Location::PreLabel(_) => {
+                            ctx.state.addr_to_location_fallback(next_addr)
+                        }
                     };
                     (next_loc, next_addr)
                 });
@@ -1859,8 +1862,7 @@ fn compute_nudged_symbolic_offset(
     }
 
     let base = match resolve_site_resolution_target(state, site_loc, base_addr) {
-        ResolutionTarget::Location(loc) => SymbolicOffsetBase::Location(loc),
-        ResolutionTarget::PreLabel(rid) => SymbolicOffsetBase::PreLabel(rid),
+        ResolutionTarget::Location(loc) => SymbolicOffsetBase::from_location(loc),
         ResolutionTarget::Ambiguous(_) => {
             return Err(format!(
                 "Base address ${base_addr:04X} is ambiguous across multiple regions"
@@ -3042,13 +3044,11 @@ impl DomainActionHandler for DisassemblyActionHandler {
                     } else {
                         let old_labels = ctx.state.labels.clone();
                         let old_cross_refs = ctx.state.cross_refs.clone();
-                        let old_pre_label_xrefs = ctx.state.pre_label_xrefs.clone();
                         let command = Command::SetUserExcludedAddress {
                             location: ext_loc,
                             add: true,
                             old_labels,
                             old_cross_refs,
-                            old_pre_label_xrefs,
                         };
                         ctx.preserve_cursor(|c| {
                             command.apply(c.state);
@@ -5752,6 +5752,117 @@ mod tests {
                 .pre_label
                 .as_deref(),
             Some("stub_src")
+        );
+    }
+
+    #[test]
+    fn test_auto_pre_label_actions_find_refs_rename_clear_undo_and_jump() {
+        let mut core = Core::new();
+        // Base [0..4) @ $0801: LDA $0805,X (BD 05 08), RTS (60)
+        // R1 [4..6) @ $0334 (phys $0805, pre_label: None): NOP, RTS
+        core.state
+            .load_binary(Addr(0x0801), vec![0xBD, 0x05, 0x08, 0x60, 0xEA, 0x60])
+            .expect("binary loads");
+        core.state.block_types = vec![BlockType::Code; 6];
+        core.apply_action(AppAction::AddAddressRegion(AddressRegion {
+            id: RegionId(1),
+            file_start: 4,
+            file_end: 6,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: None,
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        }));
+
+        // 1. Auto PreLabel row `f_0805` is emitted with x-ref to $0801.
+        let auto_pre_idx = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.kind == DisassemblyLineKind::PreLabel(RegionId(1)))
+            .expect("Auto PreLabel(R1) line");
+        assert_eq!(
+            core.state.disassembly[auto_pre_idx].label.as_deref(),
+            Some("f_0805")
+        );
+        assert!(
+            core.state.disassembly[auto_pre_idx]
+                .comment
+                .contains("x-ref: $0801")
+        );
+
+        // 2. Pressing `x` (FindReferences) on the auto PreLabel opens DialogType::FindReferences with Location::PreLabel(R1).
+        core.view.cursor_index = auto_pre_idx;
+        let xref_events = core.apply_action(AppAction::FindReferences);
+        assert!(
+            xref_events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::FindReferences {
+                    address: Addr(0x0805),
+                    target: Location::PreLabel(RegionId(1)),
+                })
+            )),
+            "Expected Location::PreLabel(R1): {xref_events:?}"
+        );
+
+        // 3. Pressing `l` (SetLabel) on the auto PreLabel opens RegionPreLabel with empty initial_name.
+        let label_events = core.apply_action(AppAction::SetLabel);
+        assert!(
+            label_events.iter().any(|e| matches!(
+                e,
+                CoreEvent::DialogRequested(DialogType::RegionPreLabel {
+                    region_id: RegionId(1),
+                    physical_address: Addr(0x0805),
+                    initial_name,
+                }) if initial_name.is_empty()
+            )),
+            "Expected empty initial_name for auto PreLabel: {label_events:?}"
+        );
+
+        // 4. Setting a custom pre_label overrides `f_0805`; clearing it reverts to `f_0805` (with Undo).
+        core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: Some("copy_src".to_string()),
+        });
+        assert_eq!(
+            core.state.effective_pre_label(RegionId(1)),
+            Some("copy_src"),
+            "explicit pre_label should override auto f_0805"
+        );
+
+        core.apply_action(AppAction::SetRegionPreLabel {
+            region_id: RegionId(1),
+            pre_label: None,
+        });
+        assert_eq!(
+            core.state.effective_pre_label(RegionId(1)),
+            Some("f_0805"),
+            "clearing explicit pre_label should revert to auto f_0805"
+        );
+
+        core.apply_action(AppAction::Undo);
+        assert_eq!(
+            core.state.effective_pre_label(RegionId(1)),
+            Some("copy_src"),
+            "undoing clear should restore explicit copy_src"
+        );
+
+        // 5. Jumping to operand from `lda copy_src,x` ($0801) lands on PreLabel(R1).
+        let copy_idx = core
+            .state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(0))
+            .expect("copy instruction at offset 0");
+        core.view.cursor_index = copy_idx;
+        core.apply_action(AppAction::JumpToOperand);
+        assert_eq!(
+            core.state.disassembly[core.view.cursor_index].kind,
+            DisassemblyLineKind::PreLabel(RegionId(1)),
+            "jumping from lda copy_src,x should land on PreLabel(R1)"
         );
     }
 

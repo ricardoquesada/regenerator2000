@@ -403,6 +403,7 @@ impl AppState {
                 space: ExternalSpace::Base,
                 ..
             } => None,
+            Location::PreLabel(rid) => Some(rid),
         };
 
         DisassemblyLine {

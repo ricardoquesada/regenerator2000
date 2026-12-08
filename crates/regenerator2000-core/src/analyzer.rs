@@ -11,7 +11,7 @@ use crate::disassembler::symbols::{
 };
 use crate::state::{
     Addr, AppState, BlockType, ExternalSpace, ImmediateFormat, Label, LabelKind, LabelType,
-    Location, OffsetAddressing, RegionId, ResolutionTarget, SymbolicOffsetBase, XRef, XRefKind,
+    Location, OffsetAddressing, ResolutionTarget, XRef, XRefKind,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -23,8 +23,6 @@ pub struct AnalysisResult {
     pub labels: BTreeMap<Location, Vec<Label>>,
     /// Inverted index that maps each target [`Location`] to a sorted, deduplicated [`XRef`] list.
     pub cross_refs: BTreeMap<Location, Vec<XRef>>,
-    /// Inverted index that maps each region `PreLabel` [`RegionId`] to a sorted, deduplicated [`XRef`] list.
-    pub pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
 }
 
 /// Stores incoming [`XRef`] edges and the first observed [`LabelType`] for a target location.
@@ -35,7 +33,6 @@ struct UsageData {
 
 enum AnalyzedTarget {
     Location(Location, LabelType),
-    PreLabel(RegionId),
     Ambiguous,
 }
 
@@ -59,13 +56,12 @@ fn resolve_tier1_target(
                         .base_addr(&state.address_map)
                         .is_some_and(|b| b.0 <= 0x00FF))
         })?;
-    Some(match sym.base {
-        SymbolicOffsetBase::Location(base_loc) => {
-            let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
-            AnalyzedTarget::Location(base_loc, label_type.normalize_for_address(base_addr))
-        }
-        SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
-    })
+    let base_loc = sym.base.to_location();
+    let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
+    Some(AnalyzedTarget::Location(
+        base_loc,
+        label_type.normalize_for_address(base_addr),
+    ))
 }
 
 /// Resolves `raw_target` from `site_loc` through [`AddressMap::resolve_target`] and redirects to
@@ -101,23 +97,14 @@ fn resolve_analyzed_target(
                 &state.annotations,
                 &state.address_map,
             ) {
-                match sym.base {
-                    SymbolicOffsetBase::Location(base_loc) => {
-                        let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
-                        AnalyzedTarget::Location(
-                            base_loc,
-                            label_type.normalize_for_address(base_addr),
-                        )
-                    }
-                    SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
-                }
+                let base_loc = sym.base.to_location();
+                let base_addr = sym.base_addr(&state.address_map).unwrap_or(raw_target);
+                AnalyzedTarget::Location(base_loc, label_type.normalize_for_address(base_addr))
+            } else if matches!(resolved_loc, Location::PreLabel(_)) {
+                AnalyzedTarget::Location(resolved_loc, label_type.normalize_for_address(raw_target))
             } else {
                 AnalyzedTarget::Location(resolved_loc, label_type)
             }
-        }
-        ResolutionTarget::PreLabel(rid) => {
-            resolve_tier1_target(site_loc, raw_target, label_type, addressing, state)
-                .unwrap_or(AnalyzedTarget::PreLabel(rid))
         }
         ResolutionTarget::Ambiguous(_) => {
             resolve_tier1_target(site_loc, raw_target, label_type, addressing, state)
@@ -126,7 +113,7 @@ fn resolve_analyzed_target(
     }
 }
 
-/// Computes a globally unique auto-label name, suffixing collisions with `_r{id}` / `_base` / `_ext`
+/// Computes a globally unique auto-label name, suffixing collisions with `_r{id}` / `_base` / `_ext` / `_r{id}_pre`
 /// (plus a numeric tie-breaker if that suffix is already taken by another label).
 #[must_use]
 fn allocate_unique_auto_name(
@@ -154,6 +141,7 @@ fn allocate_unique_auto_name(
             space: ExternalSpace::Isolated(rid),
             ..
         } => format!("_r{}_ext", rid.0),
+        Location::PreLabel(rid) => format!("_r{}_pre", rid.0),
     };
 
     let base_candidate = format!("{base_name}{suffix}");
@@ -190,7 +178,6 @@ fn allocate_unique_auto_name(
 #[must_use]
 pub fn analyze(state: &AppState) -> AnalysisResult {
     let mut usage_map: BTreeMap<Location, UsageData> = BTreeMap::new();
-    let mut pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>> = BTreeMap::new();
     let mut pc = 0;
     let data_len = state.raw_data.len();
 
@@ -243,7 +230,6 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                         pc,
                         pc_addr,
                         &mut usage_map,
-                        &mut pre_label_xrefs,
                     );
                     pc += size;
                 } else {
@@ -264,7 +250,6 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                     );
                     update_usage(
                         &mut usage_map,
-                        &mut pre_label_xrefs,
                         &target,
                         XRef::new_with_offset(pc_addr, pc, XRefKind::Offset),
                     );
@@ -282,26 +267,12 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
             }
             BlockType::LoHiAddress => {
                 let count = contiguous_block_len(state, pc, BlockType::LoHiAddress);
-                analyze_split_address_table(
-                    state,
-                    pc,
-                    count,
-                    true,
-                    &mut usage_map,
-                    &mut pre_label_xrefs,
-                );
+                analyze_split_address_table(state, pc, count, true, &mut usage_map);
                 pc += count;
             }
             BlockType::HiLoAddress => {
                 let count = contiguous_block_len(state, pc, BlockType::HiLoAddress);
-                analyze_split_address_table(
-                    state,
-                    pc,
-                    count,
-                    false,
-                    &mut usage_map,
-                    &mut pre_label_xrefs,
-                );
+                analyze_split_address_table(state, pc, count, false, &mut usage_map);
                 pc += count;
             }
             BlockType::LoHiWord | BlockType::HiLoWord => {
@@ -338,13 +309,9 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
         let xref = match site_loc {
             Location::Offset(off) => XRef::new_with_offset(site_addr, off, XRefKind::Offset),
             Location::External { .. } => XRef::new(site_addr, XRefKind::Offset),
+            Location::PreLabel(_) => continue,
         };
-        update_usage(&mut usage_map, &mut pre_label_xrefs, &target, xref);
-    }
-
-    for refs in pre_label_xrefs.values_mut() {
-        refs.sort_unstable();
-        refs.dedup();
+        update_usage(&mut usage_map, &target, xref);
     }
 
     // Pre-seed global symbol namespace with all `User` labels and all `AddressRegion::pre_label`s.
@@ -376,9 +343,26 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
         let is_base_space = match loc {
             Location::Offset(off) => state.address_map.region_at_offset(off).is_none(),
             Location::External { space, .. } => space == ExternalSpace::Base,
+            Location::PreLabel(_) => false,
         };
         let is_excluded = state.user_excluded_addresses.contains(&loc)
-            || (is_base_space && state.excluded_addresses.contains(&addr));
+            || match loc {
+                Location::Offset(_) => is_base_space && state.excluded_addresses.contains(&addr),
+                Location::External {
+                    space: ExternalSpace::Base,
+                    ..
+                } => state.excluded_addresses.contains(&addr),
+                Location::External {
+                    space: ExternalSpace::Isolated(_),
+                    ..
+                } => false,
+                Location::PreLabel(_) => {
+                    state.excluded_addresses.contains(&addr)
+                        || state
+                            .user_excluded_addresses
+                            .contains(&Location::external_base(addr))
+                }
+            };
 
         if !refs.is_empty() {
             refs.sort_unstable();
@@ -392,6 +376,20 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
                     loc_labels.push(existing.clone());
                 }
             }
+        }
+        if loc_labels.is_empty()
+            && let Location::PreLabel(rid) = loc
+            && let Some(pre) = state
+                .address_map
+                .region_by_id(rid)
+                .and_then(|r| r.pre_label.as_ref())
+                .filter(|s| !s.is_empty())
+        {
+            loc_labels.push(Label {
+                name: pre.clone(),
+                label_type: LabelType::UserDefined,
+                kind: LabelKind::User,
+            });
         }
 
         if !is_excluded && is_base_space {
@@ -431,8 +429,13 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
     }
 
     // Preserve unreferenced user-defined labels.
-    for (loc, label_vec) in &state.labels {
-        if labels.contains_key(loc) {
+    for (&loc, label_vec) in &state.labels {
+        if labels.contains_key(&loc) {
+            continue;
+        }
+        if let Location::PreLabel(rid) = loc
+            && state.address_map.region_by_id(rid).is_none()
+        {
             continue;
         }
         let preserved: Vec<Label> = label_vec
@@ -441,7 +444,22 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
             .cloned()
             .collect();
         if !preserved.is_empty() {
-            labels.insert(*loc, preserved);
+            labels.insert(loc, preserved);
+        }
+    }
+    for region in state.address_map.regions() {
+        let pre_loc = Location::PreLabel(region.id);
+        if !labels.contains_key(&pre_loc)
+            && let Some(pre) = region.pre_label.as_ref().filter(|s| !s.is_empty())
+        {
+            labels.insert(
+                pre_loc,
+                vec![Label {
+                    name: pre.clone(),
+                    label_type: LabelType::UserDefined,
+                    kind: LabelKind::User,
+                }],
+            );
         }
     }
 
@@ -457,11 +475,7 @@ pub fn analyze(state: &AppState) -> AnalysisResult {
         });
     }
 
-    AnalysisResult {
-        labels,
-        cross_refs,
-        pre_label_xrefs,
-    }
+    AnalysisResult { labels, cross_refs }
 }
 
 /// Returns `true` when `pc` and `pc + 1` both have `block_type` inside the same region span
@@ -508,7 +522,6 @@ fn analyze_split_address_table(
     count: usize,
     lo_first: bool,
     usage_map: &mut BTreeMap<Location, UsageData>,
-    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
 ) {
     let pair_count = count / 2;
 
@@ -555,37 +568,21 @@ fn analyze_split_address_table(
                     &state.annotations,
                     &state.address_map,
                 ) {
-                    match sym.base {
-                        SymbolicOffsetBase::Location(base_loc) => {
-                            let base_addr = sym.base_addr(&state.address_map).unwrap_or(val);
-                            AnalyzedTarget::Location(
-                                base_loc,
-                                LabelType::AbsoluteAddress.normalize_for_address(base_addr),
-                            )
-                        }
-                        SymbolicOffsetBase::PreLabel(rid) => AnalyzedTarget::PreLabel(rid),
-                    }
+                    let base_loc = sym.base.to_location();
+                    let base_addr = sym.base_addr(&state.address_map).unwrap_or(val);
+                    AnalyzedTarget::Location(
+                        base_loc,
+                        LabelType::AbsoluteAddress.normalize_for_address(base_addr),
+                    )
+                } else if matches!(eff_loc, Location::PreLabel(_)) {
+                    AnalyzedTarget::Location(
+                        eff_loc,
+                        LabelType::AbsoluteAddress.normalize_for_address(val),
+                    )
                 } else {
                     AnalyzedTarget::Location(eff_loc, LabelType::AbsoluteAddress)
                 }
             }
-            ResolutionTarget::PreLabel(rid) => resolve_tier1_target(
-                first_loc,
-                val,
-                LabelType::AbsoluteAddress,
-                OffsetAddressing::Absolute,
-                state,
-            )
-            .or_else(|| {
-                resolve_tier1_target(
-                    second_loc,
-                    val,
-                    LabelType::AbsoluteAddress,
-                    OffsetAddressing::Absolute,
-                    state,
-                )
-            })
-            .unwrap_or(AnalyzedTarget::PreLabel(rid)),
             ResolutionTarget::Ambiguous(_) => resolve_tier1_target(
                 first_loc,
                 val,
@@ -606,7 +603,6 @@ fn analyze_split_address_table(
         };
         update_usage(
             usage_map,
-            pre_label_xrefs,
             &target,
             XRef::new_with_offset(first_addr, first_off, XRefKind::Offset),
         );
@@ -621,7 +617,6 @@ fn analyze_instruction(
     pc: usize,
     address: Addr,
     usage_map: &mut BTreeMap<Location, UsageData>,
-    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
 ) {
     let site_loc = Location::Offset(pc);
     let kind = opcode.xref_kind().unwrap_or(XRefKind::Read);
@@ -641,7 +636,7 @@ fn analyze_instruction(
                     OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
         AddressingMode::ZeroPageX | AddressingMode::ZeroPageY => {
@@ -653,7 +648,7 @@ fn analyze_instruction(
                     OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
         AddressingMode::Relative => {
@@ -667,7 +662,7 @@ fn analyze_instruction(
                     OffsetAddressing::Absolute,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
         AddressingMode::Absolute => {
@@ -685,7 +680,7 @@ fn analyze_instruction(
                     OffsetAddressing::Absolute,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
         AddressingMode::AbsoluteX | AddressingMode::AbsoluteY => {
@@ -698,7 +693,7 @@ fn analyze_instruction(
                     OffsetAddressing::Absolute,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
         AddressingMode::Indirect => {
@@ -711,7 +706,7 @@ fn analyze_instruction(
                     OffsetAddressing::Absolute,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &ptr_target, xref);
+                update_usage(usage_map, &ptr_target, xref);
 
                 // When `JMP ($xxxx)` resolves unambiguously to an internal 2-byte `BlockType::Address`
                 // vector within the same region span, dereference it and record a `Jump` X-ref from `pc`.
@@ -738,9 +733,9 @@ fn analyze_instruction(
                         );
                         let dest_loc = match &dest_target {
                             AnalyzedTarget::Location(loc, _) => Some(*loc),
-                            AnalyzedTarget::PreLabel(_) | AnalyzedTarget::Ambiguous => None,
+                            AnalyzedTarget::Ambiguous => None,
                         };
-                        update_usage(usage_map, pre_label_xrefs, &dest_target, xref);
+                        update_usage(usage_map, &dest_target, xref);
                         if let Some(loc) = dest_loc
                             && let Some(usage) = usage_map.get_mut(&loc)
                             && usage.label_type == LabelType::AbsoluteAddress
@@ -760,7 +755,7 @@ fn analyze_instruction(
                     OffsetAddressing::ZeroPage,
                     state,
                 );
-                update_usage(usage_map, pre_label_xrefs, &target, xref);
+                update_usage(usage_map, &target, xref);
             }
         }
     }
@@ -797,32 +792,26 @@ fn promote_return_labels(state: &AppState, usage_map: &mut BTreeMap<Location, Us
     }
 }
 
-/// Appends `xref` to `target` in `map` (or `pre_label_xrefs`) and retains the first [`LabelType`].
-fn update_usage(
-    map: &mut BTreeMap<Location, UsageData>,
-    pre_label_xrefs: &mut BTreeMap<RegionId, Vec<XRef>>,
-    target: &AnalyzedTarget,
-    xref: XRef,
-) {
-    match *target {
-        AnalyzedTarget::Location(loc, priority) => {
-            map.entry(loc)
-                .and_modify(|usage| {
-                    usage.xrefs.push(xref);
-                })
-                .or_insert_with(|| UsageData {
-                    xrefs: vec![xref],
-                    label_type: priority,
-                });
-        }
-        AnalyzedTarget::PreLabel(rid) => {
-            pre_label_xrefs.entry(rid).or_default().push(XRef {
+/// Appends `xref` to `target` in `map` and retains the first [`LabelType`].
+fn update_usage(map: &mut BTreeMap<Location, UsageData>, target: &AnalyzedTarget, xref: XRef) {
+    if let AnalyzedTarget::Location(loc, priority) = *target {
+        let stored_xref = if matches!(loc, Location::PreLabel(_)) {
+            XRef {
                 from: xref.from,
                 from_offset: xref.from_offset,
                 kind: XRefKind::Offset,
+            }
+        } else {
+            xref
+        };
+        map.entry(loc)
+            .and_modify(|usage| {
+                usage.xrefs.push(stored_xref);
+            })
+            .or_insert_with(|| UsageData {
+                xrefs: vec![stored_xref],
+                label_type: priority,
             });
-        }
-        AnalyzedTarget::Ambiguous => {}
     }
 }
 
@@ -974,7 +963,9 @@ pub fn flow_analyze(state: &AppState, start: Addr) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{AppState, BlockType, OffsetRadix, SymbolicOffset};
+    use crate::state::{
+        AppState, BlockType, OffsetRadix, RegionId, SymbolicOffset, SymbolicOffsetBase,
+    };
 
     fn loc(state: &AppState, addr: u16) -> Location {
         state.addr_to_location_fallback(Addr(addr))
@@ -2653,9 +2644,9 @@ mod tests {
 
         let res = analyze(&state);
 
-        // PreLabel XRef recorded strictly in pre_label_xrefs[R1], never on Location::Offset(9)
+        // PreLabel XRef recorded strictly in cross_refs[Location::PreLabel(R1)], never on Location::Offset(9)
         assert_eq!(
-            res.pre_label_xrefs.get(&RegionId(1)),
+            res.cross_refs.get(&Location::PreLabel(RegionId(1))),
             Some(&vec![XRef::new_with_offset(
                 Addr(0x0801),
                 0,
@@ -2893,5 +2884,220 @@ mod tests {
 
         // flow_analyze(state, Addr(0x0334)) is ambiguous across R1/R2 and must return empty
         assert!(flow_analyze(&state, Addr(0x0334)).is_empty());
+    }
+
+    #[test]
+    fn test_auto_pre_label_generated_only_when_referenced_and_deduped() {
+        use crate::state::{AddressMap, AddressRegion, ImmediateFormat, RegionKind};
+
+        let mut state = AppState::new();
+        // Base [0, 9) @ $0801:
+        //   0..3 ($0801): LDA $080A,X (BD 0A 08) -> R1 physical start ($080A)
+        //   3..5 ($0804): LDA #$0D (A9 0D) with LowByte($080D) -> R2 physical start ($080D)
+        //   5..9 ($0806): NOPs + RTS
+        // R1 [9, 12)  @ $0334 (phys $080A): pre_label = None (referenced by LDA ,X -> f_080A)
+        // R2 [12, 15) @ $0400 (phys $080D): pre_label = None (referenced by LowByte -> p_080D)
+        // R3 [15, 18) @ $0500 (phys $0810): pre_label = None (unreferenced -> no auto pre-label)
+        state.raw_data = vec![
+            0xBD, 0x0A, 0x08, // 0..3 ($0801): LDA $080A,X
+            0xA9, 0x0D, // 3..5 ($0804): LDA #$0D
+            0xEA, 0xEA, 0xEA, 0x60, // 5..9 ($0806): NOPs + RTS
+            0x60, 0xEA, 0xEA, // 9..12: R1
+            0x60, 0xEA, 0xEA, // 12..15: R2
+            0x60, 0xEA, 0xEA, // 15..18: R3
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 9,
+                    file_end: 12,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 12,
+                    file_end: 15,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(3),
+                    file_start: 15,
+                    file_end: 18,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0500),
+                    },
+                    name: None,
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.annotations.update(Location::Offset(3), |e| {
+            e.immediate_format = Some(ImmediateFormat::LowByte(Addr(0x080D)));
+        });
+
+        let result = analyze(&state);
+        assert_eq!(
+            result
+                .labels
+                .get(&Location::PreLabel(RegionId(1)))
+                .and_then(|ls| ls.first())
+                .map(|l| (l.name.as_str(), &l.kind, l.label_type)),
+            Some(("f_080A", &LabelKind::Auto, LabelType::Field)),
+            "indexed read at $0801 should give R1 auto pre-label f_080A"
+        );
+        assert_eq!(
+            result
+                .labels
+                .get(&Location::PreLabel(RegionId(2)))
+                .and_then(|ls| ls.first())
+                .map(|l| (l.name.as_str(), &l.kind, l.label_type)),
+            Some(("p_080D", &LabelKind::Auto, LabelType::Pointer)),
+            "immediate low-byte reference at $0804 should give R2 auto pre-label p_080D"
+        );
+        assert!(
+            !result.labels.contains_key(&Location::PreLabel(RegionId(3))),
+            "Unreferenced relocated region must not get an auto PreLabel"
+        );
+        assert_eq!(
+            result.cross_refs.get(&Location::PreLabel(RegionId(1))),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0801),
+                0,
+                XRefKind::Offset
+            )]),
+            "R1 should record incoming xref from $0801"
+        );
+        assert_eq!(
+            result.cross_refs.get(&Location::PreLabel(RegionId(2))),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0804),
+                3,
+                XRefKind::Offset
+            )]),
+            "R2 should record incoming xref from $0804"
+        );
+        assert!(
+            !result
+                .labels
+                .contains_key(&Location::external_base(Addr(0x080A)))
+                && !result
+                    .cross_refs
+                    .contains_key(&Location::external_base(Addr(0x080A))),
+            "Referenced R1 physical start must not emit an external equate"
+        );
+
+        // Collision: a user label named `f_080A` forces R1's auto pre-label to `f_080A_r1_pre`.
+        state.labels.insert(
+            Location::Offset(5),
+            vec![Label {
+                name: "f_080A".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        let collided = analyze(&state);
+        assert_eq!(
+            collided
+                .labels
+                .get(&Location::PreLabel(RegionId(1)))
+                .and_then(|ls| ls.first())
+                .map(|l| l.name.as_str()),
+            Some("f_080A_r1_pre"),
+            "name collision with user label f_080A should suffix R1 pre-label with _r1_pre"
+        );
+    }
+
+    #[test]
+    fn test_auto_pre_label_suppressed_when_physical_addr_excluded() {
+        use crate::state::{AddressMap, AddressRegion, RegionKind};
+
+        let mut state = AppState::new();
+        // 0..3 ($0801): JMP $0805 (references physical start of R1)
+        // 3    ($0804): RTS
+        // 4..6 (R1, relocated @ $0334, physical start $0805): RTS, NOP
+        state.raw_data = vec![0x4C, 0x05, 0x08, 0x60, 0x60, 0xEA];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            }],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        // 1. System excluded physical address ($0805) suppresses auto PreLabel but keeps CrossRef.
+        state.excluded_addresses.insert(Addr(0x0805));
+        let sys_excluded = analyze(&state);
+        assert!(
+            !sys_excluded
+                .labels
+                .contains_key(&Location::PreLabel(RegionId(1))),
+            "system-excluded physical address $0805 must suppress auto PreLabel"
+        );
+        assert_eq!(
+            sys_excluded
+                .cross_refs
+                .get(&Location::PreLabel(RegionId(1))),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0801),
+                0,
+                XRefKind::Offset
+            )]),
+            "cross_refs[PreLabel(R1)] must still be recorded when physical addr is system-excluded"
+        );
+
+        // 2. User-excluded Location::PreLabel(R1) also suppresses auto PreLabel while preserving XRef.
+        state.excluded_addresses.clear();
+        state
+            .user_excluded_addresses
+            .insert(Location::PreLabel(RegionId(1)));
+        let user_excluded = analyze(&state);
+        assert!(
+            !user_excluded
+                .labels
+                .contains_key(&Location::PreLabel(RegionId(1))),
+            "user-excluded Location::PreLabel(R1) must suppress auto PreLabel"
+        );
+        assert_eq!(
+            user_excluded
+                .cross_refs
+                .get(&Location::PreLabel(RegionId(1))),
+            Some(&vec![XRef::new_with_offset(
+                Addr(0x0801),
+                0,
+                XRefKind::Offset
+            )]),
+            "cross_refs[PreLabel(R1)] must still be recorded when PreLabel is user-excluded"
+        );
     }
 }

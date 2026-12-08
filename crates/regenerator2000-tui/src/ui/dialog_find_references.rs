@@ -15,7 +15,6 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
-use regenerator2000_core::event::FindReferencesTarget;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -125,42 +124,28 @@ pub struct FindReferencesDialog {
 
 impl FindReferencesDialog {
     /// Creates a [`FindReferencesDialog`] for `target_address` and `target` with sorted and
-    /// deduplicated [`XRef`] entries from [`AppState::cross_refs`] or [`AppState::pre_label_xrefs`].
+    /// deduplicated [`XRef`] entries from [`AppState::cross_refs`].
     ///
     /// This constructor formats each entry with a 5-character left-aligned access badge
     /// (`format!("${ref_addr:04X}: {badge:<5}")`). Instruction mnemonics align in a single
     /// column across 3-character (`[R]`, `[W]`, `[C]`, `[J]`, `[O]`) and 5-character (`[R/W]`) badges.
     #[must_use]
-    pub fn new(app_state: &AppState, target_address: Addr, target: FindReferencesTarget) -> Self {
-        let (mut refs, custom_title) = match target {
-            FindReferencesTarget::Location(loc) => {
-                let title = match loc {
-                    Location::Offset(off) => app_state.address_map.region_at_offset(off).map(|r| {
-                        format!(" References to ${:04X} [R{}] ", target_address.0, r.id.0)
-                    }),
-                    Location::External { .. } => None,
-                };
-                (
-                    app_state.cross_refs.get(&loc).cloned().unwrap_or_default(),
-                    title,
-                )
-            }
-            FindReferencesTarget::PreLabel(rid) => {
-                let title = app_state
-                    .address_map
-                    .region_by_id(rid)
-                    .and_then(|r| r.pre_label.as_ref())
-                    .map(|lbl| format!(" References to {lbl} (${:04X}) ", target_address.0));
-                (
-                    app_state
-                        .pre_label_xrefs
-                        .get(&rid)
-                        .cloned()
-                        .unwrap_or_default(),
-                    title,
-                )
-            }
+    pub fn new(app_state: &AppState, target_address: Addr, target: Location) -> Self {
+        let custom_title = match target {
+            Location::Offset(off) => app_state
+                .address_map
+                .region_at_offset(off)
+                .map(|r| format!(" References to ${:04X} [R{}] ", target_address.0, r.id.0)),
+            Location::PreLabel(rid) => app_state
+                .effective_pre_label(rid)
+                .map(|lbl| format!(" References to {lbl} (${:04X}) ", target_address.0)),
+            Location::External { .. } => None,
         };
+        let mut refs = app_state
+            .cross_refs
+            .get(&target)
+            .cloned()
+            .unwrap_or_default();
         // Sort references for consistent display by (from, from_offset, kind)
         refs.sort_unstable();
         refs.dedup();
@@ -518,11 +503,8 @@ mod tests {
             ],
         );
 
-        let mut dialog = FindReferencesDialog::new(
-            &app_state,
-            target,
-            FindReferencesTarget::Location(Location::external_base(target)),
-        );
+        let mut dialog =
+            FindReferencesDialog::new(&app_state, target, Location::external_base(target));
         assert_eq!(
             dialog.references,
             vec![
@@ -572,11 +554,7 @@ mod tests {
             ],
         );
 
-        let dialog = FindReferencesDialog::new(
-            &app_state,
-            target,
-            FindReferencesTarget::Location(Location::external_base(target)),
-        );
+        let dialog = FindReferencesDialog::new(&app_state, target, Location::external_base(target));
         let mut ui_state = UIState::new(Theme::default());
         let backend = TestBackend::new(80, 20);
         let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
@@ -637,11 +615,7 @@ mod tests {
             ],
         );
 
-        let dialog = FindReferencesDialog::new(
-            &app_state,
-            Addr(0x0800),
-            FindReferencesTarget::Location(Location::Offset(8)),
-        );
+        let dialog = FindReferencesDialog::new(&app_state, Addr(0x0800), Location::Offset(8));
         assert_eq!(
             dialog.custom_title.as_deref(),
             Some(" References to $0800 [R1] ")
@@ -674,11 +648,8 @@ mod tests {
             ],
         );
 
-        let mut dialog = FindReferencesDialog::new(
-            &app_state,
-            target,
-            FindReferencesTarget::Location(Location::external_base(target)),
-        );
+        let mut dialog =
+            FindReferencesDialog::new(&app_state, target, Location::external_base(target));
         let mut ui_state = UIState::new(Theme::default());
 
         assert_eq!(dialog.filter, XRefFilter::All);

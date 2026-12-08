@@ -148,8 +148,6 @@ pub enum AppAction {
     NavigateToAddress(Addr),
     /// Jump the disassembly view to the specified canonical [`Location`].
     JumpToLocation(Location),
-    /// Jump the disassembly view to the `PreLabel` banner of [`RegionId`].
-    JumpToPreLabel(RegionId),
     /// Open the Address Region editor modal (`Shift+R`).
     OpenAddressRegionDialog,
     /// Add a new [`AddressRegion`] to [`AppState::address_map`](super::AppState::address_map).
@@ -414,7 +412,6 @@ impl AppAction {
                 | AppAction::ViceSetMemoryDumpAddress { .. }
                 | AppAction::NavigateToAddress(_)
                 | AppAction::JumpToLocation(_)
-                | AppAction::JumpToPreLabel(_)
                 | AppAction::AddAddressRegion(_)
                 | AppAction::UpdateAddressRegion(_)
                 | AppAction::RemoveAddressRegion(_)

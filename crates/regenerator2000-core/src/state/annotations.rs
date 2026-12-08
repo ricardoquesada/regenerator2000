@@ -211,7 +211,7 @@ impl AnnotationManager {
             Entry::Occupied(mut entry) => {
                 let old_scope = entry.get().scope;
                 f(entry.get_mut());
-                if matches!(location, Location::External { .. }) {
+                if matches!(location, Location::External { .. } | Location::PreLabel(_)) {
                     entry.get_mut().scope = None;
                 }
                 entry.get_mut().normalize();
@@ -224,7 +224,7 @@ impl AnnotationManager {
             Entry::Vacant(entry) => {
                 let mut new_entry = AddressEntry::default();
                 f(&mut new_entry);
-                if matches!(location, Location::External { .. }) {
+                if matches!(location, Location::External { .. } | Location::PreLabel(_)) {
                     new_entry.scope = None;
                 }
                 new_entry.normalize();
@@ -307,6 +307,16 @@ impl AnnotationManager {
         self.map.clear();
         self.scopes.clear();
         self.scope_ends.clear();
+    }
+
+    /// Returns a persistent copy excluding any [`Location::PreLabel`] keys for `.regen2000proj` v2 export.
+    #[must_use]
+    pub(crate) fn without_pre_labels(&self) -> Self {
+        let mut copy = self.clone();
+        copy.map
+            .retain(|loc, entry| !matches!(loc, Location::PreLabel(_)) && entry.is_persistent());
+        copy.rebuild_scope_indices();
+        copy
     }
 
     /// Returns `true` if there are no annotations stored.

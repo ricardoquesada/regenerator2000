@@ -46,15 +46,6 @@ pub enum ExportFormat {
     Html,
 }
 
-/// Target of a [`DialogType::FindReferences`] query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FindReferencesTarget {
-    /// Standard [`Location`] (`Location::Offset` or `Location::External`).
-    Location(Location),
-    /// Physical storage `PreLabel` of an [`AddressRegion`].
-    PreLabel(RegionId),
-}
-
 /// Modal dialog variants that the core engine can request from a frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogType {
@@ -109,12 +100,12 @@ pub enum DialogType {
         /// Suggested filename stem or path, if available.
         initial_filename: Option<String>,
     },
-    /// Cross-reference list dialog for the given target address and location/pre-label.
+    /// Cross-reference list dialog for the given target address and location.
     FindReferences {
         /// Display [`Addr`] for the modal title.
         address: Addr,
-        /// Exact [`FindReferencesTarget`] (`Location` or `PreLabel(RegionId)`).
-        target: FindReferencesTarget,
+        /// Exact [`Location`] (`Offset`, `External`, or `PreLabel`).
+        target: Location,
     },
     /// Symbol search and jump dialog.
     GoToSymbol,

@@ -79,7 +79,6 @@ impl Disassembler {
         splitters: &BTreeSet<Addr>,
     ) -> Vec<DisassemblyLine> {
         let empty_enums = BTreeMap::new();
-        let empty_pre_xrefs = BTreeMap::new();
         let address_map = AddressMap::new(origin);
         let loc_labels: BTreeMap<Location, Vec<Label>> = labels
             .iter()
@@ -111,7 +110,6 @@ impl Disassembler {
             settings,
             annotations,
             cross_refs: &loc_xrefs,
-            pre_label_xrefs: &empty_pre_xrefs,
             collapsed_blocks,
             splitters: &loc_splitters,
             scope_ends: annotations.scope_ends_set(),

@@ -1110,10 +1110,8 @@ pub struct OperandJumpTarget {
     /// Points to `sym.base` instead of the raw stored address when a Tier 1 or Tier 2
     /// [`SymbolicOffset`] applies (for example, `handler` rather than `handler - 1`).
     pub target_address: Addr,
-    /// Resolved destination [`Location`], if unambiguous (`None` when unresolved, ambiguous, or a `PreLabel`).
+    /// Resolved destination [`Location`], if unambiguous (`None` when unresolved or ambiguous).
     pub target_location: Option<Location>,
-    /// Resolved [`RegionId`] when targeting an [`AddressRegion::pre_label`](super::AddressRegion::pre_label).
-    pub target_pre_label: Option<RegionId>,
     /// Verbatim operand expression shown on the source disassembly line
     /// (for example, `"<(state_0_border_red - 1)"`, `"idle"`, or `"$0835"`).
     pub operand_expr: String,
@@ -1134,7 +1132,6 @@ impl OperandJumpTarget {
         Self {
             target_address,
             target_location: None,
-            target_pre_label: None,
             operand_expr: operand_expr.into(),
             target_preview,
         }
@@ -1146,22 +1143,38 @@ impl OperandJumpTarget {
         self.target_location = location;
         self
     }
-
-    /// Attaches a resolved [`RegionId`] `PreLabel` destination to this [`OperandJumpTarget`].
-    #[must_use]
-    pub fn with_pre_label(mut self, region_id: Option<RegionId>) -> Self {
-        self.target_pre_label = region_id;
-        self
-    }
 }
 
 /// Canonical base anchor for a [`SymbolicOffset`] expression (`base +/- offset`).
+// TODO(project-v3): When `.regen2000proj` moves past v2, serialize `Location::PreLabel(RegionId)`
+// directly inside `SymbolicOffsetBase::Location` and remove the separate `PreLabel` variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SymbolicOffsetBase {
-    /// Standard internal byte offset or scoped external address.
+    /// Standard internal byte offset, scoped external address, or in-memory `PreLabel`.
     Location(Location),
     /// Physical storage `PreLabel` of an [`AddressRegion`](super::AddressRegion) (`physical_addr(file_start)`).
     PreLabel(RegionId),
+}
+
+impl SymbolicOffsetBase {
+    /// Constructs a [`SymbolicOffsetBase`] from `location`, keeping [`Location::PreLabel`] as
+    /// [`SymbolicOffsetBase::PreLabel`] for `.regen2000proj` v2 serialization compatibility.
+    #[must_use]
+    pub const fn from_location(location: Location) -> Self {
+        match location {
+            Location::PreLabel(rid) => Self::PreLabel(rid),
+            other => Self::Location(other),
+        }
+    }
+
+    /// Converts this base anchor into its unified [`Location`].
+    #[must_use]
+    pub const fn to_location(self) -> Location {
+        match self {
+            Self::Location(loc) => loc,
+            Self::PreLabel(rid) => Location::PreLabel(rid),
+        }
+    }
 }
 
 /// Relational binding that formats an effective 16-bit MOS 6502 address as `base_symbol +/- offset`.
@@ -1232,18 +1245,11 @@ pub struct SymbolicOffset {
 
 impl SymbolicOffset {
     /// Resolves the 16-bit 6502 address of [`Self::base`] against `map`, returning `None` if
-    /// the base sits in a [`RegionKind::NonAddressable`](super::RegionKind::NonAddressable) region
-    /// or references a missing/cleared `PreLabel`.
+    /// the base sits in a [`RegionKind::NonAddressable`](super::RegionKind::NonAddressable) region,
+    /// references a missing or unsupported `PreLabel`, or wraps past `$FFFF`.
     #[must_use]
     pub fn base_addr(self, map: &AddressMap) -> Option<Addr> {
-        match self.base {
-            SymbolicOffsetBase::Location(Location::Offset(off)) => map.offset_to_addr(off),
-            SymbolicOffsetBase::Location(Location::External { addr, .. }) => Some(addr),
-            SymbolicOffsetBase::PreLabel(rid) => map
-                .region_by_id(rid)
-                .filter(|r| r.pre_label.as_deref().is_some_and(|s| !s.is_empty()))
-                .map(|r| map.physical_addr(r.file_start)),
-        }
+        map.location_to_addr(self.base.to_location())
     }
 
     /// Computes the effective 16-bit address `base_addr + offset` if `base_addr` resolves and the

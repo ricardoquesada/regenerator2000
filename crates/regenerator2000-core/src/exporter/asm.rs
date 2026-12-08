@@ -1332,8 +1332,8 @@ mod tests {
             state.raw_data.len(),
         )
         .expect("valid address map");
-        state.pre_label_xrefs.insert(
-            RegionId(1),
+        state.cross_refs.insert(
+            Location::PreLabel(RegionId(1)),
             vec![XRef::new_with_offset(Addr(0x0801), 0, XRefKind::Offset)],
         );
 
@@ -1374,6 +1374,124 @@ mod tests {
         assert!(
             ca65_asm.contains(&expected_ca65),
             "Unexpected ca65 ASM output:\n{ca65_asm}"
+        );
+    }
+
+    #[test]
+    fn test_export_auto_pre_label_asm_html_and_ca65_reanchor() {
+        use crate::exporter::html::render_html_document;
+        use crate::exporter::ir::{ExportOptions, HtmlAnchor, OperandToken, build_export_document};
+        use crate::state::{AddressMap, AddressRegion, RegionId, RegionKind};
+
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x0801));
+        // [0..3): Base ($0801): LDA $0805,X (BD 05 08) -> targets auto PreLabel(R1) = f_0805
+        // [3..4): Base ($0804): RTS (60)
+        // [4..6): R1 ($0334..=$0335, phys $0805, pre_label: None): NOP, RTS
+        // [6..8): R2 ($0400..=$0401, phys $0807, pre_label: None): NOP, RTS (referenced by LDA $0807,X at [8..11))
+        // [8..12): Base ($0809..=$080C): LDA $0807,X (BD 07 08), RTS (60)
+        state.raw_data = vec![
+            0xBD, 0x05, 0x08, 0x60, 0xEA, 0x60, 0xEA, 0x60, 0xBD, 0x07, 0x08, 0x60,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+        state.address_map = AddressMap::try_new(
+            Addr(0x0801),
+            vec![
+                AddressRegion {
+                    id: RegionId(1),
+                    file_start: 4,
+                    file_end: 6,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0334),
+                    },
+                    name: Some("r1".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+                AddressRegion {
+                    id: RegionId(2),
+                    file_start: 6,
+                    file_end: 8,
+                    kind: RegionKind::Relocated {
+                        runtime_origin: Addr(0x0400),
+                    },
+                    name: Some("r2".to_string()),
+                    pre_label: None,
+                    disallow_inward: false,
+                    disallow_outward: false,
+                },
+            ],
+            state.raw_data.len(),
+        )
+        .expect("valid address map");
+
+        state.perform_analysis();
+
+        // 1. 64tass ASM output: emits `f_0805` before `.logical $0334` with x-ref, and NO equate `f_0805 = $0805`
+        state.settings.assembler = Assembler::Tass64;
+        let tass_bundle = render_asm(&state, Path::new("auto_pre.asm"));
+        let tass_asm = &tass_bundle.primary_content;
+        assert!(
+            !tass_asm.contains("f_0805 ="),
+            "Auto PreLabel must not emit a top-of-file equate:\n{tass_asm}"
+        );
+        let expected_r1 = format!(
+            "\n{:<DEFINITION_COLUMN_WIDTH$} ; x-ref: $0801\n.logical $0334\n",
+            "f_0805"
+        );
+        assert!(
+            tass_asm.contains(&expected_r1),
+            "Missing auto PreLabel f_0805 in 64tass output:\n{tass_asm}"
+        );
+        assert!(
+            tass_asm.contains("lda f_0805,x"),
+            "Copy loop must use auto PreLabel operand:\n{tass_asm}"
+        );
+
+        // 2. ca65 ASM output: re-anchors physical PC ($0807) before R2's auto `f_0807:`
+        state.settings.assembler = Assembler::Ca65;
+        let ca65_bundle = render_asm(&state, Path::new("auto_pre_ca65.asm"));
+        let ca65_asm = &ca65_bundle.primary_content;
+        let expected_r2_ca65 = format!(
+            ".org $0807\n{:<DEFINITION_COLUMN_WIDTH$} ; x-ref: $0809\n.org $0400\n",
+            "f_0807:"
+        );
+        assert!(
+            ca65_asm.contains(&expected_r2_ca65),
+            "ca65 must re-anchor physical PC before auto PreLabel:\n{ca65_asm}"
+        );
+
+        // 3. HTML IR & rendering: links `f_0805` to `#P1`
+        state.settings.assembler = Assembler::Tass64;
+        let html_path = Path::new("auto_pre.html");
+        let doc = build_export_document(
+            &state,
+            &ExportOptions::from_state_and_path(&state, html_path),
+        );
+        let copy_row = doc
+            .rows
+            .iter()
+            .find_map(|r| match r {
+                ExportRow::Instruction(inst) if inst.address == Addr(0x0801) => Some(inst),
+                _ => None,
+            })
+            .expect("instruction at $0801");
+        assert_eq!(
+            copy_row.operand_tokens,
+            vec![
+                OperandToken::InternalLink {
+                    text: "f_0805".to_string(),
+                    target: HtmlAnchor::PreLabel(RegionId(1)),
+                },
+                OperandToken::Text(",x".to_string()),
+            ]
+        );
+        let html = render_html_document(&doc, Path::new("auto_pre.html")).primary_content;
+        assert!(html.contains("id=\"P1\""), "Missing PreLabel #P1 in HTML");
+        assert!(
+            html.contains("<a href=\"#P1\">f_0805</a>"),
+            "Missing HTML link to #P1"
         );
     }
 

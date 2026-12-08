@@ -21,7 +21,7 @@ use crate::state::types::{
 };
 use crate::state::{
     AddScopeCommand, AddressEntry, AppState, ExternalSpace, Label, Location, RegionId, RegionKind,
-    ResolutionTarget, SymbolicOffsetBase, TargetSpace, search,
+    ResolutionTarget, TargetSpace, search,
 };
 use crate::view_state::CoreViewState;
 #[cfg(test)]
@@ -395,7 +395,8 @@ fn location_region_id(app_state: &AppState, loc: Location) -> Option<RegionId> {
         Location::External {
             space: ExternalSpace::Isolated(rid),
             ..
-        } => Some(rid),
+        }
+        | Location::PreLabel(rid) => Some(rid),
         Location::External {
             space: ExternalSpace::Base,
             ..
@@ -658,8 +659,8 @@ pub(crate) fn get_cross_references_at(app_state: &AppState, loc: Location) -> Ve
         addr,
         space: ExternalSpace::Base,
     } = loc
-        && let Some(region) = app_state.address_map.find_pre_label_region(addr)
-        && let Some(pre_refs) = app_state.pre_label_xrefs.get(&region.id)
+        && let Some(region) = app_state.find_active_pre_label_region(addr)
+        && let Some(pre_refs) = app_state.cross_refs.get(&Location::PreLabel(region.id))
     {
         pre_refs.clone()
     } else {
@@ -765,8 +766,14 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
             {
                 continue;
             }
+            let pre_region_id = loc.pre_label_region();
+            let eff_off = loc.offset().or_else(|| {
+                pre_region_id
+                    .and_then(|rid| app_state.address_map.region_by_id(rid))
+                    .map(|r| r.file_start)
+            });
             if let Some(off_span) = off_range_filter {
-                let Some(off) = loc.offset() else {
+                let Some(off) = eff_off else {
                     continue;
                 };
                 if off < off_span.start || off > off_span.end {
@@ -814,13 +821,18 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
                     continue;
                 }
 
+                let sym_type = if pre_region_id.is_some() {
+                    "PreLabel".to_string()
+                } else {
+                    format!("{:?}", label.label_type)
+                };
                 let mut obj = json!({
                     "address": addr,
                     "name": label.name,
                     "kind": format!("{:?}", label.kind),
-                    "type": format!("{:?}", label.label_type)
+                    "type": sym_type,
                 });
-                if let Some(off) = loc.offset()
+                if let Some(off) = eff_off
                     && loc_region.is_some()
                 {
                     obj["offset"] = json!(off);
@@ -831,8 +843,17 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
                 symbols.push(obj);
             }
         }
-        if kind_filter.is_none() || kind_filter == Some("user") {
+        // Fallback for `AddressRegion::pre_label` constructed directly on raw `AppState` in tests.
+        if matches!(kind_filter, None | Some("user")) {
             for region in app_state.address_map.regions() {
+                let pre_loc = Location::PreLabel(region.id);
+                if app_state
+                    .labels
+                    .get(&pre_loc)
+                    .is_some_and(|ls| ls.iter().any(|l| l.kind == LabelKind::User))
+                {
+                    continue;
+                }
                 let Some(pre_label) = region.pre_label.as_deref().filter(|s| !s.is_empty()) else {
                     continue;
                 };
@@ -846,7 +867,12 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
                 {
                     continue;
                 }
-                let phys_addr = app_state.address_map.physical_addr(region.file_start);
+                let Some(phys_addr) = app_state
+                    .address_map
+                    .checked_physical_addr(region.file_start)
+                else {
+                    continue;
+                };
                 if let Some(range) = range_filter
                     && (phys_addr < range.start || phys_addr > range.end)
                 {
@@ -922,8 +948,11 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
 
             let expr =
                 app_state.format_symbolic_offset_at(sym, None, OffsetAddressing::for_address(addr));
-            let (base_suppressed, base_labels): (bool, &[Label]) = match sym.base {
-                SymbolicOffsetBase::Location(base_loc) => {
+            let base_loc = sym.base.to_location();
+            let (base_suppressed, base_labels): (bool, &[Label]) =
+                if base_loc.pre_label_region().is_some() {
+                    (false, &[])
+                } else {
                     let suppressed = symbols::has_active_address_offset(
                         base_loc,
                         &app_state.labels,
@@ -953,16 +982,10 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
                         &[]
                     };
                     (suppressed, labels)
-                }
-                SymbolicOffsetBase::PreLabel(_) => (false, &[]),
-            };
-            let pre_label_name = match sym.base {
-                SymbolicOffsetBase::PreLabel(rid) => app_state
-                    .address_map
-                    .region_by_id(rid)
-                    .and_then(|r| r.pre_label.as_deref()),
-                SymbolicOffsetBase::Location(_) => None,
-            };
+                };
+            let pre_label_name = base_loc
+                .pre_label_region()
+                .and_then(|rid| app_state.effective_pre_label(rid));
 
             if let Some(ref names) = name_filter {
                 let matches_any = names.iter().any(|&n| {
@@ -1205,7 +1228,7 @@ pub(crate) fn get_address_details_at(
         Location::External {
             addr,
             space: ExternalSpace::Base,
-        } => app_state.address_map.find_pre_label_region(addr),
+        } => app_state.find_active_pre_label_region(addr),
         _ => None,
     };
 
@@ -1236,6 +1259,7 @@ pub(crate) fn get_address_details_at(
                 "External".to_string()
             }
         }
+        Location::PreLabel(_) => "PreLabel".to_string(),
         Location::Offset(off) => app_state
             .block_types
             .get(off)
@@ -1310,7 +1334,7 @@ pub(crate) fn get_address_details_at(
     }
 
     if let Some(pre_r) = pre_label_region
-        && let Some(ref pre_name) = pre_r.pre_label
+        && let Some(pre_name) = app_state.effective_pre_label(pre_r.id)
     {
         details["metadata"]["labels"] = json!([pre_name]);
         details["metadata"]["pre_label_region_id"] = json!(pre_r.id.0);
@@ -1930,7 +1954,7 @@ pub(crate) fn get_hexdump_text_for_offsets(
 mod tests {
     use super::*;
     use crate::mcp::tools::common::{make_app_state, make_view_state};
-    use crate::state::{AddressRegion, LabelType, OffsetRadix, XRef, XRefKind};
+    use crate::state::{AddressRegion, LabelType, OffsetRadix, SymbolicOffsetBase, XRef, XRefKind};
     use rmcp::model::CallToolResult;
 
     #[test]
@@ -2874,6 +2898,72 @@ mod tests {
         assert!(
             out.starts_with("---- "),
             "Expected '---- ' banner prefix, got: {out}"
+        );
+    }
+
+    #[test]
+    fn test_mcp_auto_prelabel_in_symbols_and_address_details() {
+        let mut app_state = make_app_state(0x0801, 6);
+        // [0..4): Base ($0801): LDA $0805,X (BD 05 08), RTS (60)
+        // [4..6): R1 ($0334, phys $0805, pre_label: None): NOP, RTS
+        app_state.raw_data = vec![0xBD, 0x05, 0x08, 0x60, 0xEA, 0x60];
+        app_state.block_types = vec![BlockType::Code; 6];
+        app_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 6,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0334),
+                },
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add R1")
+            .apply(&mut app_state);
+        app_state.perform_analysis();
+
+        let auto_syms = get_symbols_impl(&app_state, &json!({ "kind": "Auto" }))
+            .expect("Auto symbols should succeed");
+        assert!(
+            auto_syms.iter().any(|s| {
+                s["name"] == "f_0805"
+                    && s["kind"] == "Auto"
+                    && s["type"] == "PreLabel"
+                    && s["region_id"] == 1
+            }),
+            "Auto PreLabel must appear in Auto symbols: {auto_syms:?}"
+        );
+
+        let user_symbols = get_symbols_impl(&app_state, &json!({ "kind": "User" }))
+            .expect("User symbols should succeed");
+        assert!(
+            !user_symbols.iter().any(|s| s["name"] == "f_0805"),
+            "Auto PreLabel must NOT appear in User symbols: {user_symbols:?}"
+        );
+
+        let details = get_address_details_at(&app_state, Location::external_base(Addr(0x0805)))
+            .expect("get_address_details on auto PreLabel physical address");
+        assert_eq!(
+            details["type"], "PreLabel",
+            "auto pre-label physical address should report PreLabel type"
+        );
+        assert_eq!(
+            details["metadata"]["labels"],
+            json!(["f_0805"]),
+            "auto pre-label metadata should list f_0805"
+        );
+        assert_eq!(
+            details["metadata"]["pre_label_region_id"],
+            json!(1),
+            "auto pre-label metadata should report RegionId(1)"
+        );
+        assert_eq!(
+            details["metadata"]["cross_refs_in"],
+            json!([0x0801]),
+            "auto pre-label metadata should record incoming xref from $0801"
         );
     }
 

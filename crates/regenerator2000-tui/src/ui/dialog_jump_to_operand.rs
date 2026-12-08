@@ -137,13 +137,10 @@ impl JumpToOperandDialog {
         self.select_index(self.selected_index.saturating_sub(step));
     }
 
-    /// Returns [`AppAction::JumpToPreLabel`], [`AppAction::JumpToLocation`], or
-    /// [`AppAction::NavigateToAddress`] for `target`.
+    /// Returns [`AppAction::JumpToLocation`] or [`AppAction::NavigateToAddress`] for `target`.
     #[must_use]
     fn action_for_target(target: &OperandJumpTarget) -> AppAction {
-        if let Some(rid) = target.target_pre_label {
-            AppAction::JumpToPreLabel(rid)
-        } else if let Some(loc) = target.target_location {
+        if let Some(loc) = target.target_location {
             AppAction::JumpToLocation(loc)
         } else {
             AppAction::NavigateToAddress(target.target_address)

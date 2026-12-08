@@ -6,8 +6,8 @@
 
 use crate::analyzer;
 use crate::state::{
-    Addr, AddressRegion, AppState, BlockType, EnumDefinition, ImmediateFormat, Label, Location,
-    RegionId, SymbolicOffset, TargetSpace, XRef,
+    Addr, AddressRegion, AppState, BlockType, EnumDefinition, ImmediateFormat, Label, LabelKind,
+    LabelType, Location, SymbolicOffset, TargetSpace, XRef,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -40,14 +40,10 @@ pub enum Command {
         labels: BTreeMap<Location, Vec<Label>>,
         /// Replacement cross-reference map indexed by target [`Location`].
         cross_refs: BTreeMap<Location, Vec<XRef>>,
-        /// Replacement physical `PreLabel` cross-reference map indexed by [`RegionId`].
-        pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
         /// Previous label map for undo.
         old_labels: BTreeMap<Location, Vec<Label>>,
         /// Previous cross-reference map for undo.
         old_cross_refs: BTreeMap<Location, Vec<XRef>>,
-        /// Previous physical `PreLabel` cross-reference map for undo.
-        old_pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
     },
     /// Sets or removes a user side comment at `location`.
     SetUserSideComment {
@@ -140,8 +136,6 @@ pub enum Command {
         old_labels: BTreeMap<Location, Vec<Label>>,
         /// Previous cross-reference map before exclusion for undo.
         old_cross_refs: BTreeMap<Location, Vec<XRef>>,
-        /// Previous physical `PreLabel` cross-reference map before exclusion for undo.
-        old_pre_label_xrefs: BTreeMap<RegionId, Vec<XRef>>,
     },
     /// Updates `state.user_excluded_addresses` in bulk without triggering per-item re-analysis.
     UpdateUserExcludedAddresses {
@@ -362,7 +356,6 @@ impl Command {
                     let result = analyzer::analyze(state);
                     state.labels = result.labels;
                     state.cross_refs = result.cross_refs;
-                    state.pre_label_xrefs = result.pre_label_xrefs;
                 }
             }
             Command::SetLabel {
@@ -379,14 +372,11 @@ impl Command {
             Command::SetAnalysisData {
                 labels,
                 cross_refs,
-                pre_label_xrefs,
                 old_labels: _,
                 old_cross_refs: _,
-                old_pre_label_xrefs: _,
             } => {
                 state.labels = labels.clone();
                 state.cross_refs = cross_refs.clone();
-                state.pre_label_xrefs = pre_label_xrefs.clone();
             }
             Command::SetUserSideComment {
                 location,
@@ -453,7 +443,6 @@ impl Command {
                 add,
                 old_labels: _,
                 old_cross_refs: _,
-                old_pre_label_xrefs: _,
             } => {
                 if *add {
                     state.user_excluded_addresses.insert(*location);
@@ -464,7 +453,6 @@ impl Command {
                 let result = analyzer::analyze(state);
                 state.labels = result.labels;
                 state.cross_refs = result.cross_refs;
-                state.pre_label_xrefs = result.pre_label_xrefs;
                 state.disassemble();
             }
             Command::UpdateUserExcludedAddresses { added, removed } => {
@@ -534,14 +522,17 @@ impl Command {
             }
             Command::AddAddressRegion(region) => {
                 state.address_map.insert_region_sorted(region.clone());
+                sync_region_pre_label_in_labels(state, region);
                 state.load_system_assets();
             }
             Command::UpdateAddressRegion { old: _, new } => {
                 state.address_map.replace_region(new.clone());
+                sync_region_pre_label_in_labels(state, new);
                 state.load_system_assets();
             }
             Command::RemoveAddressRegion(region) => {
                 state.address_map.remove_region(region.id);
+                state.labels.remove(&Location::PreLabel(region.id));
                 state.load_system_assets();
             }
             Command::SetTargetRegion {
@@ -581,7 +572,6 @@ impl Command {
                     let result = analyzer::analyze(state);
                     state.labels = result.labels;
                     state.cross_refs = result.cross_refs;
-                    state.pre_label_xrefs = result.pre_label_xrefs;
                 }
             }
             Command::SetLabel {
@@ -598,14 +588,11 @@ impl Command {
             Command::SetAnalysisData {
                 labels: _,
                 cross_refs: _,
-                pre_label_xrefs: _,
                 old_labels,
                 old_cross_refs,
-                old_pre_label_xrefs,
             } => {
                 state.labels = old_labels.clone();
                 state.cross_refs = old_cross_refs.clone();
-                state.pre_label_xrefs = old_pre_label_xrefs.clone();
             }
             Command::SetUserSideComment {
                 location,
@@ -679,7 +666,6 @@ impl Command {
                 add,
                 old_labels,
                 old_cross_refs,
-                old_pre_label_xrefs,
             } => {
                 if *add {
                     state.user_excluded_addresses.remove(location);
@@ -689,7 +675,6 @@ impl Command {
                 state.load_system_assets();
                 state.labels = old_labels.clone();
                 state.cross_refs = old_cross_refs.clone();
-                state.pre_label_xrefs = old_pre_label_xrefs.clone();
                 state.disassemble();
             }
             Command::UpdateUserExcludedAddresses { added, removed } => {
@@ -759,14 +744,17 @@ impl Command {
             }
             Command::AddAddressRegion(region) => {
                 state.address_map.remove_region(region.id);
+                state.labels.remove(&Location::PreLabel(region.id));
                 state.load_system_assets();
             }
             Command::UpdateAddressRegion { old, new: _ } => {
                 state.address_map.replace_region(old.clone());
+                sync_region_pre_label_in_labels(state, old);
                 state.load_system_assets();
             }
             Command::RemoveAddressRegion(region) => {
                 state.address_map.insert_region_sorted(region.clone());
+                sync_region_pre_label_in_labels(state, region);
                 state.load_system_assets();
             }
             Command::SetTargetRegion {
@@ -783,6 +771,27 @@ impl Command {
                     command.undo(state);
                 }
             }
+        }
+    }
+}
+
+/// Synchronizes `state.labels[Location::PreLabel(region.id)]` with `region.pre_label` while
+/// preserving any non-`User` (auto-analyzed) labels when `region.pre_label` is `None`.
+fn sync_region_pre_label_in_labels(state: &mut AppState, region: &AddressRegion) {
+    let pre_loc = Location::PreLabel(region.id);
+    if let Some(name) = region.pre_label.as_deref().filter(|s| !s.is_empty()) {
+        state.labels.insert(
+            pre_loc,
+            vec![Label {
+                name: name.to_string(),
+                label_type: LabelType::UserDefined,
+                kind: LabelKind::User,
+            }],
+        );
+    } else if let Some(labels) = state.labels.get_mut(&pre_loc) {
+        labels.retain(|l| l.kind != LabelKind::User);
+        if labels.is_empty() {
+            state.labels.remove(&pre_loc);
         }
     }
 }
@@ -1185,7 +1194,6 @@ mod tests {
         let result = analyzer::analyze(&app_state);
         app_state.labels = result.labels;
         app_state.cross_refs = result.cross_refs;
-        app_state.pre_label_xrefs = result.pre_label_xrefs;
         app_state.disassemble();
 
         let ext_e500 = Location::external_base(Addr(0xE500));
@@ -1200,13 +1208,11 @@ mod tests {
 
         let old_labels = app_state.labels.clone();
         let old_cross_refs = app_state.cross_refs.clone();
-        let old_pre_label_xrefs = app_state.pre_label_xrefs.clone();
         let command = Command::SetUserExcludedAddress {
             location: ext_e500,
             add: true,
             old_labels,
             old_cross_refs,
-            old_pre_label_xrefs,
         };
         command.apply(&mut app_state);
         app_state.undo_stack.push(command);

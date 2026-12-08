@@ -141,7 +141,7 @@ pub fn resolve_jump_content_line_index_at_location(
     let raw_idx = state.line_index_for_location(location)?;
     match location {
         Location::Offset(off) => Some(advance_to_content_line_at_offset(state, off, raw_idx)),
-        Location::External { .. } => Some(raw_idx),
+        Location::External { .. } | Location::PreLabel(_) => Some(raw_idx),
     }
 }
 
@@ -464,6 +464,9 @@ impl JumpTargetIndex {
                 None
             }
             Location::External { .. } => self.external_equates_by_loc.get(&location).copied(),
+            Location::PreLabel(rid) => {
+                resolve_jump_content_line_index_for_pre_label(app_state, rid)
+            }
         }
     }
 }
@@ -486,7 +489,9 @@ fn push_navigation_history(
         ActivePane::Disassembly => {
             if let Some(current_line) = app_state.disassembly.get(view_state.cursor_index) {
                 match current_line.kind {
-                    DisassemblyLineKind::PreLabel(rid) => NavigationTarget::PreLabel(rid),
+                    DisassemblyLineKind::PreLabel(rid) => {
+                        NavigationTarget::Location(Location::PreLabel(rid))
+                    }
                     _ if current_line.file_offset.is_none()
                         && current_line.external_label_address.is_none() =>
                     {
@@ -571,8 +576,12 @@ pub fn perform_jump_to_location(
     location: Location,
 ) {
     let Some(idx) = resolve_jump_content_line_index_at_location(app_state, location) else {
-        let addr = app_state.location_to_addr(location).unwrap_or(Addr::ZERO);
-        report_out_of_range(app_state, view_state, addr);
+        if let Location::PreLabel(rid) = location {
+            view_state.status_message = Some(format!("Region R{} PreLabel not found", rid.0));
+        } else {
+            let addr = app_state.location_to_addr(location).unwrap_or(Addr::ZERO);
+            report_out_of_range(app_state, view_state, addr);
+        }
         return;
     };
 
@@ -587,39 +596,15 @@ pub fn perform_jump_to_location_no_history(
     location: Location,
 ) {
     let Some(idx) = resolve_jump_content_line_index_at_location(app_state, location) else {
-        let addr = app_state.location_to_addr(location).unwrap_or(Addr::ZERO);
-        report_out_of_range(app_state, view_state, addr);
+        if let Location::PreLabel(rid) = location {
+            view_state.status_message = Some(format!("Region R{} PreLabel not found", rid.0));
+        } else {
+            let addr = app_state.location_to_addr(location).unwrap_or(Addr::ZERO);
+            report_out_of_range(app_state, view_state, addr);
+        }
         return;
     };
     apply_resolved_location_jump(app_state, view_state, location, idx);
-}
-
-/// Jumps to the `PreLabel` line for `region_id` and records the prior position in history.
-pub fn perform_jump_to_pre_label(
-    app_state: &AppState,
-    view_state: &mut CoreViewState,
-    region_id: RegionId,
-) {
-    let Some(idx) = resolve_jump_content_line_index_for_pre_label(app_state, region_id) else {
-        view_state.status_message = Some(format!("Region R{} PreLabel not found", region_id.0));
-        return;
-    };
-
-    push_navigation_history(app_state, view_state, HistoryKeyMode::LocationAware);
-    apply_resolved_pre_label_jump(app_state, view_state, region_id, idx);
-}
-
-/// Jumps to the `PreLabel` line for `region_id` without pushing navigation history.
-pub fn perform_jump_to_pre_label_no_history(
-    app_state: &AppState,
-    view_state: &mut CoreViewState,
-    region_id: RegionId,
-) {
-    let Some(idx) = resolve_jump_content_line_index_for_pre_label(app_state, region_id) else {
-        view_state.status_message = Some(format!("Region R{} PreLabel not found", region_id.0));
-        return;
-    };
-    apply_resolved_pre_label_jump(app_state, view_state, region_id, idx);
 }
 
 /// Updates cursor, viewport scroll (preserving scroll if already visible), and active pane.
@@ -683,6 +668,7 @@ fn apply_resolved_location_jump(
                 }
             }
             Location::External { addr, .. } => line.sub_index_for_address(app_state, addr),
+            Location::PreLabel(_) => 0,
         };
     } else {
         view_state.sub_cursor_index = 0;
@@ -694,24 +680,11 @@ fn apply_resolved_location_jump(
             None => format!("Jumped to +${off:04X}"),
         },
         Location::External { addr, .. } => format!("Jumped to ${addr:04X}"),
+        Location::PreLabel(rid) => {
+            let label = app_state.effective_pre_label(rid).unwrap_or("PreLabel");
+            format!("Jumped to {label}")
+        }
     });
-}
-
-/// Applies cursor, viewport scroll, active pane, and status updates for a `PreLabel` jump.
-fn apply_resolved_pre_label_jump(
-    app_state: &AppState,
-    view_state: &mut CoreViewState,
-    region_id: RegionId,
-    content_idx: usize,
-) {
-    apply_jump_cursor_and_scroll(view_state, content_idx);
-    view_state.sub_cursor_index = 0;
-    let label = app_state
-        .address_map
-        .region_by_id(region_id)
-        .and_then(|r| r.pre_label.as_deref())
-        .unwrap_or("PreLabel");
-    view_state.status_message = Some(format!("Jumped to {label}"));
 }
 
 fn report_out_of_range(app_state: &AppState, view_state: &mut CoreViewState, target_addr: Addr) {
