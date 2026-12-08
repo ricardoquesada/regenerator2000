@@ -1,6 +1,6 @@
 [package]
 name = "regenerator2000-unpacker"
-version = "1.0.0-rc0"
+version = "1.0.0-rc1"
 edition = "2024"
 rust-version.workspace = true
 authors = ["Ricardo Quesada <ricardoquesada@gmail.com>"]

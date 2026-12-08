@@ -6,6 +6,63 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc1] - 2026-12-08
+
+### Features
+
+- **Relocated Region Pre-Labels**: Generate automatic pre-labels (`f_XXXX`,
+  `p_XXXX`, or `a_XXXX`) and incoming cross-references for referenced relocated
+  regions. Include pre-labels in `Find References` (`Ctrl+X`), `Go to Symbol`
+  (`Ctrl+P`), operand jumps, MCP tools, and ASM/HTML exports. Rename a pre-label
+  with `l`, or clear the custom name to restore the automatic label.
+- **Search, Symbols, & Cross-References**: Show match counts (for example,
+  `Found 'nop' (2/3)`) and wrap notices in Disassembly search. Support `Ctrl+U`,
+  `Ctrl+W`, `Up` query recall, and empty-`Backspace` exit in inline `/` search.
+  Add `Shift+Enter` reverse search, case-insensitive `Alt` filter shortcuts, and
+  `h`/`j`/`k`/`l` navigation to the Search dialog. Match hex addresses in `Go to
+  Symbol` (`Ctrl+P`) with prefix ranking. Add access-kind filters (`All`,
+  `Read`, `Write`, `Call`, `Jump`, `Offset`) with match counts to `Find
+  References` (`Ctrl+X`).
+- **Disassembly & Unexplored Navigation**: Double-click an instruction line in
+  Disassembly View to jump to its operand target or open its cross-references.
+  Bind `Alt+N` and `Alt+Shift+N` to jump to the next and previous unexplored
+  block on terminals that merge `Ctrl+Shift+N` with `Ctrl+N`.
+- **Modal Dialog Navigation & Mouse Support**: Add Vim navigation keys
+  (`h`/`j`/`k`/`l`, `Home`/`End`, `PageUp`/`PageDown`), key-hint footers, mouse
+  clicks, scroll wheel, and outside-click dismissal across modal dialogs. Add
+  vertical scrolling and scroll indicators to `Document Settings`. Show the
+  current directory header in `File Browser` and move to the parent folder on
+  `Backspace`. Add `[1]` to `[9]` hotkeys, parent paths, and
+  `Delete`/`Backspace` entry removal to `Open Recent`.
+- **Window Title, Menu Bar, & Status Bar**: Sync the terminal window title with
+  the active filename, an unsaved `*` indicator, and the application name. Clear
+  the title on exit. Show `MCP :<port>` and `VICE: RUN` / `VICE: PAUSED` badges
+  in the menu bar when connected. Disable `Edit -> Undo` and `Edit -> Redo` when
+  history is empty. Show an unsaved `*` marker, a visible inline search cursor,
+  and specific Undo/Redo action names in the status bar.
+- **VICE Connection Persistence**: Save the last successful VICE endpoint in
+  system config and pre-fill it in `Connect to VICE...`. Support IPv6 brackets
+  and `Ctrl+U` clear, and keep input on one line.
+
+### Fixes
+
+- **Unsaved Changes Detection**: Mark projects dirty when Document Settings
+  change so exit, open, and close prompts protect unsaved edits.
+- **Hex Prompts & Modal Layouts**: Ignore `Ctrl` and `Alt` chords in hex
+  prompts and strip leading `$` and `0x` prefixes. Add `Ctrl+U` clear to prompts
+  and show `$` in the Origin prompt. Increase `File Info` and `Search` dialog
+  height, wrap `Confirmation` text, and clamp right-pane width so text fits at
+  `80x24`.
+- **Headless CLI Validation**: Reject extensionless input paths in `--headless`
+  mode so headless mode always requires a `.regen2000proj` file.
+
+### Documentation
+
+- **Docs & Examples**: Update `docs/analysis.md`, `docs/blocks.md`,
+  `docs/keyboard_shortcuts.md`, `docs/views.md`, `docs/unpacker.md`, and
+  `crates/regenerator2000-unpacker/README.md`. Refresh HTML examples in
+  `docs/examples/` and update `c64_moving_tubes_lxt` to hex defaults.
+
 ## [1.0.0-rc0] - 2026-12-05
 
 ### Features

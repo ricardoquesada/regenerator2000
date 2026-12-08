@@ -1,6 +1,6 @@
 [package]
 name = "regenerator2000-core"
-version = "1.0.0-rc0"
+version = "1.0.0-rc1"
 edition = "2024"
 rust-version.workspace = true
 authors = ["Ricardo Quesada <ricardoquesada@gmail.com>"]
@@ -24,7 +24,7 @@ directories = "6.0.0"
 regex = "1.12"
 log = "0.4.29"
 include_dir = "0.7"
-regenerator2000-unpacker = { version = "1.0.0-rc0", path = "../regenerator2000-unpacker" }
+regenerator2000-unpacker = { version = "1.0.0-rc1", path = "../regenerator2000-unpacker" }
 
 # MCP Dependencies (optional)
 tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "net", "macros"], optional = true }
