@@ -108,8 +108,8 @@ type: tip
 | **Jump to Line / End of File**              | number + ++shift+g++                |
 | **Jump to Operand**                         | ++enter++                           |
 | **Jump Back (History)**                     | ++backspace++                       |
-| **Next Unexplored Block**                   | ++ctrl+n++                          |
-| **Prev Unexplored Block**                   | ++ctrl+shift+n++                    |
+| **Next Unexplored Block**                   | ++ctrl+n++ or ++alt+n++             |
+| **Prev Unexplored Block**                   | ++ctrl+shift+n++ or ++alt+shift+n++ |
 | **Vim Search**                              | ++slash++                           |
 | **Search Dialog**                           | ++ctrl+f++                          |
 | **Find Next**                               | ++n++ or ++f3++                     |

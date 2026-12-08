@@ -735,7 +735,7 @@ fn test_global_shortcuts_across_all_panes() {
         }
         h.dismiss_dialog();
 
-        // 16. Jump Next / Prev Unexplored Block (Ctrl+n, Ctrl+Shift+n, Ctrl+Shift+N)
+        // 16. Jump Next / Prev Unexplored Block (Ctrl+n, Alt+n, Ctrl+Shift+n/N, Alt+Shift+n/N)
         h.ui_state.cursor_index = h.line_index_for_addr(Addr(0x0800));
         h.set_pane(pane);
         h.press(KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -744,11 +744,11 @@ fn test_global_shortcuts_across_all_panes() {
             Addr(0x0840),
             "Ctrl+n did not jump to first unexplored block ($0840) in pane {pane:?}"
         );
-        h.press(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        h.press(KeyCode::Char('n'), KeyModifiers::ALT);
         assert_eq!(
             h.core.state.disassembly[h.ui_state.cursor_index].address,
             Addr(0x08C0),
-            "Second Ctrl+n did not jump to second unexplored block ($08C0) in pane {pane:?}"
+            "Alt+n did not jump to second unexplored block ($08C0) in pane {pane:?}"
         );
         h.press(
             KeyCode::Char('n'),
@@ -773,6 +773,29 @@ fn test_global_shortcuts_across_all_panes() {
             h.core.state.disassembly[h.ui_state.cursor_index].address,
             Addr(0x0840),
             "Ctrl+Shift+N did not jump back to $0840 in pane {pane:?}"
+        );
+        // Test Alt+Shift+n and Alt+Shift+N terminal-safe fallbacks
+        h.press(KeyCode::Char('n'), KeyModifiers::ALT);
+        assert_eq!(
+            h.core.state.disassembly[h.ui_state.cursor_index].address,
+            Addr(0x08C0)
+        );
+        h.press(KeyCode::Char('n'), KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert_eq!(
+            h.core.state.disassembly[h.ui_state.cursor_index].address,
+            Addr(0x0840),
+            "Alt+Shift+n did not jump back to $0840 in pane {pane:?}"
+        );
+        h.press(KeyCode::Char('n'), KeyModifiers::ALT);
+        assert_eq!(
+            h.core.state.disassembly[h.ui_state.cursor_index].address,
+            Addr(0x08C0)
+        );
+        h.press(KeyCode::Char('N'), KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert_eq!(
+            h.core.state.disassembly[h.ui_state.cursor_index].address,
+            Addr(0x0840),
+            "Alt+Shift+N did not jump back to $0840 in pane {pane:?}"
         );
 
         // 17. Escape / Cancel: clears input_buffer and visual mode

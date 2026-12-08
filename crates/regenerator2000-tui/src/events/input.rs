@@ -109,8 +109,8 @@ fn global_action_for_key(key: KeyEvent) -> Option<AppAction> {
 
         KeyCode::Char('g') if ctrl_or_alt => Some(AppAction::JumpToAddress),
         KeyCode::Char('g' | 'G') if ctrl_shift || alt_shift => Some(AppAction::JumpToLine),
-        KeyCode::Char('n') if ctrl => Some(AppAction::JumpNextUnexplored),
-        KeyCode::Char('n' | 'N') if ctrl_shift => Some(AppAction::JumpPrevUnexplored),
+        KeyCode::Char('n') if ctrl_or_alt => Some(AppAction::JumpNextUnexplored),
+        KeyCode::Char('n' | 'N') if ctrl_shift || alt_shift => Some(AppAction::JumpPrevUnexplored),
 
         KeyCode::Tab if no_mod => Some(AppAction::CyclePane),
         _ => None,

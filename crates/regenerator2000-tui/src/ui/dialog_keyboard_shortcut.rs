@@ -7,12 +7,13 @@ use crate::state::AppState;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
+use std::cell::Cell;
 
 /// Static entry displayed in [`ShortcutsDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +71,8 @@ const SHORTCUTS: &[ShortcutEntry] = &[
     entry("Enter", "Jump to Operand / Jump to Disasm"),
     entry("Delete", "Remove Scope / Exclude External Address"),
     entry("Backspace", "Navigate Back"),
-    entry("Ctrl+n", "Next Unexplored Block"),
-    entry("Ctrl+Shift+n", "Prev Unexplored Block"),
+    entry("Ctrl+n (Alt+n)", "Next Unexplored Block"),
+    entry("Ctrl+Shift+n (Alt+Shift+n)", "Prev Unexplored Block"),
     entry("", ""),
     entry("Search", ""),
     entry("/", "Vim Search"),
@@ -137,9 +138,11 @@ const SHORTCUTS: &[ShortcutEntry] = &[
 ];
 
 /// Modal help dialog that shows all application keyboard shortcuts (Layer 3).
+#[derive(Debug)]
 pub struct ShortcutsDialog {
     /// Zero-based vertical scroll offset into the rendered shortcut rows.
     pub scroll_offset: usize,
+    dialog_area: Cell<Rect>,
 }
 
 impl Default for ShortcutsDialog {
@@ -152,7 +155,10 @@ impl ShortcutsDialog {
     /// Creates a new [`ShortcutsDialog`] scrolled to the top.
     #[must_use]
     pub fn new() -> Self {
-        Self { scroll_offset: 0 }
+        Self {
+            scroll_offset: 0,
+            dialog_area: Cell::new(Rect::default()),
+        }
     }
 
     /// Returns the static slice of [`ShortcutEntry`] rows for the Help -> Keyboard Shortcuts dialog.
@@ -186,6 +192,7 @@ impl Widget for ShortcutsDialog {
         let theme = &ui_state.theme;
         let area = utils::centered_rect_adaptive(60, 60, 60, 20, area);
         ui_state.active_dialog_area = area;
+        self.dialog_area.set(area);
         f.render_widget(Clear, area); // Clear background
 
         let block = widget::create_dialog_block(" Keyboard Shortcuts ", theme);
@@ -193,6 +200,10 @@ impl Widget for ShortcutsDialog {
         f.render_widget(block.clone(), area);
 
         let inner = block.inner(area);
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
 
         let items: Vec<ListItem> = Self::shortcuts()
             .iter()
@@ -225,7 +236,11 @@ impl Widget for ShortcutsDialog {
         let mut state = ListState::default();
         state.select(Some(self.scroll_offset));
 
-        f.render_stateful_widget(list, inner, &mut state);
+        f.render_stateful_widget(list, layout[0], &mut state);
+
+        let footer = Paragraph::new(" ↑↓/jk: scroll │ PgUp/PgDn: page │ Enter/Esc: close")
+            .style(Style::default().fg(theme.comment));
+        f.render_widget(footer, layout[1]);
     }
 
     fn handle_input(
@@ -271,6 +286,35 @@ impl Widget for ShortcutsDialog {
             KeyCode::End => {
                 self.scroll_offset = max_offset;
                 WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll_up();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll_down();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) =>
+            {
+                ui_state.set_status_message("Ready");
+                WidgetResult::Close
             }
             _ => WidgetResult::Handled,
         }
@@ -344,6 +388,57 @@ mod tests {
         assert_eq!(
             dialog.handle_input(
                 KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
+    }
+
+    #[test]
+    fn test_shortcuts_dialog_mouse_scroll_and_outside_click() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = ShortcutsDialog::new();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("drawing ShortcutsDialog should succeed");
+
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.scroll_offset, 1);
+
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.scroll_offset, 0);
+
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
                 &mut app_state,
                 &mut ui_state,
             ),

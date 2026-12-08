@@ -98,8 +98,8 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | **Jump to Line / End of File**                          | number + ++shift+g++                |
 | **Jump to Operand** _(1 target jumps, 2+ opens picker)_ | ++enter++                           |
 | **Jump Back (History)**                                 | ++backspace++                       |
-| **Next Unexplored Block**                               | ++ctrl+n++                          |
-| **Prev Unexplored Block**                               | ++ctrl+shift+n++                    |
+| **Next Unexplored Block**                               | ++ctrl+n++ or ++alt+n++             |
+| **Prev Unexplored Block**                               | ++ctrl+shift+n++ or ++alt+shift+n++ |
 
 ---
 
