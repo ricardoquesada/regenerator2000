@@ -157,8 +157,10 @@ pub struct AppState {
 
     /// Undo/redo command history stack.
     pub undo_stack: UndoStack,
-    /// Undo stack pointer recorded at the last project save, used by [`AppState::is_dirty`].
+    /// Undo stack pointer recorded at the last project save or load, used by [`AppState::is_dirty`].
     pub last_saved_pointer: usize,
+    /// Snapshot of [`Self::settings`] recorded at the last project save or load, used by [`AppState::is_dirty`].
+    pub last_saved_settings: DocumentSettings,
     /// Effective set of host addresses excluded from automatic label generation during analysis.
     pub excluded_addresses: HashSet<Addr>,
     /// Per-project user-defined excluded locations, always applied during analysis
@@ -274,6 +276,7 @@ impl AppState {
             system_config: default_config,
             undo_stack: UndoStack::new(),
             last_saved_pointer: 0,
+            last_saved_settings: DocumentSettings::default(),
             excluded_addresses: HashSet::new(),
             user_excluded_addresses: BTreeSet::new(),
             collapsed_blocks: Vec::new(),
@@ -1150,6 +1153,13 @@ impl AppState {
     #[must_use]
     pub fn is_dirty(&self) -> bool {
         self.undo_stack.pointer() != self.last_saved_pointer
+            || self.settings != self.last_saved_settings
+    }
+
+    /// Marks the current document state and settings as clean at the current undo stack pointer.
+    pub fn mark_clean(&mut self) {
+        self.last_saved_pointer = self.undo_stack.pointer();
+        self.last_saved_settings = self.settings.clone();
     }
 
     /// Returns the cached entropy value of the binary, or calculates it from raw data if not cached.
@@ -4766,7 +4776,7 @@ fn parse_unsigned_offset_literal(raw: &str) -> Result<(u32, OffsetRadix), String
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{ExternalXRefs, LabelType, System};
+    use super::super::types::{Assembler, ExternalXRefs, LabelType, System};
     use super::*;
     use std::fs;
 
@@ -8780,6 +8790,39 @@ mod tests {
                 .and_then(|e| e.operand_offset.as_ref()),
             Some(&sym),
             "Undo of NonAddressable conversion must restore SymbolicOffset targeting PreLabel(R1)"
+        );
+    }
+
+    #[test]
+    fn test_is_dirty_tracks_document_settings_and_mark_clean() {
+        let mut state = AppState::new();
+        assert!(!state.is_dirty(), "fresh AppState should start clean");
+
+        state.settings.assembler = Assembler::Acme;
+        assert!(state.is_dirty(), "changing assembler must mark state dirty");
+
+        state.settings.assembler = Assembler::Tass64;
+        assert!(
+            !state.is_dirty(),
+            "reverting assembler must restore clean state"
+        );
+
+        state.settings.description = "Demo part 1".to_string();
+        assert!(
+            state.is_dirty(),
+            "editing description must mark state dirty"
+        );
+
+        state.mark_clean();
+        assert!(
+            !state.is_dirty(),
+            "mark_clean must accept current settings as clean"
+        );
+
+        state.settings.bytes_per_line = 16;
+        assert!(
+            state.is_dirty(),
+            "changing bytes_per_line after save must mark state dirty"
         );
     }
 }

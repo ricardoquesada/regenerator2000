@@ -141,7 +141,7 @@ impl ShortcutTestHarness {
 
         // Start with a clean undo stack so !core.state.is_dirty().
         core.state.undo_stack = UndoStack::new();
-        core.state.last_saved_pointer = core.state.undo_stack.pointer();
+        core.state.mark_clean();
 
         let origin_idx = core.state.line_index_for_address(Addr(0x0800)).unwrap_or(0);
         ui_state.cursor_index = origin_idx;
@@ -236,7 +236,7 @@ impl ShortcutTestHarness {
         self.ui_state.vim_search_input.clear();
         self.ui_state.input_buffer.clear();
         self.ui_state.should_quit = false;
-        self.core.state.last_saved_pointer = self.core.state.undo_stack.pointer();
+        self.core.state.mark_clean();
     }
 
     /// Finds the disassembly line index for `addr` (selecting the content line with non-empty bytes

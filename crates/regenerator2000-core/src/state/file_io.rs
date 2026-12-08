@@ -274,6 +274,7 @@ impl AppState {
         self.last_export_html_filename = None;
         self.undo_stack = UndoStack::new();
         self.last_saved_pointer = 0;
+        self.last_saved_settings = self.settings.clone();
     }
 
     /// Disables the `"KERNAL"` system feature when entering [`ImportProfile::C64Ultimax`] and
@@ -328,6 +329,7 @@ impl AppState {
         self.block_types = vec![initial_block_type; self.raw_data.len()];
 
         self.sync_kernal_feature_for_profile(ImportProfile::Standard, view.detection.profile);
+        self.mark_clean();
         self.load_system_assets();
         if self.settings.auto_analyze {
             self.perform_analysis();
@@ -575,6 +577,7 @@ impl AppState {
             ImportProfile::Standard,
             request.suggested_import_profile,
         );
+        self.mark_clean();
         self.load_system_assets();
         if self.settings.auto_analyze {
             self.perform_analysis();
@@ -682,6 +685,7 @@ impl AppState {
         self.block_types = vec![initial_block_type; self.raw_data.len()];
         self.undo_stack = UndoStack::new();
         self.last_saved_pointer = 0;
+        self.last_saved_settings = self.settings.clone();
         self.labels.clear();
         self.annotations.clear();
         self.cross_refs.clear();
@@ -1683,6 +1687,7 @@ impl AppState {
         self.sanitize_loaded_annotations();
         self.enums = project.enums;
         self.settings = project.settings;
+        self.mark_clean();
         self.import_profile = project.import_profile;
         self.splitters = project.splitters;
         self.user_excluded_addresses = project.user_excluded_addresses;
@@ -2062,7 +2067,7 @@ impl AppState {
         let canonical_path = (config_update == GlobalConfigUpdate::Update)
             .then(|| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
 
-        self.last_saved_pointer = self.undo_stack.pointer();
+        self.mark_clean();
 
         if let Some(abs_path) = canonical_path {
             self.system_config.last_project_path = Some(abs_path.clone());
@@ -5409,6 +5414,52 @@ mod cartridge_import_tests {
                 .and_then(|ls| ls.first())
                 .is_some_and(|l| matches!(l.kind, LabelKind::Auto)),
             "Reloaded v2 project must regenerate auto PreLabel(R2) as LabelKind::Auto"
+        );
+    }
+
+    #[test]
+    fn save_and_load_project_tracks_document_settings_dirty_state() {
+        use super::super::types::Assembler;
+        use crate::state::{GlobalConfigUpdate, ProjectSaveContext};
+        use std::process;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0801), vec![0xEA; 8])
+            .expect("load test binary");
+        assert!(!state.is_dirty(), "freshly loaded binary must start clean");
+
+        state.settings.assembler = Assembler::Acme;
+        state.settings.description = "Settings roundtrip test".to_string();
+        assert!(state.is_dirty(), "editing settings must mark state dirty");
+
+        let proj_path = env::temp_dir().join(format!(
+            "r2000_settings_dirty_roundtrip_{}.regen2000proj",
+            process::id()
+        ));
+        state.project_path = Some(proj_path.clone());
+        state
+            .save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
+            .expect("save project with edited settings");
+        assert!(!state.is_dirty(), "saving project must clear dirty state");
+
+        let mut loaded = AppState::new();
+        loaded
+            .load_project(&proj_path)
+            .expect("load saved project with non-default settings");
+        let _ = fs::remove_file(&proj_path);
+
+        assert_eq!(loaded.settings.assembler, Assembler::Acme);
+        assert_eq!(loaded.settings.description, "Settings roundtrip test");
+        assert!(
+            !loaded.is_dirty(),
+            "reloading project with non-default settings must start clean"
+        );
+
+        loaded.settings.bytes_per_line = 16;
+        assert!(
+            loaded.is_dirty(),
+            "modifying loaded settings must mark project dirty"
         );
     }
 }
