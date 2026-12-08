@@ -7,7 +7,7 @@ use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use regenerator2000_core::disassembler::DisassemblyLineKind;
 use regenerator2000_core::navigation::AlignedGridRange;
@@ -60,39 +60,7 @@ pub struct StatusBar;
 
 impl Widget for StatusBar {
     fn render(&self, f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &mut UIState) {
-        let chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(50), // Message
-                Constraint::Percentage(50), // Info
-            ])
-            .split(area);
-
-        // Left: Status Message
-        let (status_text, status_fg) = if ui_state.vim_search_active {
-            (
-                format!("/{}", ui_state.vim_search_input),
-                ui_state.theme.highlight_fg,
-            )
-        } else {
-            (
-                format!(" {}", ui_state.status_bar.message),
-                ui_state.theme.status_bar_fg,
-            )
-        };
-
-        let status_msg = Paragraph::new(Span::styled(
-            status_text,
-            Style::default().add_modifier(Modifier::BOLD),
-        ))
-        .style(
-            Style::default()
-                .bg(ui_state.theme.status_bar_bg)
-                .fg(status_fg),
-        );
-        f.render_widget(status_msg, chunks[0]);
-
-        // Right: Info
+        // Right: Info (computed first so we can size the right pane to fit without clipping)
         let current_line = app_state.disassembly.get(ui_state.cursor_index);
         let cursor_addr = current_line.map_or(Addr(0), |l| l.address);
         let cursor_offset = current_line.and_then(|l| app_state.line_offset(l));
@@ -183,6 +151,7 @@ impl Widget for StatusBar {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
+        let dirty_marker = if app_state.is_dirty() { "*" } else { "" };
 
         // Read only the active pane's selection anchor so unsynced Disassembly selections do not
         // leak into companion status counts.
@@ -214,7 +183,7 @@ impl Widget for StatusBar {
         };
 
         let info = format!(
-            "{} | {block_info}{cursor_text} | File: {file_name}{}",
+            "{} | {block_info}{cursor_text} | File: {file_name}{dirty_marker}{}",
             app_state.settings.system,
             if let Some(count) = selection_count {
                 format!(" | Selected: {count}")
@@ -222,6 +191,76 @@ impl Widget for StatusBar {
                 String::new()
             }
         );
+
+        let status_char_len = if ui_state.vim_search_active {
+            // `'/'` + input + trailing block cursor cell
+            ui_state.vim_search_input.chars().count() + 2
+        } else {
+            // `' '` + status message
+            ui_state.status_bar.message.chars().count() + 1
+        };
+        let status_len_u16 = u16::try_from(status_char_len).unwrap_or(u16::MAX);
+        let info_width = u16::try_from(info.chars().count()).unwrap_or(u16::MAX);
+        let half_width = area.width / 2;
+        let min_left = if ui_state.vim_search_active {
+            status_len_u16.saturating_add(2).min(area.width)
+        } else {
+            let floor = 8u16.min(half_width);
+            status_len_u16.saturating_add(2).max(floor).min(half_width)
+        };
+        let right_width = info_width.min(area.width.saturating_sub(min_left));
+
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Fill(1),             // Message
+                Constraint::Length(right_width), // Info
+            ])
+            .split(area);
+
+        // Left: Status Message / Vim search
+        if ui_state.vim_search_active {
+            let search_line = Line::from(vec![
+                Span::styled(
+                    format!("/{}", ui_state.vim_search_input),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    " ",
+                    Style::default()
+                        .fg(ui_state.theme.status_bar_bg)
+                        .bg(ui_state.theme.highlight_fg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            let status_msg = Paragraph::new(search_line).style(
+                Style::default()
+                    .bg(ui_state.theme.status_bar_bg)
+                    .fg(ui_state.theme.highlight_fg),
+            );
+            f.render_widget(status_msg, chunks[0]);
+            if chunks[0].width > 0 && chunks[0].height > 0 {
+                let input_cols =
+                    u16::try_from(ui_state.vim_search_input.chars().count()).unwrap_or(u16::MAX);
+                let cursor_x = chunks[0]
+                    .x
+                    .saturating_add(1)
+                    .saturating_add(input_cols)
+                    .min(chunks[0].right().saturating_sub(1));
+                f.set_cursor_position((cursor_x, chunks[0].y));
+            }
+        } else {
+            let status_msg = Paragraph::new(Span::styled(
+                format!(" {}", ui_state.status_bar.message),
+                Style::default().add_modifier(Modifier::BOLD),
+            ))
+            .style(
+                Style::default()
+                    .bg(ui_state.theme.status_bar_bg)
+                    .fg(ui_state.theme.status_bar_fg),
+            );
+            f.render_widget(status_msg, chunks[0]);
+        }
 
         let info_widget = Paragraph::new(info).alignment(Alignment::Right).style(
             Style::default()
@@ -249,6 +288,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
     use std::path::PathBuf;
 
     #[test]
@@ -526,6 +566,79 @@ mod tests {
         assert!(
             r1_banner_row.contains("Addr: $0334 (File: +$0004 / $0804) [R1: irq_stub]"),
             "Expected Relocated banner status info with region name, got: '{r1_banner_row}'"
+        );
+    }
+
+    #[test]
+    fn test_status_bar_dirty_marker_dynamic_split_and_vim_cursor() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA; 4])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 4];
+        app_state.file_path = Some(PathBuf::from("/tmp/demo.prg"));
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.status_bar.set_message("Ready");
+        let bar = StatusBar;
+
+        // Clean state shows no '*' next to filename, even on a 90-column terminal where a 50/50 split would clip.
+        let mut terminal = Terminal::new(TestBackend::new(90, 1)).expect("create 90x1 terminal");
+        terminal
+            .draw(|f| bar.render(f, Rect::new(0, 0, 90, 1), &app_state, &mut ui_state))
+            .expect("draw clean status bar");
+        let clean_row: String = (0..90)
+            .map(|x| {
+                terminal
+                    .backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .map_or("", |c| c.symbol())
+            })
+            .collect();
+        assert!(
+            clean_row.contains("File: demo.prg") && !clean_row.contains("demo.prg*"),
+            "clean state should not show dirty '*', got: '{clean_row}'"
+        );
+        assert!(
+            clean_row.contains(
+                "Commodore 64 | 64tass | Code: $1000-$1003 | Cursor: $1000 | File: demo.prg"
+            ),
+            "90-col dynamic split should preserve full right info, got: '{clean_row}'"
+        );
+
+        // Dirty state appends '*'.
+        app_state.set_bookmark(Addr(0x1000), Some("bm".to_string()));
+        assert!(app_state.is_dirty());
+        terminal
+            .draw(|f| bar.render(f, Rect::new(0, 0, 90, 1), &app_state, &mut ui_state))
+            .expect("draw dirty status bar");
+        let dirty_row: String = (0..90)
+            .map(|x| {
+                terminal
+                    .backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .map_or("", |c| c.symbol())
+            })
+            .collect();
+        assert!(
+            dirty_row.contains("File: demo.prg*"),
+            "dirty state should show '*', got: '{dirty_row}'"
+        );
+
+        // Active vim search places cursor at column 1 + input length.
+        ui_state.vim_search_active = true;
+        ui_state.vim_search_input = "lda".to_string();
+        terminal
+            .draw(|f| bar.render(f, Rect::new(0, 0, 90, 1), &app_state, &mut ui_state))
+            .expect("draw vim search status bar");
+        assert_eq!(
+            terminal
+                .get_cursor_position()
+                .expect("cursor position should be readable"),
+            Position::new(4, 0)
         );
     }
 }

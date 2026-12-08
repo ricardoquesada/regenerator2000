@@ -55,8 +55,10 @@ pub fn ui(f: &mut Frame, app_state: &AppState, ui_state: &mut UIState) {
 }
 
 fn render_main_view(f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &mut UIState) {
-    // Calculate required width for Right Pane
-    let right_pane_width = match ui_state.right_pane {
+    const MIN_DISASSEMBLY_WIDTH: u16 = 40;
+
+    // Calculate required width for Right Pane, clamping so Disassembly stays readable.
+    let desired_right_width = match ui_state.right_pane {
         RightPane::None => 0,
         RightPane::HexDump16 => 78,
         RightPane::HexDump8 => 42,
@@ -67,6 +69,12 @@ fn render_main_view(f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &
         RightPane::Bitmap => 80,      // Compact view, ratatui-image scales to fit
         RightPane::Blocks => 42,
         RightPane::Debugger => 76,
+    };
+    let right_pane_width = if desired_right_width > 0 {
+        let min_disasm = MIN_DISASSEMBLY_WIDTH.min(area.width / 2);
+        desired_right_width.min(area.width.saturating_sub(min_disasm))
+    } else {
+        0
     };
     let disasm_view_width = area.width.saturating_sub(right_pane_width);
 
@@ -208,5 +216,35 @@ mod tests {
         assert!(rendered.contains(" Symbolic Offset for $00FC (at $0800) "));
         assert!(rendered.contains("zp_ptr + 1"));
         assert!(rendered.contains("[ ] Apply globally to all $00FC references"));
+    }
+
+    #[test]
+    fn ui_clamps_right_pane_on_narrow_terminals() {
+        let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x0800));
+        app_state.raw_data = vec![0xEA; 32];
+        app_state.block_types = vec![BlockType::Code; 32];
+        app_state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.dismiss_logo = true;
+
+        // 80-col terminal with Bitmap (desired 80) keeps >= 40 cols for Disassembly.
+        ui_state.right_pane = RightPane::Bitmap;
+        let mut term_80 = Terminal::new(TestBackend::new(80, 24)).expect("create 80x24 terminal");
+        term_80
+            .draw(|f| ui(f, &app_state, &mut ui_state))
+            .expect("draw 80-col frame");
+        assert_eq!(ui_state.disassembly_area.width, 40);
+        assert_eq!(ui_state.right_pane_area.width, 40);
+
+        // 60-col terminal with HexDump16 (desired 78) keeps at least half width (30) for Disassembly.
+        ui_state.right_pane = RightPane::HexDump16;
+        let mut term_60 = Terminal::new(TestBackend::new(60, 24)).expect("create 60x24 terminal");
+        term_60
+            .draw(|f| ui(f, &app_state, &mut ui_state))
+            .expect("draw 60-col frame");
+        assert_eq!(ui_state.disassembly_area.width, 30);
+        assert_eq!(ui_state.right_pane_area.width, 30);
     }
 }
