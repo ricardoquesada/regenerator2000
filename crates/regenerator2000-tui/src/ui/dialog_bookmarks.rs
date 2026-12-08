@@ -259,7 +259,7 @@ mod tests {
         );
 
         let undo_msg = app_state.undo_last_command();
-        assert_eq!(undo_msg, "Undone");
+        assert_eq!(undo_msg, "Undone: Remove Bookmark");
         assert_eq!(
             app_state
                 .annotations

@@ -219,6 +219,124 @@ pub enum Command {
 }
 
 impl Command {
+    /// Returns a concise human-readable description of this command for status feedback.
+    #[must_use]
+    pub fn description(&self) -> String {
+        match self {
+            Command::SetBlockType {
+                range, new_type, ..
+            } => {
+                let len = range.len();
+                let unit = if len == 1 { "byte" } else { "bytes" };
+                format!("Set {new_type} ({len} {unit})")
+            }
+            Command::SetLabel { new_label, .. } => {
+                if new_label.as_ref().is_some_and(|v| !v.is_empty()) {
+                    "Set Label".to_string()
+                } else {
+                    "Remove Label".to_string()
+                }
+            }
+            Command::SetAnalysisData { .. } => "Analyze".to_string(),
+            Command::SetUserSideComment { new_comment, .. } => {
+                if new_comment.is_some() {
+                    "Set Side Comment".to_string()
+                } else {
+                    "Remove Side Comment".to_string()
+                }
+            }
+            Command::SetUserLineComment { new_comment, .. } => {
+                if new_comment.is_some() {
+                    "Set Line Comment".to_string()
+                } else {
+                    "Remove Line Comment".to_string()
+                }
+            }
+            Command::ChangeOrigin { new_origin, .. } => {
+                format!("Change Origin (${:04X})", new_origin.0)
+            }
+            Command::SetImmediateFormat { new_format, .. } => {
+                if new_format.is_some() {
+                    "Set Immediate Format".to_string()
+                } else {
+                    "Clear Immediate Format".to_string()
+                }
+            }
+            Command::CollapseBlock { .. } => "Collapse Block".to_string(),
+            Command::UncollapseBlock { .. } => "Uncollapse Block".to_string(),
+            Command::ToggleSplitter { .. } => "Toggle Splitter".to_string(),
+            Command::ImportLabels { new_labels, .. } => {
+                format!("Import Labels ({})", new_labels.len())
+            }
+            Command::AddScope { .. } => "Set Scope".to_string(),
+            Command::RemoveScope { .. } => "Remove Scope".to_string(),
+            Command::SetBookmark { new_name, .. } => {
+                if new_name.is_some() {
+                    "Set Bookmark".to_string()
+                } else {
+                    "Remove Bookmark".to_string()
+                }
+            }
+            Command::SetUserExcludedAddress { add, .. } => {
+                if *add {
+                    "Exclude Address".to_string()
+                } else {
+                    "Restore Address".to_string()
+                }
+            }
+            Command::UpdateUserExcludedAddresses { .. } => "Update Excluded Addresses".to_string(),
+            Command::SetEnumUsage { new_enum, .. } => {
+                if new_enum.is_some() {
+                    "Apply Enum".to_string()
+                } else {
+                    "Clear Enum".to_string()
+                }
+            }
+            Command::SetEnumDefinition {
+                name,
+                new_definition,
+                ..
+            } => {
+                if new_definition.is_some() {
+                    format!("Edit Enum '{name}'")
+                } else {
+                    format!("Delete Enum '{name}'")
+                }
+            }
+            Command::SetOperandOffset { new_offset, .. } => {
+                if new_offset.is_some_and(|s| s.offset != 0) {
+                    "Set Operand Offset".to_string()
+                } else {
+                    "Clear Operand Offset".to_string()
+                }
+            }
+            Command::SetAddressOffset { new_offset, .. } => {
+                if new_offset.is_some_and(|s| s.offset != 0) {
+                    "Set Address Offset".to_string()
+                } else {
+                    "Clear Address Offset".to_string()
+                }
+            }
+            Command::AddAddressRegion(r) => format!("Add Region R{}", r.id.0),
+            Command::UpdateAddressRegion { new, .. } => format!("Update Region R{}", new.id.0),
+            Command::RemoveAddressRegion(r) => format!("Remove Region R{}", r.id.0),
+            Command::SetTargetRegion { new_target, .. } => {
+                if new_target.is_some() {
+                    "Pin Target Region".to_string()
+                } else {
+                    "Clear Target Region".to_string()
+                }
+            }
+            Command::Batch(cmds) => match cmds.as_slice() {
+                [] => "Batch".to_string(),
+                [single] => single.description(),
+                [first, rest @ ..] => {
+                    format!("{} (+{} more)", first.description(), rest.len())
+                }
+            },
+        }
+    }
+
     /// Applies this command to `state`.
     pub fn apply(&self, state: &mut AppState) {
         match self {
@@ -705,14 +823,15 @@ impl UndoStack {
 
     /// Reverts the most recent applied command and refreshes the disassembly.
     ///
-    /// Returns `Some("Undone")` when a command is reverted, or `None` when the stack is at index 0.
+    /// Returns `Some("Undone: <description>")` when a command is reverted, or `None` when the stack is at index 0.
     pub fn undo(&mut self, state: &mut AppState) -> Option<String> {
         if self.pointer > 0 {
             self.pointer -= 1;
             let command = &self.commands[self.pointer];
+            let desc = command.description();
             command.undo(state);
             state.disassemble();
-            Some("Undone".to_string())
+            Some(format!("Undone: {desc}"))
         } else {
             None
         }
@@ -720,14 +839,15 @@ impl UndoStack {
 
     /// Reapplies the next undone command and refreshes the disassembly.
     ///
-    /// Returns `Some("Redone")` when a command is reapplied, or `None` when no undone commands remain.
+    /// Returns `Some("Redone: <description>")` when a command is reapplied, or `None` when no undone commands remain.
     pub fn redo(&mut self, state: &mut AppState) -> Option<String> {
         if self.pointer < self.commands.len() {
             let command = &self.commands[self.pointer];
+            let desc = command.description();
             command.apply(state);
             self.pointer += 1;
             state.disassemble();
-            Some("Redone".to_string())
+            Some(format!("Redone: {desc}"))
         } else {
             None
         }
@@ -1294,7 +1414,10 @@ mod tests {
 
         // Undo -> restores Some(table_2000 - 1) and refreshes disassembly
         let mut stack = mem::take(&mut state.undo_stack);
-        assert_eq!(stack.undo(&mut state).as_deref(), Some("Undone"));
+        assert_eq!(
+            stack.undo(&mut state).as_deref(),
+            Some("Undone: Clear Operand Offset")
+        );
         state.undo_stack = stack;
         assert_eq!(
             state
@@ -1312,7 +1435,10 @@ mod tests {
 
         // Redo -> clears back to None and refreshes disassembly
         let mut stack = mem::take(&mut state.undo_stack);
-        assert_eq!(stack.redo(&mut state).as_deref(), Some("Redone"));
+        assert_eq!(
+            stack.redo(&mut state).as_deref(),
+            Some("Redone: Clear Operand Offset")
+        );
         state.undo_stack = stack;
         assert!(state.annotations.get(loc_1002).is_none());
         let line_1002 = state
@@ -1363,7 +1489,10 @@ mod tests {
 
         // Undo -> restores Some(zp_ptr + 1) and refreshes disassembly
         let mut stack = mem::take(&mut state.undo_stack);
-        assert_eq!(stack.undo(&mut state).as_deref(), Some("Undone"));
+        assert_eq!(
+            stack.undo(&mut state).as_deref(),
+            Some("Undone: Clear Address Offset")
+        );
         state.undo_stack = stack;
         assert_eq!(
             state.annotations.get(loc_fc).and_then(|e| e.address_offset),
@@ -1378,7 +1507,10 @@ mod tests {
 
         // Redo -> clears back to None
         let mut stack = mem::take(&mut state.undo_stack);
-        assert_eq!(stack.redo(&mut state).as_deref(), Some("Redone"));
+        assert_eq!(
+            stack.redo(&mut state).as_deref(),
+            Some("Redone: Clear Address Offset")
+        );
         state.undo_stack = stack;
         assert!(state.annotations.get(loc_fc).is_none());
         let line_1000 = state
@@ -1387,5 +1519,62 @@ mod tests {
             .find(|l| l.address == Addr(0x1000))
             .expect("disassembly line at $1000 should exist");
         assert_eq!(line_1000.operand, "$fc");
+    }
+
+    #[test]
+    fn test_command_descriptions() {
+        let single_byte = Command::SetBlockType {
+            range: 0..1,
+            new_type: BlockType::Code,
+            old_types: vec![BlockType::Undefined],
+        };
+        assert_eq!(single_byte.description(), "Set Code (1 byte)");
+
+        let multi_byte = Command::SetBlockType {
+            range: 0..12,
+            new_type: BlockType::DataByte,
+            old_types: vec![BlockType::Undefined; 12],
+        };
+        assert_eq!(multi_byte.description(), "Set Byte (12 bytes)");
+
+        assert_eq!(
+            Command::SetLabel {
+                location: Location::Offset(0),
+                new_label: Some(vec![Label {
+                    name: "start".to_string(),
+                    kind: LabelKind::User,
+                    label_type: LabelType::Subroutine,
+                }]),
+                old_label: None,
+            }
+            .description(),
+            "Set Label"
+        );
+        assert_eq!(
+            Command::SetLabel {
+                location: Location::Offset(0),
+                new_label: None,
+                old_label: None,
+            }
+            .description(),
+            "Remove Label"
+        );
+        assert_eq!(
+            Command::ChangeOrigin {
+                new_origin: Addr(0xC000),
+                old_origin: Addr(0x0801),
+            }
+            .description(),
+            "Change Origin ($C000)"
+        );
+        assert_eq!(Command::Batch(vec![]).description(), "Batch");
+        assert_eq!(
+            Command::Batch(vec![single_byte.clone()]).description(),
+            "Set Code (1 byte)"
+        );
+        assert_eq!(
+            Command::Batch(vec![single_byte, multi_byte]).description(),
+            "Set Code (1 byte) (+1 more)"
+        );
     }
 }

@@ -252,7 +252,7 @@ mod tests {
         assert!(app_state.labels.contains_key(&Location::Offset(2)));
 
         let undo_msg = app_state.undo_last_command();
-        assert_eq!(undo_msg, "Undone");
+        assert_eq!(undo_msg, "Undone: Set Immediate Format (+1 more)");
         assert_eq!(
             app_state
                 .annotations
