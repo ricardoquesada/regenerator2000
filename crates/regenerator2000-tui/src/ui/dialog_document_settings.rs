@@ -7,13 +7,14 @@ use crate::ui::view_disassembly::DisassemblyView;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui_textarea::{CursorMove, TextArea};
+use std::cell::{Cell, RefCell};
 
 /// Inclusive bounds for an integer [`DocumentSettings`] value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +319,33 @@ const FIXED_ROWS: &[RowDescriptor] = &[
 
 const SYSTEM_ROW_INDEX: usize = FIXED_ROWS.len() - 1;
 
+/// Virtual vertical span of one [`RowDescriptor`] inside the dialog content area.
+#[derive(Debug, Clone, Copy)]
+struct RowSpan {
+    y_start: u16,
+    height: u16,
+}
+
+/// Computed vertical row positions and total height for [`DocumentSettingsDialog`].
+struct RowLayout {
+    spans: Vec<RowSpan>,
+    total_height: u16,
+}
+
+/// Screen-space hit-test rectangle mapped back to its row index in `active_rows`.
+#[derive(Debug, Clone, Copy)]
+struct RowHitRect {
+    row_index: usize,
+    rect: Rect,
+}
+
+/// Direction to advance or rewind focus in [`DocumentSettingsDialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionStep {
+    Previous,
+    Next,
+}
+
 /// Modal dialog for configuring per-document disassembly settings and system features.
 pub struct DocumentSettingsDialog {
     /// Currently highlighted row index inside the computed active rows table.
@@ -332,6 +360,11 @@ pub struct DocumentSettingsDialog {
     pub is_editing_description: bool,
     /// Single-line text editor state for the project description field.
     pub description_input: TextArea<'static>,
+    scroll_offset: Cell<u16>,
+    dialog_area: Cell<Rect>,
+    popup_area: Cell<Rect>,
+    popup_offset: Cell<usize>,
+    row_rects: RefCell<Vec<RowHitRect>>,
 }
 
 impl Default for DocumentSettingsDialog {
@@ -349,7 +382,12 @@ impl DocumentSettingsDialog {
             is_selecting_assembler: false,
             editing_number: None,
             is_editing_description: false,
-            description_input: ratatui_textarea::TextArea::default(),
+            description_input: TextArea::default(),
+            scroll_offset: Cell::new(0),
+            dialog_area: Cell::new(Rect::default()),
+            popup_area: Cell::new(Rect::default()),
+            popup_offset: Cell::new(0),
+            row_rects: RefCell::new(Vec::new()),
         }
     }
 
@@ -402,10 +440,31 @@ impl DocumentSettingsDialog {
         Span::styled(format!("{prefix}{check_char} {label}"), style)
     }
 
-    fn render_line(f: &mut Frame, inner: Rect, y: u16, widget: Paragraph<'_>) {
-        let width = inner.width.saturating_sub(4);
-        if y < inner.bottom() && width > 0 {
-            f.render_widget(widget, Rect::new(inner.x.saturating_add(2), y, width, 1));
+    fn render_line(f: &mut Frame, content: Rect, y: u16, widget: Paragraph<'_>) {
+        let width = content.width.saturating_sub(4);
+        if y >= content.y && y < content.bottom() && width > 0 {
+            f.render_widget(widget, Rect::new(content.x.saturating_add(2), y, width, 1));
+        }
+    }
+
+    /// Computes virtual row spans and total content height for `viewport_height`.
+    #[must_use]
+    fn compute_row_layout(rows: &[RowDescriptor], viewport_height: u16) -> RowLayout {
+        let required_rows: u16 = rows.iter().copied().map(RowDescriptor::visual_height).sum();
+        let add_spacer = viewport_height > required_rows;
+        let mut spans = Vec::with_capacity(rows.len());
+        let mut y = 0u16;
+        for &row in rows {
+            if matches!(row, RowDescriptor::Description) && add_spacer {
+                y = y.saturating_add(1);
+            }
+            let height = row.visual_height();
+            spans.push(RowSpan { y_start: y, height });
+            y = y.saturating_add(height);
+        }
+        RowLayout {
+            spans,
+            total_height: y,
         }
     }
 
@@ -416,7 +475,7 @@ impl DocumentSettingsDialog {
         options: &[String],
         selected_idx: usize,
         theme: &Theme,
-    ) {
+    ) -> usize {
         f.render_widget(Clear, popup_area);
         let block = widget::create_dialog_block(title, theme);
         let list_items: Vec<ListItem> = options
@@ -441,6 +500,23 @@ impl DocumentSettingsDialog {
             .block(block)
             .highlight_style(Style::default().add_modifier(Modifier::BOLD));
         f.render_stateful_widget(list, popup_area, &mut list_state);
+        list_state.offset()
+    }
+
+    fn select_assembler_index(app_state: &mut AppState, ui_state: &mut UIState, idx: usize) {
+        let assemblers = Assembler::all();
+        let Some(&assembler) = assemblers.get(idx) else {
+            return;
+        };
+        app_state.settings.assembler = assembler;
+        if matches!(
+            app_state.settings.assembler,
+            Assembler::Kick | Assembler::Ca65
+        ) && !app_state.settings.brk_single_byte
+        {
+            app_state.settings.patch_brk = true;
+        }
+        Self::sync_disassembly(app_state, ui_state, AssetReload::Keep, Reanalysis::Skip);
     }
 
     fn cycle_assembler(app_state: &mut AppState, ui_state: &mut UIState, delta: isize) {
@@ -457,15 +533,23 @@ impl DocumentSettingsDialog {
         } else {
             (current_idx + 1) % assemblers.len()
         };
-        app_state.settings.assembler = assemblers[new_idx];
-        if matches!(
-            app_state.settings.assembler,
-            Assembler::Kick | Assembler::Ca65
-        ) && !app_state.settings.brk_single_byte
-        {
-            app_state.settings.patch_brk = true;
-        }
-        Self::sync_disassembly(app_state, ui_state, AssetReload::Keep, Reanalysis::Skip);
+        Self::select_assembler_index(app_state, ui_state, new_idx);
+    }
+
+    fn select_system_index(
+        &mut self,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+        idx: usize,
+    ) {
+        let systems = assets::available_systems();
+        let Some(system_name) = systems.get(idx) else {
+            return;
+        };
+        app_state.settings.system = System::from(system_name.clone());
+        app_state.settings.enabled_features.clear();
+        self.selected_index = SYSTEM_ROW_INDEX;
+        Self::sync_disassembly(app_state, ui_state, AssetReload::Reload, Reanalysis::Run);
     }
 
     fn cycle_system(&mut self, app_state: &mut AppState, ui_state: &mut UIState, delta: isize) {
@@ -482,10 +566,97 @@ impl DocumentSettingsDialog {
         } else {
             (current_idx + 1) % systems.len()
         };
-        app_state.settings.system = System::from(systems[new_idx].clone());
-        app_state.settings.enabled_features.clear();
-        self.selected_index = SYSTEM_ROW_INDEX;
-        Self::sync_disassembly(app_state, ui_state, AssetReload::Reload, Reanalysis::Run);
+        self.select_system_index(app_state, ui_state, new_idx);
+    }
+
+    fn step_selection(&mut self, step: SelectionStep, total_items: usize) {
+        if total_items == 0 {
+            return;
+        }
+        self.selected_index = match step {
+            SelectionStep::Previous => {
+                if self.selected_index == 0 {
+                    total_items - 1
+                } else {
+                    self.selected_index - 1
+                }
+            }
+            SelectionStep::Next => (self.selected_index + 1) % total_items,
+        };
+    }
+
+    fn step_horizontal(
+        &mut self,
+        selected_row: Option<RowDescriptor>,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+        delta: isize,
+    ) {
+        match selected_row {
+            Some(RowDescriptor::Numeric(setting)) => {
+                if setting.step(&mut app_state.settings, delta) {
+                    Self::sync_disassembly(
+                        app_state,
+                        ui_state,
+                        AssetReload::Keep,
+                        Reanalysis::Skip,
+                    );
+                }
+            }
+            Some(RowDescriptor::Assembler) => Self::cycle_assembler(app_state, ui_state, delta),
+            Some(RowDescriptor::System) => self.cycle_system(app_state, ui_state, delta),
+            _ => {}
+        }
+    }
+
+    fn activate_row(
+        &mut self,
+        selected_row: Option<RowDescriptor>,
+        system_config: &SystemConfig,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) {
+        match selected_row {
+            Some(RowDescriptor::Checkbox(setting)) => setting.toggle(app_state, ui_state),
+            Some(RowDescriptor::Description) => {
+                self.is_editing_description = true;
+                let mut textarea = TextArea::default();
+                textarea.insert_str(&app_state.settings.description);
+                textarea.move_cursor(CursorMove::End);
+                self.description_input = textarea;
+            }
+            Some(RowDescriptor::Numeric(setting)) => {
+                let input = setting.get(&app_state.settings).to_string();
+                self.editing_number = Some(EditingNumber { setting, input });
+            }
+            Some(RowDescriptor::Assembler) => {
+                self.is_selecting_assembler = true;
+            }
+            Some(RowDescriptor::System) => {
+                self.is_selecting_system = true;
+            }
+            Some(RowDescriptor::SystemFeature(feat_idx)) => {
+                if let Some(feature) = system_config.features.get(feat_idx) {
+                    let current_val = app_state
+                        .settings
+                        .enabled_features
+                        .get(&feature.id)
+                        .copied()
+                        .unwrap_or(feature.default);
+                    app_state
+                        .settings
+                        .enabled_features
+                        .insert(feature.id.clone(), !current_val);
+                    Self::sync_disassembly(
+                        app_state,
+                        ui_state,
+                        AssetReload::Reload,
+                        Reanalysis::Run,
+                    );
+                }
+            }
+            None => {}
+        }
     }
 
     fn clear_auto_analysis(app_state: &mut AppState, ui_state: &mut UIState) {
@@ -543,53 +714,104 @@ impl Widget for DocumentSettingsDialog {
         let block = widget::create_dialog_block(" Document Settings ", theme);
 
         let area = utils::centered_rect_adaptive(60, 60, 60, 28, area);
+        self.dialog_area.set(area);
+        self.popup_area.set(Rect::default());
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
 
         let inner = block.inner(area);
         if inner.width == 0 || inner.height == 0 {
+            self.row_rects.borrow_mut().clear();
             return;
         }
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
+        let content_area = chunks[0];
+        let footer_area = chunks[1];
 
         let settings = &app_state.settings;
         let system_config = assets::load_system_config(settings.system.as_str());
         let rows = Self::active_rows(&system_config);
 
-        let required_rows: u16 = rows.iter().copied().map(RowDescriptor::visual_height).sum();
-        let spacer_len = u16::from(inner.height > required_rows);
+        let viewport_h = content_area.height;
+        let row_layout = Self::compute_row_layout(&rows, viewport_h);
 
-        let mut y = inner.y;
-        for (idx, &row) in rows.iter().enumerate() {
+        let mut scroll = self.scroll_offset.get();
+        if let Some(&span) = row_layout.spans.get(self.selected_index) {
+            let sel_end = span.y_start.saturating_add(span.height);
+            if span.y_start < scroll {
+                scroll = span.y_start;
+            } else if viewport_h > 0 && sel_end > scroll.saturating_add(viewport_h) {
+                scroll = sel_end.saturating_sub(viewport_h);
+            }
+        }
+        scroll = scroll.min(row_layout.total_height.saturating_sub(viewport_h));
+        self.scroll_offset.set(scroll);
+
+        let mut row_rects = self.row_rects.borrow_mut();
+        row_rects.clear();
+        let row_width = content_area.width.saturating_sub(4);
+        let mut record_row = |row_index: usize, screen_y: u16| {
+            if row_width > 0 {
+                row_rects.push(RowHitRect {
+                    row_index,
+                    rect: Rect::new(content_area.x.saturating_add(2), screen_y, row_width, 1),
+                });
+            }
+        };
+
+        let visible_screen_y = |virtual_y: u16| -> Option<u16> {
+            if virtual_y >= scroll && virtual_y < scroll.saturating_add(viewport_h) {
+                Some(content_area.y.saturating_add(virtual_y - scroll))
+            } else {
+                None
+            }
+        };
+
+        for (idx, (&row, &span)) in rows.iter().zip(row_layout.spans.iter()).enumerate() {
+            let row_start = span.y_start;
             let selected = self.selected_index == idx;
             let style = Self::row_style(selected, theme);
 
             match row {
                 RowDescriptor::Checkbox(setting) => {
-                    let span = Self::checkbox_span(
-                        0,
-                        setting.label(),
-                        setting.get(settings),
-                        selected,
-                        setting.is_disabled(settings),
-                        theme,
-                    );
-                    Self::render_line(f, inner, y, Paragraph::new(span));
-                    y = y.saturating_add(1);
+                    if let Some(screen_y) = visible_screen_y(row_start) {
+                        let span = Self::checkbox_span(
+                            0,
+                            setting.label(),
+                            setting.get(settings),
+                            selected,
+                            setting.is_disabled(settings),
+                            theme,
+                        );
+                        Self::render_line(f, content_area, screen_y, Paragraph::new(span));
+                        record_row(idx, screen_y);
+                    }
                 }
                 RowDescriptor::Description => {
-                    y = y.saturating_add(spacer_len);
-                    let title = if self.is_editing_description {
-                        "Description (Enter to save):"
-                    } else {
-                        "Description:"
-                    };
-                    Self::render_line(f, inner, y, Paragraph::new(title).style(style));
-                    y = y.saturating_add(1);
-
-                    let width = inner.width.saturating_sub(4);
-                    if y < inner.bottom() && width > 0 {
-                        let desc_rect = Rect::new(inner.x.saturating_add(2), y, width, 1);
+                    if let Some(screen_y) = visible_screen_y(row_start) {
+                        let title = if self.is_editing_description {
+                            "Description (Enter to save):"
+                        } else {
+                            "Description:"
+                        };
+                        Self::render_line(
+                            f,
+                            content_area,
+                            screen_y,
+                            Paragraph::new(title).style(style),
+                        );
+                        record_row(idx, screen_y);
+                    }
+                    if let Some(screen_y) = visible_screen_y(row_start.saturating_add(1))
+                        && row_width > 0
+                    {
+                        let desc_rect =
+                            Rect::new(content_area.x.saturating_add(2), screen_y, row_width, 1);
                         if self.is_editing_description {
                             let mut textarea = self.description_input.clone();
                             textarea.set_style(
@@ -610,41 +832,61 @@ impl Widget for DocumentSettingsDialog {
                             };
                             f.render_widget(Paragraph::new(value).style(style), desc_rect);
                         }
+                        record_row(idx, screen_y);
                     }
-                    y = y.saturating_add(1);
                 }
                 RowDescriptor::Numeric(setting) => {
-                    let value_str = match &self.editing_number {
-                        Some(editing) if editing.setting == setting => editing.input.clone(),
-                        _ => setting.display_value(settings),
-                    };
-                    let text = format!("{}: < {value_str} >", setting.label());
-                    Self::render_line(f, inner, y, Paragraph::new(text).style(style));
-                    y = y.saturating_add(1);
-                }
-                RowDescriptor::Assembler | RowDescriptor::System => {
-                    let text = if matches!(row, RowDescriptor::Assembler) {
-                        format!("Assembler: < {} >", settings.assembler)
-                    } else {
-                        format!("Target System: < {} >", settings.system)
-                    };
-                    Self::render_line(f, inner, y, Paragraph::new(text).style(style));
-                    y = y.saturating_add(1);
-                }
-                RowDescriptor::SystemFeature(feat_idx) => {
-                    if feat_idx == 0 {
+                    if let Some(screen_y) = visible_screen_y(row_start) {
+                        let value_str = match &self.editing_number {
+                            Some(editing) if editing.setting == setting => editing.input.clone(),
+                            _ => setting.display_value(settings),
+                        };
+                        let text = format!("{}: < {value_str} >", setting.label());
                         Self::render_line(
                             f,
-                            inner,
-                            y,
-                            Paragraph::new(Span::styled(
-                                "System Labels:",
-                                Style::default().add_modifier(Modifier::BOLD),
-                            )),
+                            content_area,
+                            screen_y,
+                            Paragraph::new(text).style(style),
                         );
-                        y = y.saturating_add(1);
+                        record_row(idx, screen_y);
                     }
-                    if let Some(feature) = system_config.features.get(feat_idx) {
+                }
+                RowDescriptor::Assembler | RowDescriptor::System => {
+                    if let Some(screen_y) = visible_screen_y(row_start) {
+                        let text = if matches!(row, RowDescriptor::Assembler) {
+                            format!("Assembler: < {} >", settings.assembler)
+                        } else {
+                            format!("Target System: < {} >", settings.system)
+                        };
+                        Self::render_line(
+                            f,
+                            content_area,
+                            screen_y,
+                            Paragraph::new(text).style(style),
+                        );
+                        record_row(idx, screen_y);
+                    }
+                }
+                RowDescriptor::SystemFeature(feat_idx) => {
+                    let checkbox_virtual_y = if feat_idx == 0 {
+                        if let Some(header_y) = visible_screen_y(row_start) {
+                            Self::render_line(
+                                f,
+                                content_area,
+                                header_y,
+                                Paragraph::new(Span::styled(
+                                    "System Labels:",
+                                    Style::default().add_modifier(Modifier::BOLD),
+                                )),
+                            );
+                        }
+                        row_start.saturating_add(1)
+                    } else {
+                        row_start
+                    };
+                    if let Some(feature) = system_config.features.get(feat_idx)
+                        && let Some(screen_y) = visible_screen_y(checkbox_virtual_y)
+                    {
                         let is_enabled = settings
                             .enabled_features
                             .get(&feature.id)
@@ -658,12 +900,29 @@ impl Widget for DocumentSettingsDialog {
                             false,
                             theme,
                         );
-                        Self::render_line(f, inner, y, Paragraph::new(span));
-                        y = y.saturating_add(1);
+                        Self::render_line(f, content_area, screen_y, Paragraph::new(span));
+                        record_row(idx, screen_y);
                     }
                 }
             }
         }
+        drop(row_rects);
+
+        let footer_text = if self.is_editing_description {
+            "Enter: Save  |  Esc: Cancel"
+        } else if self.editing_number.is_some() {
+            "0-9: Type  |  Ctrl+U: Clear  |  Enter: Save  |  Esc: Cancel"
+        } else if self.is_selecting_system || self.is_selecting_assembler {
+            "↑↓/jk: Select  |  Enter/Esc: Close"
+        } else {
+            "↑↓/jk: Move  |  ←→/hl: Adjust  |  Space/Enter: Toggle  |  Esc: Close"
+        };
+        f.render_widget(
+            Paragraph::new(footer_text)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(theme.comment)),
+            footer_area,
+        );
 
         if self.is_selecting_system {
             let systems = assets::available_systems();
@@ -672,7 +931,8 @@ impl Widget for DocumentSettingsDialog {
                 .position(|p| settings.system == *p)
                 .unwrap_or(0);
             let popup_area = utils::centered_rect_adaptive(40, 50, 50, 10, area);
-            Self::render_selection_popup(
+            self.popup_area.set(popup_area);
+            let offset = Self::render_selection_popup(
                 f,
                 popup_area,
                 " Select System ",
@@ -680,6 +940,7 @@ impl Widget for DocumentSettingsDialog {
                 selected_idx,
                 theme,
             );
+            self.popup_offset.set(offset);
         }
 
         if self.is_selecting_assembler {
@@ -690,7 +951,8 @@ impl Widget for DocumentSettingsDialog {
                 .position(|a| *a == settings.assembler)
                 .unwrap_or(0);
             let popup_area = utils::centered_rect_adaptive(40, 30, 30, 8, area);
-            Self::render_selection_popup(
+            self.popup_area.set(popup_area);
+            let offset = Self::render_selection_popup(
                 f,
                 popup_area,
                 " Select Assembler ",
@@ -698,10 +960,12 @@ impl Widget for DocumentSettingsDialog {
                 selected_idx,
                 theme,
             );
+            self.popup_offset.set(offset);
         }
 
         if let Some(editing) = &self.editing_number {
             let popup_area = utils::centered_rect_adaptive(30, 40, 0, 3, area);
+            self.popup_area.set(popup_area);
             f.render_widget(Clear, popup_area);
             let title = format!(" Edit {} ", editing.setting.label());
             let block = widget::create_dialog_block(&title, theme);
@@ -733,7 +997,7 @@ impl Widget for DocumentSettingsDialog {
             match key.code {
                 KeyCode::Esc => {
                     self.is_editing_description = false;
-                    self.description_input = ratatui_textarea::TextArea::default();
+                    self.description_input = TextArea::default();
                     ui_state.set_status_message("Ready");
                 }
                 KeyCode::Enter => {
@@ -774,10 +1038,19 @@ impl Widget for DocumentSettingsDialog {
                         editing.input.clear();
                     }
                 }
+                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                    editing.input.clear();
+                }
                 KeyCode::Backspace => {
                     editing.input.pop();
                 }
-                KeyCode::Char(c) if c.is_ascii_digit() && editing.input.len() < 4 => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && c.is_ascii_digit()
+                        && editing.input.len() < 4 =>
+                {
                     editing.input.push(c);
                 }
                 _ => {}
@@ -786,24 +1059,34 @@ impl Widget for DocumentSettingsDialog {
         }
 
         if self.is_selecting_system {
+            let no_ctrl_alt = !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
             match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => {
                     self.is_selecting_system = false;
                 }
                 KeyCode::Up => self.cycle_system(app_state, ui_state, -1),
+                KeyCode::Char('k') if no_ctrl_alt => self.cycle_system(app_state, ui_state, -1),
                 KeyCode::Down => self.cycle_system(app_state, ui_state, 1),
+                KeyCode::Char('j') if no_ctrl_alt => self.cycle_system(app_state, ui_state, 1),
                 _ => {}
             }
             return WidgetResult::Handled;
         }
 
         if self.is_selecting_assembler {
+            let no_ctrl_alt = !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
             match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => {
                     self.is_selecting_assembler = false;
                 }
                 KeyCode::Up => Self::cycle_assembler(app_state, ui_state, -1),
+                KeyCode::Char('k') if no_ctrl_alt => Self::cycle_assembler(app_state, ui_state, -1),
                 KeyCode::Down => Self::cycle_assembler(app_state, ui_state, 1),
+                KeyCode::Char('j') if no_ctrl_alt => Self::cycle_assembler(app_state, ui_state, 1),
                 _ => {}
             }
             return WidgetResult::Handled;
@@ -813,6 +1096,9 @@ impl Widget for DocumentSettingsDialog {
         let rows = Self::active_rows(&system_config);
         let total_items = rows.len();
         let selected_row = rows.get(self.selected_index).copied();
+        let no_ctrl_alt = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
 
         match key.code {
             KeyCode::Esc => {
@@ -820,90 +1106,157 @@ impl Widget for DocumentSettingsDialog {
                 Self::sync_disassembly(app_state, ui_state, AssetReload::Keep, Reanalysis::Skip);
                 return WidgetResult::Close;
             }
-            KeyCode::Up => {
-                if self.selected_index == 0 {
-                    self.selected_index = total_items - 1;
-                } else {
-                    self.selected_index -= 1;
-                }
+            KeyCode::Up => self.step_selection(SelectionStep::Previous, total_items),
+            KeyCode::Char('k') if no_ctrl_alt => {
+                self.step_selection(SelectionStep::Previous, total_items)
             }
-            KeyCode::Down => {
-                self.selected_index = (self.selected_index + 1) % total_items;
+            KeyCode::Down => self.step_selection(SelectionStep::Next, total_items),
+            KeyCode::Char('j') if no_ctrl_alt => {
+                self.step_selection(SelectionStep::Next, total_items)
             }
-            KeyCode::Left => match selected_row {
-                Some(RowDescriptor::Numeric(setting)) => {
-                    if setting.step(&mut app_state.settings, -1) {
-                        Self::sync_disassembly(
-                            app_state,
-                            ui_state,
-                            AssetReload::Keep,
-                            Reanalysis::Skip,
-                        );
-                    }
-                }
-                Some(RowDescriptor::Assembler) => Self::cycle_assembler(app_state, ui_state, -1),
-                Some(RowDescriptor::System) => self.cycle_system(app_state, ui_state, -1),
-                _ => {}
-            },
-            KeyCode::Right => match selected_row {
-                Some(RowDescriptor::Numeric(setting)) => {
-                    if setting.step(&mut app_state.settings, 1) {
-                        Self::sync_disassembly(
-                            app_state,
-                            ui_state,
-                            AssetReload::Keep,
-                            Reanalysis::Skip,
-                        );
-                    }
-                }
-                Some(RowDescriptor::Assembler) => Self::cycle_assembler(app_state, ui_state, 1),
-                Some(RowDescriptor::System) => self.cycle_system(app_state, ui_state, 1),
-                _ => {}
-            },
-            KeyCode::Enter | KeyCode::Char(' ') => match selected_row {
-                Some(RowDescriptor::Checkbox(setting)) => setting.toggle(app_state, ui_state),
-                Some(RowDescriptor::Description) => {
-                    self.is_editing_description = true;
-                    let mut textarea = TextArea::default();
-                    textarea.insert_str(&app_state.settings.description);
-                    textarea.move_cursor(CursorMove::End);
-                    self.description_input = textarea;
-                }
-                Some(RowDescriptor::Numeric(setting)) => {
-                    let input = setting.get(&app_state.settings).to_string();
-                    self.editing_number = Some(EditingNumber { setting, input });
-                }
-                Some(RowDescriptor::Assembler) => {
-                    self.is_selecting_assembler = true;
-                }
-                Some(RowDescriptor::System) => {
-                    self.is_selecting_system = true;
-                }
-                Some(RowDescriptor::SystemFeature(feat_idx)) => {
-                    if let Some(feature) = system_config.features.get(feat_idx) {
-                        let current_val = app_state
-                            .settings
-                            .enabled_features
-                            .get(&feature.id)
-                            .copied()
-                            .unwrap_or(feature.default);
-                        app_state
-                            .settings
-                            .enabled_features
-                            .insert(feature.id.clone(), !current_val);
-                        Self::sync_disassembly(
-                            app_state,
-                            ui_state,
-                            AssetReload::Reload,
-                            Reanalysis::Run,
-                        );
-                    }
-                }
-                None => {}
-            },
+            KeyCode::Home => {
+                self.selected_index = 0;
+            }
+            KeyCode::End => {
+                self.selected_index = total_items.saturating_sub(1);
+            }
+            KeyCode::PageUp => {
+                self.selected_index = self.selected_index.saturating_sub(8);
+            }
+            KeyCode::PageDown => {
+                self.selected_index = (self.selected_index + 8).min(total_items.saturating_sub(1));
+            }
+            KeyCode::Left => {
+                self.step_horizontal(selected_row, app_state, ui_state, -1);
+            }
+            KeyCode::Char('h') if no_ctrl_alt => {
+                self.step_horizontal(selected_row, app_state, ui_state, -1);
+            }
+            KeyCode::Right => {
+                self.step_horizontal(selected_row, app_state, ui_state, 1);
+            }
+            KeyCode::Char('l') if no_ctrl_alt => {
+                self.step_horizontal(selected_row, app_state, ui_state, 1);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.activate_row(selected_row, &system_config, app_state, ui_state);
+            }
             _ => {}
         }
         WidgetResult::Handled
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+
+        if self.is_editing_description || self.editing_number.is_some() {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                let target_area = if self.editing_number.is_some() {
+                    self.popup_area.get()
+                } else {
+                    dialog_area
+                };
+                if !widget::rect_contains(target_area, mouse.column, mouse.row) {
+                    self.editing_number = None;
+                    self.is_editing_description = false;
+                }
+            }
+            return WidgetResult::Handled;
+        }
+
+        if self.is_selecting_system || self.is_selecting_assembler {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    if self.is_selecting_system {
+                        self.cycle_system(app_state, ui_state, -1);
+                    } else {
+                        Self::cycle_assembler(app_state, ui_state, -1);
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if self.is_selecting_system {
+                        self.cycle_system(app_state, ui_state, 1);
+                    } else {
+                        Self::cycle_assembler(app_state, ui_state, 1);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let popup_area = self.popup_area.get();
+                    if !widget::rect_contains(popup_area, mouse.column, mouse.row) {
+                        self.is_selecting_system = false;
+                        self.is_selecting_assembler = false;
+                    } else {
+                        let inner = Rect::new(
+                            popup_area.x.saturating_add(1),
+                            popup_area.y.saturating_add(1),
+                            popup_area.width.saturating_sub(2),
+                            popup_area.height.saturating_sub(2),
+                        );
+                        if widget::rect_contains(inner, mouse.column, mouse.row) {
+                            let idx = self.popup_offset.get()
+                                + usize::from(mouse.row.saturating_sub(inner.y));
+                            if self.is_selecting_system {
+                                self.select_system_index(app_state, ui_state, idx);
+                                self.is_selecting_system = false;
+                            } else {
+                                Self::select_assembler_index(app_state, ui_state, idx);
+                                self.is_selecting_assembler = false;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return WidgetResult::Handled;
+        }
+
+        let system_config = assets::load_system_config(app_state.settings.system.as_str());
+        let rows = Self::active_rows(&system_config);
+        let total_items = rows.len();
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.step_selection(SelectionStep::Previous, total_items);
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.step_selection(SelectionStep::Next, total_items);
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    Self::sync_disassembly(
+                        app_state,
+                        ui_state,
+                        AssetReload::Keep,
+                        Reanalysis::Skip,
+                    );
+                    return WidgetResult::Close;
+                }
+                let clicked_idx = self
+                    .row_rects
+                    .borrow()
+                    .iter()
+                    .find(|hit| widget::rect_contains(hit.rect, mouse.column, mouse.row))
+                    .map(|hit| hit.row_index);
+                if let Some(idx) = clicked_idx {
+                    self.selected_index = idx;
+                    let selected_row = rows.get(idx).copied();
+                    self.activate_row(selected_row, &system_config, app_state, ui_state);
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
     }
 }
 
@@ -913,6 +1266,7 @@ mod tests {
     use crossterm::event::{KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell as BufferCell;
 
     #[test]
     fn test_document_settings_esc_cancels_all_submodes_before_closing() {
@@ -1107,5 +1461,152 @@ mod tests {
                 dialog.render(f, area, &app_state, &mut ui_state);
             })
             .expect("drawing DocumentSettingsDialog popups should succeed");
+    }
+
+    #[test]
+    fn test_document_settings_scrolls_bottom_rows_into_view_on_24_row_terminal() {
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = DocumentSettingsDialog::new();
+
+        let system_config = assets::load_system_config(app_state.settings.system.as_str());
+        let rows = DocumentSettingsDialog::active_rows(&system_config);
+        dialog.selected_index = rows.len() - 1;
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| {
+                dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("drawing scrolled DocumentSettingsDialog should succeed");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(BufferCell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Show system comments"),
+            "selecting bottom row on 80x24 must scroll it into view; rendered={rendered}"
+        );
+        assert!(
+            dialog.scroll_offset.get() > 0,
+            "viewport scroll offset must advance on short 24-row terminal"
+        );
+    }
+
+    #[test]
+    fn test_document_settings_vim_keys_ctrl_u_and_mouse() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = DocumentSettingsDialog::new();
+
+        // j/k/Home/End navigation
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 1);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 0);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(dialog.selected_index > 10);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 0);
+
+        // h/l on Numeric row + Ctrl+U clear
+        let bytes_idx = FIXED_ROWS
+            .iter()
+            .position(|r| *r == RowDescriptor::Numeric(NumericSetting::BytesPerLine))
+            .expect("BytesPerLine row must exist");
+        dialog.selected_index = bytes_idx;
+        let orig_bytes = app_state.settings.bytes_per_line;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(app_state.settings.bytes_per_line, orig_bytes + 1);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(app_state.settings.bytes_per_line, orig_bytes);
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            dialog.editing_number.as_ref().map(|e| e.input.as_str()),
+            Some("")
+        );
+        dialog.editing_number = None;
+
+        // Render and test mouse click on first checkbox row and outside click close.
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| {
+                dialog.render(f, f.area(), &app_state, &mut ui_state);
+            })
+            .expect("drawing DocumentSettingsDialog should succeed");
+
+        let first_rect = dialog
+            .row_rects
+            .borrow()
+            .first()
+            .expect("first row rect must be recorded")
+            .rect;
+        let before = app_state.settings.all_labels;
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: first_rect.x,
+                row: first_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            app_state.settings.all_labels, !before,
+            "clicking first checkbox row must toggle all_labels"
+        );
+
+        let close_res = dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(close_res, WidgetResult::Close);
     }
 }
