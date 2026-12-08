@@ -2,15 +2,16 @@
 
 use crate::parser::crt::{CartridgeView, CrtHeader};
 use crate::state::AppState;
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, ClickTracker, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
+use std::cell::Cell;
 use std::path::PathBuf;
 
 /// A selectable [`CartridgeView`] paired with its precomputed Shannon entropy (`0.0..=8.0`).
@@ -25,6 +26,10 @@ pub struct CrtBankPickerDialog {
     selected_index: usize,
     file_path: PathBuf,
     crt_header: CrtHeader,
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    list_offset: Cell<usize>,
+    last_click: ClickTracker<usize>,
 }
 
 impl CrtBankPickerDialog {
@@ -45,6 +50,10 @@ impl CrtBankPickerDialog {
             selected_index,
             file_path,
             crt_header,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_offset: Cell::new(0),
+            last_click: ClickTracker::new(),
         }
     }
 
@@ -52,6 +61,43 @@ impl CrtBankPickerDialog {
     #[must_use]
     pub fn selected_index(&self) -> usize {
         self.selected_index
+    }
+
+    fn move_up(&mut self) {
+        if !self.views.is_empty() {
+            if self.selected_index > 0 {
+                self.selected_index -= 1;
+            } else {
+                self.selected_index = self.views.len() - 1;
+            }
+        }
+    }
+
+    fn move_down(&mut self) {
+        if !self.views.is_empty() {
+            if self.selected_index < self.views.len() - 1 {
+                self.selected_index += 1;
+            } else {
+                self.selected_index = 0;
+            }
+        }
+    }
+
+    fn load_selected(&self, app_state: &mut AppState, ui_state: &mut UIState) -> WidgetResult {
+        let Some(selected_entry) = self.views.get(self.selected_index) else {
+            return WidgetResult::Handled;
+        };
+
+        match app_state.load_cartridge_view(&selected_entry.view, Some(self.file_path.clone())) {
+            Ok(loaded_data) => {
+                ui_state.restore_session(&loaded_data, app_state);
+                WidgetResult::Close
+            }
+            Err(e) => {
+                ui_state.set_status_message(format!("Error loading bank: {e}"));
+                WidgetResult::Handled
+            }
+        }
     }
 
     /// Moves selection up by 10 entries, clamped to index `0`.
@@ -92,6 +138,7 @@ impl Widget for CrtBankPickerDialog {
 
         let min_width = (region_width + 68).min(100) as u16;
         let area = utils::centered_rect_adaptive(80, min_width, 60, 14, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
@@ -101,6 +148,7 @@ impl Widget for CrtBankPickerDialog {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(inner);
+        self.list_area.set(layout[1]);
 
         let header_line = format!(
             "   {:<8} {:<region_width$} {:<11}  {:<5}  {:<5}  {}",
@@ -162,6 +210,7 @@ impl Widget for CrtBankPickerDialog {
         state.select(Some(self.selected_index));
 
         f.render_stateful_widget(list, layout[1], &mut state);
+        self.list_offset.set(state.offset());
     }
 
     fn handle_input(
@@ -173,23 +222,19 @@ impl Widget for CrtBankPickerDialog {
         match key.code {
             KeyCode::Esc => WidgetResult::Close,
             KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
-                if !self.views.is_empty() {
-                    if self.selected_index > 0 {
-                        self.selected_index -= 1;
-                    } else {
-                        self.selected_index = self.views.len() - 1;
-                    }
-                }
+                self.move_up();
                 WidgetResult::Handled
             }
             KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
-                if !self.views.is_empty() {
-                    if self.selected_index < self.views.len() - 1 {
-                        self.selected_index += 1;
-                    } else {
-                        self.selected_index = 0;
-                    }
-                }
+                self.move_down();
+                WidgetResult::Handled
+            }
+            KeyCode::Home => {
+                self.selected_index = 0;
+                WidgetResult::Handled
+            }
+            KeyCode::End => {
+                self.selected_index = self.views.len().saturating_sub(1);
                 WidgetResult::Handled
             }
             KeyCode::PageUp => {
@@ -208,23 +253,50 @@ impl Widget for CrtBankPickerDialog {
                 self.page_down();
                 WidgetResult::Handled
             }
-            KeyCode::Enter => {
-                let Some(selected_entry) = self.views.get(self.selected_index) else {
-                    return WidgetResult::Handled;
-                };
+            KeyCode::Enter => self.load_selected(app_state, ui_state),
+            _ => WidgetResult::Handled,
+        }
+    }
 
-                match app_state
-                    .load_cartridge_view(&selected_entry.view, Some(self.file_path.clone()))
-                {
-                    Ok(loaded_data) => {
-                        ui_state.restore_session(&loaded_data, app_state);
-                        WidgetResult::Close
-                    }
-                    Err(e) => {
-                        ui_state.set_status_message(format!("Error loading bank: {e}"));
-                        WidgetResult::Handled
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.last_click.clear();
+                self.move_up();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_click.clear();
+                self.move_down();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let clicked_idx =
+                        self.list_offset.get() + usize::from(mouse.row.saturating_sub(list_area.y));
+                    if clicked_idx < self.views.len() {
+                        self.selected_index = clicked_idx;
+                        if self.last_click.register(clicked_idx) {
+                            return self.load_selected(app_state, ui_state);
+                        }
                     }
                 }
+                WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
         }
@@ -691,5 +763,36 @@ mod tests {
         assert_eq!(p4_app.origin(), Addr(0x8000));
         assert_eq!(p4_app.raw_data.len(), 0x8000);
         assert!(p4_ui.active_dialog.is_some());
+
+        // Test Home/End and double-click loading row 1 via mouse.
+        p4_dialog.handle_input(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut p4_app,
+            &mut p4_ui,
+        );
+        assert_eq!(p4_dialog.selected_index(), 1);
+        p4_dialog.handle_input(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut p4_app,
+            &mut p4_ui,
+        );
+        assert_eq!(p4_dialog.selected_index(), 0);
+
+        let list_area = p4_dialog.list_area.get();
+        let click_row2 = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: list_area.x + 2,
+            row: list_area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            p4_dialog.handle_mouse(click_row2, &mut p4_app, &mut p4_ui),
+            WidgetResult::Handled
+        );
+        assert_eq!(p4_dialog.selected_index(), 1);
+        assert_eq!(
+            p4_dialog.handle_mouse(click_row2, &mut p4_app, &mut p4_ui),
+            WidgetResult::Close
+        );
     }
 }

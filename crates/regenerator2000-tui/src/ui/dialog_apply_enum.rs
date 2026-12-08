@@ -1,17 +1,18 @@
 //! Modal dialog (`e`) for applying or clearing an enum on an instruction operand or data item.
 
 use crate::ui::dialog_edit_enum::{EditEnumDialog, EnumScope};
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, ClickTracker, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui_textarea::TextArea;
 use regenerator2000_core::state::{Addr, AppState, EnumDefinition, Location};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,10 @@ pub struct ApplyEnumDialog {
     list_state: ListState,
     filtered_items: Vec<EnumListItem>,
     sub_dialog: Option<Box<dyn Widget>>,
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    list_offset: Cell<usize>,
+    last_click: ClickTracker<usize>,
 }
 
 impl ApplyEnumDialog {
@@ -60,6 +65,10 @@ impl ApplyEnumDialog {
             list_state,
             filtered_items: Vec::new(),
             sub_dialog: None,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_offset: Cell::new(0),
+            last_click: ClickTracker::new(),
         };
         dialog.recalculate_filtered_items(app_state);
         dialog.list_state.select(dialog.default_selected_index());
@@ -187,8 +196,9 @@ impl ApplyEnumDialog {
         );
         let block = widget::create_dialog_block(&title, theme);
 
-        // Dialog bounds (Centered, adapt size: 50% width with min 60, min height 16)
-        let area = utils::centered_rect_adaptive(50, 60, 0, 16, area);
+        // Dialog bounds (Centered, adapt size: 50% width with min 60, min height 17)
+        let area = utils::centered_rect_adaptive(50, 74, 0, 17, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
 
         f.render_widget(Clear, area);
@@ -200,12 +210,14 @@ impl ApplyEnumDialog {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3), // Search Box
-                Constraint::Min(0),    // List
+                Constraint::Min(1),    // List
+                Constraint::Length(1), // Footer
             ])
             .split(inner);
 
         let search_area = layout[0];
         let list_area = layout[1];
+        let footer_area = layout[2];
 
         // 1. Render Search Input
         let mut textarea = self.search_textarea.clone();
@@ -281,15 +293,79 @@ impl ApplyEnumDialog {
             }
         }
 
-        let list = List::new(list_items).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dialog_border))
-                .title(" Available Enums "),
-        );
+        let list_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.dialog_border))
+            .title(" Available Enums ");
+        self.list_area.set(list_block.inner(list_area));
+        let list = List::new(list_items).block(list_block);
 
         let mut list_state_mut = self.list_state;
         f.render_stateful_widget(list, list_area, &mut list_state_mut);
+        self.list_offset.set(list_state_mut.offset());
+
+        f.render_widget(
+            Paragraph::new(
+                " ↑↓/PgUp/PgDn: Select │ Enter: Apply │ Ctrl+N: New Enum │ Esc: Cancel ",
+            )
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(theme.comment)),
+            footer_area,
+        );
+    }
+
+    fn move_up_by(&mut self, amount: usize) {
+        if self.filtered_items.is_empty() {
+            return;
+        }
+        let selected = self.list_state.selected().unwrap_or(0);
+        let mut next = selected.saturating_sub(amount);
+        if matches!(self.filtered_items.get(next), Some(EnumListItem::Separator)) {
+            if next > 0 {
+                next -= 1;
+            } else if next + 1 < self.filtered_items.len() {
+                next += 1;
+            }
+        }
+        self.list_state.select(Some(next));
+    }
+
+    fn move_down_by(&mut self, amount: usize) {
+        let len = self.filtered_items.len();
+        if len == 0 {
+            return;
+        }
+        let selected = self.list_state.selected().unwrap_or(0);
+        let mut next = selected.saturating_add(amount).min(len - 1);
+        if matches!(self.filtered_items.get(next), Some(EnumListItem::Separator)) {
+            if next + 1 < len {
+                next += 1;
+            } else {
+                next = next.saturating_sub(1);
+            }
+        }
+        self.list_state.select(Some(next));
+    }
+
+    fn apply_selected(&self) -> WidgetResult {
+        let Some(selected) = self.list_state.selected() else {
+            return WidgetResult::Handled;
+        };
+        match self.filtered_items.get(selected) {
+            Some(EnumListItem::NoneOption) => WidgetResult::Action(AppAction::ApplyEnumUsage {
+                address: self.address,
+                location: self.location,
+                enum_name: None,
+            }),
+            Some(EnumListItem::EnumEntry { name, .. }) => {
+                WidgetResult::Action(AppAction::ApplyEnumUsage {
+                    address: self.address,
+                    location: self.location,
+                    enum_name: Some(name.clone()),
+                })
+            }
+            Some(EnumListItem::Separator) | None => WidgetResult::Handled,
+        }
     }
 }
 
@@ -340,71 +416,22 @@ impl Widget for ApplyEnumDialog {
                 WidgetResult::Close
             }
             KeyCode::Up if key.modifiers == KeyModifiers::empty() => {
-                if self.filtered_items.is_empty() {
-                    return WidgetResult::Handled;
-                }
-                let mut selected = self.list_state.selected().unwrap_or(0);
-                if selected > 0 {
-                    selected -= 1;
-                    // Skip Separator
-                    if let Some(EnumListItem::Separator) = self.filtered_items.get(selected) {
-                        if selected > 0 {
-                            selected -= 1;
-                        } else {
-                            selected += 1;
-                        }
-                    }
-                    self.list_state.select(Some(selected));
-                }
+                self.move_up_by(1);
                 WidgetResult::Handled
             }
             KeyCode::Down if key.modifiers == KeyModifiers::empty() => {
-                let len = self.filtered_items.len();
-                if len == 0 {
-                    return WidgetResult::Handled;
-                }
-                let mut selected = self.list_state.selected().unwrap_or(0);
-                if selected + 1 < len {
-                    selected += 1;
-                    // Skip Separator
-                    if let Some(EnumListItem::Separator) = self.filtered_items.get(selected) {
-                        if selected + 1 < len {
-                            selected += 1;
-                        } else {
-                            selected -= 1;
-                        }
-                    }
-                    self.list_state.select(Some(selected));
-                }
+                self.move_down_by(1);
                 WidgetResult::Handled
             }
-            KeyCode::Enter => {
-                if self.filtered_items.is_empty() {
-                    return WidgetResult::Handled;
-                }
-                let selected = self.list_state.selected().unwrap_or(0);
-                if selected < self.filtered_items.len() {
-                    match &self.filtered_items[selected] {
-                        EnumListItem::NoneOption => {
-                            WidgetResult::Action(AppAction::ApplyEnumUsage {
-                                address: self.address,
-                                location: self.location,
-                                enum_name: None,
-                            })
-                        }
-                        EnumListItem::Separator => WidgetResult::Handled,
-                        EnumListItem::EnumEntry { name, .. } => {
-                            WidgetResult::Action(AppAction::ApplyEnumUsage {
-                                address: self.address,
-                                location: self.location,
-                                enum_name: Some(name.clone()),
-                            })
-                        }
-                    }
-                } else {
-                    WidgetResult::Handled
-                }
+            KeyCode::PageUp => {
+                self.move_up_by(10);
+                WidgetResult::Handled
             }
+            KeyCode::PageDown => {
+                self.move_down_by(10);
+                WidgetResult::Handled
+            }
+            KeyCode::Enter => self.apply_selected(),
             _ => {
                 // Send input to dynamic filter textarea
                 if self.search_textarea.input(key) {
@@ -416,6 +443,68 @@ impl Widget for ApplyEnumDialog {
             }
         }
     }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if let Some(sub) = &mut self.sub_dialog {
+            let res = sub.handle_mouse(mouse, app_state, ui_state);
+            match res {
+                WidgetResult::Close => {
+                    self.sub_dialog = None;
+                    self.recalculate_filtered_items(app_state);
+                    return WidgetResult::Handled;
+                }
+                WidgetResult::Action(action) => {
+                    self.sub_dialog = None;
+                    return WidgetResult::Action(action);
+                }
+                WidgetResult::Handled | WidgetResult::Ignored => return res,
+            }
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.last_click.clear();
+                self.move_up_by(1);
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_click.clear();
+                self.move_down_by(1);
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let clicked_idx =
+                        self.list_offset.get() + usize::from(mouse.row.saturating_sub(list_area.y));
+                    if let Some(item) = self.filtered_items.get(clicked_idx)
+                        && !matches!(item, EnumListItem::Separator)
+                    {
+                        self.list_state.select(Some(clicked_idx));
+                        if self.last_click.register(clicked_idx) {
+                            return self.apply_selected();
+                        }
+                    }
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -425,6 +514,7 @@ mod tests {
     use crate::theme::Theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell as BufferCell;
     use regenerator2000_core::Core;
 
     #[test]
@@ -643,6 +733,82 @@ mod tests {
                 .get(Location::Offset(0))
                 .and_then(|e| e.enum_usage.as_deref()),
             Some("NewEnum")
+        );
+    }
+
+    #[test]
+    fn test_apply_enum_footer_page_nav_and_mouse() {
+        let mut app_state = AppState::new();
+        for i in 0..12 {
+            app_state.enums.insert(
+                format!("ENUM_{i:02}"),
+                EnumDefinition {
+                    name: format!("ENUM_{i:02}"),
+                    description: None,
+                    variants: BTreeMap::new(),
+                    source_file: None,
+                },
+            );
+        }
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = ApplyEnumDialog::new(Addr(0x1000), Location::Offset(0), 0, &app_state);
+
+        let backend = TestBackend::new(90, 24);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render ApplyEnumDialog");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(BufferCell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Ctrl+N: New Enum"),
+            "ApplyEnumDialog footer must advertise Ctrl+N: {rendered}"
+        );
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(
+            dialog.list_state.selected().is_some_and(|idx| idx >= 10),
+            "PageDown must advance selection by at least 10 rows"
+        );
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(
+            dialog.list_state.selected().is_some_and(|idx| idx <= 1),
+            "PageUp must return selection near top of list"
+        );
+
+        // Double-clicking row 0 (<None>) applies enum_name: None.
+        let list_area = dialog.list_area.get();
+        let click_row0 = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: list_area.x + 2,
+            row: list_area.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            dialog.handle_mouse(click_row0, &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            dialog.handle_mouse(click_row0, &mut app_state, &mut ui_state),
+            WidgetResult::Action(AppAction::ApplyEnumUsage {
+                address: Addr(0x1000),
+                location: Location::Offset(0),
+                enum_name: None,
+            })
         );
     }
 }

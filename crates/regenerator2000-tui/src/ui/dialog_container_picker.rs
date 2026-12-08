@@ -5,15 +5,16 @@ use crate::parser::prg;
 use crate::parser::t64::{self, T64Entry};
 use crate::state::AppState;
 use crate::state::types::System;
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, ClickTracker, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState};
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 
@@ -155,6 +156,10 @@ pub struct ContainerPickerDialog {
     selected_index: usize,
     container_data: Vec<u8>,
     container_path: PathBuf,
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    list_offset: Cell<usize>,
+    last_click: ClickTracker<usize>,
 }
 
 impl ContainerPickerDialog {
@@ -176,6 +181,10 @@ impl ContainerPickerDialog {
             selected_index: 0,
             container_data,
             container_path,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_offset: Cell::new(0),
+            last_click: ClickTracker::new(),
         }
     }
 
@@ -193,6 +202,30 @@ impl ContainerPickerDialog {
             selected_index: 0,
             container_data,
             container_path,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_offset: Cell::new(0),
+            last_click: ClickTracker::new(),
+        }
+    }
+
+    fn move_up(&mut self) {
+        if !self.files.is_empty() {
+            if self.selected_index > 0 {
+                self.selected_index -= 1;
+            } else {
+                self.selected_index = self.files.len() - 1;
+            }
+        }
+    }
+
+    fn move_down(&mut self) {
+        if !self.files.is_empty() {
+            if self.selected_index < self.files.len() - 1 {
+                self.selected_index += 1;
+            } else {
+                self.selected_index = 0;
+            }
         }
     }
 
@@ -295,6 +328,8 @@ impl Widget for ContainerPickerDialog {
         let block = widget::create_dialog_block(&title, theme);
 
         let area = utils::centered_rect_adaptive(80, 60, 80, 14, area);
+        self.dialog_area.set(area);
+        self.list_area.set(block.inner(area));
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
 
@@ -326,6 +361,7 @@ impl Widget for ContainerPickerDialog {
         state.select(Some(self.selected_index));
 
         f.render_stateful_widget(list, area, &mut state);
+        self.list_offset.set(state.offset());
     }
 
     fn handle_input(
@@ -337,23 +373,19 @@ impl Widget for ContainerPickerDialog {
         match key.code {
             KeyCode::Esc => WidgetResult::Close,
             KeyCode::Up | KeyCode::Char('k') if key.modifiers.is_empty() => {
-                if !self.files.is_empty() {
-                    if self.selected_index > 0 {
-                        self.selected_index -= 1;
-                    } else {
-                        self.selected_index = self.files.len() - 1;
-                    }
-                }
+                self.move_up();
                 WidgetResult::Handled
             }
             KeyCode::Down | KeyCode::Char('j') if key.modifiers.is_empty() => {
-                if !self.files.is_empty() {
-                    if self.selected_index < self.files.len() - 1 {
-                        self.selected_index += 1;
-                    } else {
-                        self.selected_index = 0;
-                    }
-                }
+                self.move_down();
+                WidgetResult::Handled
+            }
+            KeyCode::Home => {
+                self.selected_index = 0;
+                WidgetResult::Handled
+            }
+            KeyCode::End => {
+                self.selected_index = self.files.len().saturating_sub(1);
                 WidgetResult::Handled
             }
             KeyCode::PageUp => {
@@ -373,6 +405,50 @@ impl Widget for ContainerPickerDialog {
                 WidgetResult::Handled
             }
             KeyCode::Enter => self.load_selected(app_state, ui_state),
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.last_click.clear();
+                self.move_up();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_click.clear();
+                self.move_down();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let clicked_idx =
+                        self.list_offset.get() + usize::from(mouse.row.saturating_sub(list_area.y));
+                    if clicked_idx < self.files.len() {
+                        self.selected_index = clicked_idx;
+                        if self.last_click.register(clicked_idx) {
+                            return self.load_selected(app_state, ui_state);
+                        }
+                    }
+                }
+                WidgetResult::Handled
+            }
             _ => WidgetResult::Handled,
         }
     }
@@ -629,5 +705,75 @@ mod tests {
         assert!(rendered.contains("System: < Commodore VIC-20 >"));
         assert!(rendered.contains("Format: < VIC-20 Cartridge (A0CBM) >"));
         assert!(rendered.contains("[i] A0CBM: Cold=$A009, Warm=$B48D"));
+    }
+
+    #[test]
+    fn test_container_picker_home_end_and_mouse_click_double_click() {
+        let make_entry = |name: &str| D64FileEntry {
+            filename: name.to_string(),
+            file_type: FileType::REL,
+            track: 1,
+            sector: 0,
+            size_sectors: 2,
+            disk_type: DiskType::D64,
+        };
+        let mut dialog = ContainerPickerDialog::new_d64(
+            vec![
+                make_entry("FIRST"),
+                make_entry("SECOND"),
+                make_entry("THIRD"),
+            ],
+            Vec::new(),
+            PathBuf::from("disk.d64"),
+        );
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 2);
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 0);
+
+        let backend = TestBackend::new(90, 24);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("render ContainerPickerDialog");
+
+        let list_area = dialog.list_area.get();
+        let click_row2 = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: list_area.x + 2,
+            row: list_area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            dialog.handle_mouse(click_row2, &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(dialog.selected_index, 1);
+
+        // Outside click closes.
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
     }
 }
