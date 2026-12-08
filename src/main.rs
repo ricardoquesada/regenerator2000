@@ -183,12 +183,17 @@ fn init_logging() {
 // CLI validation helpers
 // ---------------------------------------------------------------------------
 
+/// Returns `true` if `path` has the `.regen2000proj` extension required by headless mode.
+#[must_use]
+fn is_valid_headless_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("regen2000proj"))
+}
+
 /// Validate that headless mode is only used with `.regen2000proj` files.
 fn validate_headless_mode(file_str: &str) {
-    let path = Path::new(file_str);
-    if let Some(ext) = path.extension().and_then(|e| e.to_str())
-        && !ext.eq_ignore_ascii_case("regen2000proj")
-    {
+    if !is_valid_headless_path(Path::new(file_str)) {
         eprintln!("Error: Headless mode only supports .regen2000proj files");
         eprintln!("File provided: {file_str}");
         eprintln!("Reason: Other formats require interactive UI for configuration");
@@ -1487,5 +1492,15 @@ mod tests {
                 .expect("--mcp-port should parse custom port");
         assert!(custom_port.mcp_server);
         assert_eq!(custom_port.mcp_port, 4567);
+    }
+
+    #[test]
+    fn is_valid_headless_path_requires_regen2000proj_extension() {
+        assert!(is_valid_headless_path(Path::new("demo.regen2000proj")));
+        assert!(is_valid_headless_path(Path::new("/tmp/GAME.REGEN2000PROJ")));
+        assert!(!is_valid_headless_path(Path::new("foo")));
+        assert!(!is_valid_headless_path(Path::new("/tmp/demo")));
+        assert!(!is_valid_headless_path(Path::new("demo.prg")));
+        assert!(!is_valid_headless_path(Path::new("archive.tar.gz")));
     }
 }
