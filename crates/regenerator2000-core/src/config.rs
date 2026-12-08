@@ -45,6 +45,9 @@ pub struct SystemConfig {
     /// Initializes newly loaded binary regions as `Undefined` instead of `DataByte` when `true`.
     #[serde(default = "default_true")]
     pub default_is_unexplored: bool,
+    /// Most recently used VICE binary monitor `host:port` endpoint.
+    #[serde(default)]
+    pub last_vice_address: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -84,6 +87,7 @@ impl Default for SystemConfig {
             recent_projects: Vec::new(),
             check_for_updates: true,
             default_is_unexplored: true,
+            last_vice_address: None,
         }
     }
 }
@@ -250,6 +254,7 @@ mod tests {
                 PathBuf::from("/tmp/valid.regen2000proj"),
                 PathBuf::from("/tmp/invalid.prg"),
             ],
+            last_vice_address: Some("127.0.0.1:6510".to_string()),
             ..SystemConfig::default()
         };
 
@@ -264,6 +269,7 @@ mod tests {
             loaded.recent_projects,
             vec![PathBuf::from("/tmp/valid.regen2000proj")]
         );
+        assert_eq!(loaded.last_vice_address.as_deref(), Some("127.0.0.1:6510"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

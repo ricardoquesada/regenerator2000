@@ -30,6 +30,8 @@ pub fn connect_vice_client(
     let client = ViceClient::connect(addr, vice_tx)?;
     let connection_id = client.connection_id();
     app_state.attach_vice_client(client);
+    app_state.system_config.last_vice_address = Some(addr.to_string());
+    let _ = app_state.system_config.save();
 
     let app_tx = event_tx.clone();
     thread::spawn(move || {

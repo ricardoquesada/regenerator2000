@@ -175,7 +175,14 @@ fn apply_core_event(
                         Some(Box::new(AboutDialog::new(ui_state, event_tx.clone())));
                 }
                 DialogType::ViceConnect => {
-                    ui_state.active_dialog = Some(Box::new(ViceConnectDialog::new()));
+                    let initial = core
+                        .state
+                        .system_config
+                        .last_vice_address
+                        .as_deref()
+                        .unwrap_or("localhost:6502");
+                    ui_state.active_dialog =
+                        Some(Box::new(ViceConnectDialog::new_with_address(initial)));
                 }
                 DialogType::AddressRegion {
                     existing,
