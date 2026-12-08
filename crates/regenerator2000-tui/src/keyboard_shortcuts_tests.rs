@@ -3363,7 +3363,12 @@ fn expand_dialog_shortcut_keys(key_label: &str) -> Vec<String> {
         return vec!["shift+g".to_string()];
     }
     if key_label == "Shift+Arrows" {
-        return vec!["shift+up".to_string(), "down".to_string()];
+        return vec![
+            "shift+up".to_string(),
+            "shift+down".to_string(),
+            "shift+left".to_string(),
+            "shift+right".to_string(),
+        ];
     }
     if key_label == "i / I" {
         return vec!["i".to_string(), "shift+i".to_string()];
@@ -3641,19 +3646,7 @@ fn test_shortcut_layers_synchronization() {
 
     // 5. Verify docs/views.md shortcut tokens and anti-drift invariants
     let views_tokens = parse_markdown_shortcut_tokens(VIEWS_DOC);
-    let views_allowed_extra = [
-        "up",
-        "down",
-        "left",
-        "right",
-        "shift+down",
-        "shift+left",
-        "shift+right",
-        "h",
-        "l",
-        "enter",
-        "esc",
-    ];
+    let views_allowed_extra = ["up", "down", "left", "right", "h", "l", "enter", "esc"];
     for view_token in &views_tokens {
         assert!(
             all_dialog_tokens.contains(view_token)

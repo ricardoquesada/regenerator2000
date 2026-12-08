@@ -87,11 +87,11 @@ MCP tools call the same `AppState` methods to push `Command` entries onto `UndoS
 | **Parsers**          | `parser/`                     | Loads Commodore binaries, containers, SourceGen `.dis65` projects, and VICE `.lbl` files. Detects cartridge headers and maps C64, VIC-20, C128, and Plus/4 `.crt` hardware layouts. |
 | **Exporter**         | `exporter/`                   | Lowers disassembly to neutral IR, renders `.asm` or `.html`, and verifies roundtrip builds.                                                                                         |
 | **External Bridges** | `mcp/`, `vice/`               | Exposes AI agent tools over [MCP](mcp.md) and connects to the live [VICE binary monitor](debugger.md).                                                                              |
-| **Assets & Config**  | `assets.rs`, `config.rs`      | Loads built-in system labels, comments, themes, enums, and global user settings, and re-exports default C64 ROMs from `regenerator2000-unpacker`.                                   |
+| **Assets & Config**  | `assets.rs`, `config.rs`      | Loads system labels, comments, enums, and global settings (`config.toml`). Re-exports default C64 ROMs from `regenerator2000-unpacker`.                                   |
 
 ### State and View Separation
 
-`AppState` holds persistent project data: `raw_data`, `AddressMap` (`AddressRegion` overlays and non-addressable spans), block types, `Location`-keyed labels, cross-references, and settings. `Location` keys span file `Offset` entries and `External` addresses in `Base` or `Isolated` spaces. `AnnotationManager` stores sparse per-location metadata: comments, symbolic offsets, immediate formats, bookmarks, scopes, `target_region` pins, and enum usages.
+`AppState` holds persistent project data: `raw_data`, `AddressMap` (`AddressRegion` overlays and non-addressable spans), block types, `Location`-keyed labels, cross-references, and settings. `Location` keys cover file `Offset`, `External` (`Base` or `Isolated`), and region `PreLabel` entries. `AnnotationManager` stores sparse per-location metadata: comments, symbolic offsets, immediate formats, bookmarks, scopes, `target_region` pins, and enum usages.
 
 `CoreViewState` tracks transient navigation state (active pane, cursor position, selection range, scroll offset, and jump history) without terminal dependencies.
 
@@ -122,7 +122,7 @@ A shared `Formatter` trait emits native directives for **64tass**, **ACME**, **c
 
 The `regenerator2000-unpacker` crate detects packer signatures and unpacks in two phases. Phase 1 steps the 6502 CPU to the depacker stub, and Phase 2 tracks RAM writes until execution jumps into unpacked code.
 
-The unpacker never hardcodes C64 constants. `TargetMachine` supplies RAM bounds, BASIC start addresses, and ROM trap vectors for all supported Commodore 8-bit machines. The `embedded-roms` feature gates default C64 ROM images as `Cow<'static, [u8]>` slices, while the `unpacker_compare_all` benchmark CLI lives in `regenerator2000-unpacker-corpus`.
+The unpacker never hardcodes C64 constants. `TargetMachine` supplies RAM bounds, BASIC start addresses, and ROM trap vectors for all supported Commodore 8-bit machines. The `embedded-roms` feature gates default C64 ROM `&'static [u8]` slices. `UnpackConfig` accepts `Option<Cow<'static, [u8]>>` overrides. The `unpacker_compare_all` CLI lives in `regenerator2000-unpacker-corpus`.
 
 ### Terminal UI (`regenerator2000-tui`)
 
@@ -140,7 +140,7 @@ flowchart TB
     Bars --> Modals["Modal Dialogs"]
 ```
 
-Every TUI view and modal implements `Widget`, while companion right-pane [views](views.md) share cursor navigation and range selection through the `Navigable` trait.
+Every TUI view and modal implements `Widget`, and `theme_file.rs` loads `theme-*.toml` palettes. `DisassemblyView` plus `HexDumpView`, `SpritesView`, `CharsetView`, `BitmapView`, and `BlocksView` implement `Navigable`. `DebuggerView` implements `Widget` only.
 
 ---
 
@@ -155,7 +155,7 @@ Project files serialize as deterministic v2 JSON using these storage rules. Load
 : Stores explicit relocated and non-addressable `address_regions`. Collapses contiguous bytes with the same `BlockType` into `{start, end, type_, collapsed}` spans.
 
 **Sparse offset & space metadata**
-: Writes one JSON entry per annotated byte offset or external space (`annotations`, `target_region` pins, `labels`). Omits transient ROM comments.
+: Writes one JSON entry per annotated offset or external space (`annotations`, `target_region` pins inside `annotations`, and `labels`). Omits transient ROM comments.
 
 **Deterministic ordering**
 : Backs address maps with `BTreeMap` and `BTreeSet` so project saves yield clean Git diffs.

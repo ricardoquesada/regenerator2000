@@ -10,7 +10,7 @@ Regenerator 2000 is an interactive 6502 disassembler for Commodore 8-bit machine
 
 - **⚡ Fast**: Starts immediately, scrolls large binaries smoothly, and updates control flow and cross-references in real time.
 - **⏪ Non-Destructive**: Records every edit in the undo history so you can experiment with code, data, and labels safely.
-- **⌨️ Keyboard-First**: Uses single-key shortcuts, arrow or Vim keys, and optional mouse support.
+- **⌨️ Keyboard-First**: Uses single-key shortcuts, arrow or Vim keys, double-click jumps, and dialog mouse controls.
 
 You can work in two ways:
 
@@ -27,25 +27,25 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
 
 - **Disassembly**: Decodes the full 6502 instruction set and undocumented opcodes.
 - **Side-by-Side Views**:
-    - **Hex Dump**: Shows raw bytes with synchronized or independent navigation, plus unshifted PETSCII, shifted PETSCII, and screencode text.
+    - **Hex Dump**: Shows raw bytes with shifted/unshifted PETSCII and screencode text, synced or independent.
     - **Sprites**: Shows 64-byte chunks in single-color or multicolor mode.
     - **Bitmap**: Shows high-resolution (320x200) and multicolor (160x200) modes via Kitty, iTerm2, Sixel, or Halfblocks fallback.
     - **Charset**: Shows 8x8 character tiles in single-color or multicolor mode.
     - **Blocks**: Shows the macro layout of Code, Data, Undefined regions, Address Regions, Scopes, and Splitters.
 - **Debugger**: Connects to VICE for live disassembly, breakpoints, and step controls (F2-F9) in the right pane.
 - **Mini map**: Shows a mini map of the analyzed file.
-- **Systems**: Supports C64, C128, VIC-20, Plus/4, PET 4.0, PET 2.0, and 1541.
+- **Systems**: Supports C64, C128, VIC-20, Plus/4, C16, PET 2.0/4.0, 1541/1571/1581, and custom `system-*.toml` profiles.
 - **Import**: Loads `.prg`, `.crt` (v1.0-v2.0 for C64, VIC-20, C128, and Plus/4), `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.dis65`, and `.regen2000proj`. Also loads raw `.bin` and `.raw` files with `CBM80`, `Ultimax`, `A0CBM`, and `CBM` header detection.
-- **Binary Unpacker**: Runs packed programs inside a sandboxed 6502 CPU to extract the unpacked binary.
+- **Binary Unpacker**: Unpacks 26 packer families and custom stubs inside a sandboxed 6502 CPU.
 - **Export**: Writes `.asm` or HTML for **64tass**, **ACME**, **Kick Assembler**, and **ca65**.
-- **Project Management**: Saves and loads project state.
+- **Project Management**: Saves `.regen2000proj` v2 files atomically with automatic `.v1.bak` backups.
 - **Analysis**: Identifies code and data regions and builds typed cross-references.
 - **Editing**:
     - **Labels**: Adds, edits, and removes local and global labels.
     - **Enums**: Maps numeric literals to System, Global, and Project enum names.
     - **Comments**: Adds side comments and line comments.
     - **Origin**: Changes the load address (origin) of the binary.
-    - **Address Regions**: Maps relocated overlays, non-addressable gaps, physical pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware) with `Shift+R`. Pins target regions per site across overlays.
+    - **Address Regions**: Maps relocated overlays, gaps, auto or custom pre-labels (`f_`/`p_`/`a_`), and isolated secondary-CPU code (`Shift+R`). Pins overlay targets per site.
     - **Routine Scopes**: Creates, edits, relabels, resizes, and removes lexical subroutine scopes (`r`).
     - **Data Types**: Marks regions as Code, Byte, Word, Address, Lo/Hi or Hi/Lo tables, PETSCII, Screencode, External File, or Undefined.
     - **Undo/Redo**: Tracks full history for all edits.
@@ -112,15 +112,15 @@ regenerator2000 [OPTIONS] [path/to/file.prg]
 - `--export-asm <PATH>`: Export assembly code to a file after analysis or import.
 - `--export-html <PATH>`: Export HTML to a file after analysis or import.
 - `--assembler <NAME>`: Override the assembler format for export (`64tass`, `acme`, `ca65`, or `kick`).
-- `--headless`: Run in headless mode without the TUI for batch processing.
-- `--verify`: Check export roundtrip (export, assemble, and compare) for all assemblers. This flag implies `--headless`.
-- `--mcp-server`: Run the MCP server over HTTP (default port `3000`).
+- `--headless`: Run without the TUI for batch processing. Any input file must be `.regen2000proj`.
+- `--verify`: Verify byte-identical export across available assemblers in `PATH`. Implies `--headless`.
+- `--mcp-server`: Run the HTTP MCP server (default port `3000`). Works with `--headless`.
 - `--mcp-port <PORT>`: Set the port for the HTTP MCP server (defaults to `3000`).
-- `--mcp-server-stdio`: Run the MCP server over stdio.
+- `--mcp-server-stdio`: Run the stdio MCP server. Implies `--headless`.
 - `--vice <HOST:PORT>`: Connect to the VICE binary monitor at startup (for example, `--vice localhost:6502`).
 - `--dump-system-config-files <PATH>`: Write all built-in system config files (`system-*.toml`) to a directory and exit.
-- `--dump-theme-files <PATH>`: Write all built-in theme files (`theme-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to add custom themes.
-- `--dump-enum-files <PATH>`: Write all built-in enum files (`enum-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/install/) to add custom enums.
+- `--dump-theme-files <PATH>`: Write all built-in theme files (`theme-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/themes/#custom-themes) to add custom themes.
+- `--dump-enum-files <PATH>`: Write all built-in enum files (`enum-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/enums/#custom-global-enums) to add custom enums.
 
 Supported file formats: `.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, 6502bench (`.dis65`), `.bin`, `.raw`, and `.regen2000proj`.
 

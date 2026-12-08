@@ -65,7 +65,7 @@ Regenerator 2000 ships with **built-in 24-bit color themes**. Switch themes anyt
 
 ### Switching Themes
 
-Open **File → Settings** (++alt+p++ or ++ctrl+comma++) and highlight **Theme**. Press ++left++ / ++right++ to preview themes live, or press ++enter++ to pick from the list. Regenerator 2000 saves your selection globally across projects.
+Open **File → Settings** (++alt+p++ or ++ctrl+comma++) and select **Theme**. Press ++left++ / ++right++ (or `h`/`l`) to preview, or ++enter++ to pick from the list (`j`/`k` and scroll wheel move). Regenerator 2000 saves your choice globally.
 
 !!! tip "True-Color Terminal Recommended"
 
@@ -118,7 +118,7 @@ Add `theme-*.toml` files to your configuration directory to override or add pale
 
 3.  Restart Regenerator 2000 and pick **Green Screen** in **Settings → Theme**.
 
-/// details | All 45 Theme Color Fields & `hex_color_palette`
+/// details | All 62 Theme Color Fields & `hex_color_palette`
 type: info
 
 Every key below accepts a `"#RRGGBB"` hex string (except `hex_color_palette`, an optional 18-entry array of `"#RRGGBB"` strings for the Hexdump color map):

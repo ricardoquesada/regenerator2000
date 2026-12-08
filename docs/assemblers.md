@@ -9,14 +9,14 @@ Regenerator 2000 exports assembly source for four 6502 assemblers. It can also r
 
 | Assembler                     | Build Command                                        | Notes                                               |
 | :---------------------------- | :--------------------------------------------------- | :-------------------------------------------------- |
-| **[64tass][tass_url]**        | `64tass -o output.prg input.asm`                     | Supports scopes (`.block`) and `.encode` directives |
-| **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address       |
-| **[KickAssembler][kick_url]** | `java -jar kickass.jar input.asm`                    | Requires JRE. Set `KICKASS_JAR` for `--verify`      |
-| **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801`     |
+| **[64tass][tass_url]**        | `64tass -C -o output.prg input.asm`                  | Case-sensitive (`-C`), scopes (`.block`), `.encode`, and `-i` for illegal opcodes |
+| **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address (`--cpu 6510` for illegal opcodes)            |
+| **[KickAssembler][kick_url]** | `java -jar KickAss.jar input.asm`                    | Requires JRE. Set `KICKASS_JAR` for `--verify`                                              |
+| **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801` (`--cpu 6502X` for illegal opcodes)         |
 
-[tass_url]: https://sourceforge.net/projects/tass64/
+[tass_url]: https://tass64.sourceforge.net/
 [acme_url]: https://sourceforge.net/projects/acme-crossass/
-[kick_url]: http://www.kickassembler.com/
+[kick_url]: https://theweb.dk/KickAssembler
 [ca65_url]: https://cc65.github.io/
 
 ---
@@ -28,9 +28,10 @@ Regenerator 2000 exports assembly source for four 6502 assemblers. It can also r
     **64tass** is a multi-pass optimizing macro assembler for the 65xx family ([homepage][tass_url]).
 
     ```bash
-    64tass -o output.prg input.asm
+    64tass -C -o output.prg input.asm
     ```
 
+    - `-C`: Preserves case sensitivity for exported labels and enums.
     - `-o`: Output `.prg` file path.
 
 === "ACME"
@@ -49,7 +50,7 @@ Regenerator 2000 exports assembly source for four 6502 assemblers. It can also r
     **KickAssembler** is a Java-based 6502 assembler with built-in scripting ([homepage][kick_url]).
 
     ```bash
-    java -jar kickass.jar input.asm
+    java -jar KickAss.jar input.asm
     ```
 
     KickAssembler outputs a `.prg` file automatically.
@@ -139,22 +140,27 @@ Scopes isolate local label names inside subroutines (see [Block Types — Scopes
 | **ca65**          | `.proc`         | `.endproc`    | Unnamed scopes default to `unnamed_scope` |
 | **KickAssembler** | `{`             | `}`           | Scope label precedes `{`                  |
 
+### Local Labels & Width Prefixes
+
+- **Local label prefixes:** `64tass` uses `_`, `ACME` uses `.`, `ca65` uses `@`, and `KickAssembler` uses `{}` scopes.
+- **Width prefixes (Preserve Long Bytes):** Forced absolute emits `@w ` (`64tass`), `+2` (`ACME`), `a:` (`ca65`), or `.abs` (`KickAssembler`). Forced ZP emits `z:` (`ca65`), `+1` (`ACME`), or `.zp` (`KickAssembler`).
+
 ### Relocated / Pseudo-PC Directives
 
 Address Regions emit native pseudo-PC directives with optional physical pre-labels (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
 
 | Assembler         | Start Directive     | End Directive     | Notes                                                 |
 | :---------------- | :------------------ | :---------------- | :---------------------------------------------------- |
-| **64tass**        | `.logical $XXXX`    | `.endlogical`     | Preserves `.cwarn` / physical pre-label outside block |
+| **64tass**        | `.logical $XXXX`    | `.endlogical`     | Places optional physical pre-label outside block     |
 | **ACME**          | `!pseudopc $XXXX {` | `}`               | Wraps relocated span in braces                        |
-| **ca65**          | `.org $XXXX`        | `.reloc` + `.org` | Restores physical program counter after `.reloc`      |
+| **ca65**          | `.org $XXXX`        | `.reloc` + `.org` | Emits `.reloc` (and `.org` when Base Space resumes). Omitted at EOF or before an adjacent `.org`. |
 | **KickAssembler** | `.pseudopc $XXXX {` | `}`               | Optional physical pre-label precedes `.pseudopc`      |
 
 ---
 
 ## Checking Exports (`--verify`)
 
-Run `--verify` to export your `.regen2000proj` to every installed assembler, reassemble each file, and check byte-for-byte parity. This supports binaries up to 64 KB, including relocated Address Regions and non-addressable gaps:
+Run `--verify` to export, reassemble, and check byte parity across all installed assemblers (supports up to 64 KB with Address Regions and gaps). Use `--assembler <NAME>` with `--export-asm` to pick one assembler:
 
 ```bash
 regenerator2000 --verify my_project.regen2000proj

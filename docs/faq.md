@@ -26,7 +26,7 @@ Built-in definitions cover **Commodore 64**, **128**, **VIC-20**, **Plus/4**, **
 /// details | How do I save or reopen recent work?
     type: question
 
-Press ++ctrl+s++ to save everything (binary, blocks, labels, comments, bookmarks, and undo stack) to a `.regen2000proj` file, or ++alt+s++ / ++ctrl+shift+s++ for **Save As**. Press ++alt+o++ (or ++ctrl+shift+o++) to reopen recent projects.
+Press ++ctrl+s++ to save your project atomically to `.regen2000proj` (upgrading v1 writes a `.v1.bak` backup). Use ++alt+s++ / ++ctrl+shift+s++ for **Save As**. Press ++alt+o++ (or ++ctrl+shift+o++) for **Open Recent** (`1`–`9` opens, `Delete`/`Backspace` removes). Undo history applies to the current session only.
 ///
 
 /// details | Does it run on Windows, macOS, and Linux?
@@ -42,7 +42,7 @@ Yes. Download pre-built binaries from [GitHub Releases](https://github.com/ricar
 /// details | Some keyboard shortcuts don't work in my terminal or tmux
     type: warning
 
-Terminals intercept certain `Ctrl` chords differently (for example, ++ctrl+2++ inside `tmux`). Every conflicting shortcut provides an `Alt` alternative, such as ++alt+2++ for Hexdump or ++alt+d++ for Document Settings.
+Terminals intercept some `Ctrl` chords (such as ++ctrl+2++ in `tmux` or `Ctrl+Shift+N`). Use the `Alt` equivalents: ++alt+2++ (Hexdump), ++alt+d++ (Document Settings), or ++alt+n++ / ++alt+shift+n++ (unexplored blocks).
 
 For full key reporting and true-color rendering, use one of the [Recommended Terminals](install.md#recommended-terminals).
 ///
@@ -120,7 +120,7 @@ Press ++enter++ to follow a jump, call, or address entry (++backspace++ jumps ba
 /// details | What are the arrows in the left margin, and how does Undo/Redo work?
     type: question
 
-Left-margin arrows show jump and branch targets (adjust width via **Arrow Columns** in [Document Settings](settings.md)). Press ++u++ to undo and ++ctrl+r++ to redo. Regenerator 2000 saves every edit in `.regen2000proj`.
+Left-margin arrows show jump and branch targets (adjust **Arrow Columns** in [Document Settings](settings.md)). Press ++u++ to undo and ++ctrl+r++ to redo in the current session. The status bar shows the changed action (`Undone: Set Label`). Press ++ctrl+s++ to save edits.
 ///
 
 /// details | What is "Patch BRK"?
@@ -132,7 +132,7 @@ Left-margin arrows show jump and branch targets (adjust width via **Arrow Column
 /// details | How do I disassemble relocated code (pseudo-PC or 1541 drive code)?
     type: question
 
-Select the embedded byte span in Visual Mode (++shift+v++) and press ++shift+r++ (**Edit → Relocate (Pseudo-PC)...**). Enter the **Runtime Origin** and an optional **Name**. Enable **Isolate (e.g. 1541 drive code)** for secondary-CPU code so its registers and labels stay separate from host RAM. Press ++l++ on the region header to set a physical pre-label for copy loops. See [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code).
+Select the embedded byte span in Visual Mode (++shift+v++) and press ++shift+r++ (**Edit → Relocate (Pseudo-PC)...**). Enter the **Runtime Origin** and an optional **Name**. Enable **Isolate (e.g. 1541 drive code)** for secondary-CPU code so its registers and labels stay separate from host RAM. Referenced physical starts get automatic pre-labels (`f_`/`p_`/`a_`) and X-Refs. Press ++l++ on the region header to set a custom pre-label. See [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code).
 ///
 
 ---
@@ -151,7 +151,7 @@ Select the embedded byte span in Visual Mode (++shift+v++) and press ++shift+r++
     type: question
 
 - **Side comment (++semicolon++):** Inline note after the instruction.
-- **Line comment (++colon++):** Multi-line header above the address. Press ++ctrl+j++ or ++shift+enter++ for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for dividers. Also splits `Address`/`Word` tables.
+- **Line comment (++colon++):** Multi-line header above the address. Press ++shift+enter++, `Alt+Enter`, or `Ctrl+Enter` for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for dividers. Also splits `Address`/`Word` tables.
 - **Bookmarks:** Press ++ctrl+b++ to toggle and ++ctrl+shift+b++ (or ++alt+b++) to jump between saved bookmarks.
 ///
 
@@ -191,7 +191,7 @@ You can also export VICE `.lbl` files from **File → Export VICE Labels...**, o
 /// details | How do I connect and use the VICE live debugger?
     type: question
 
-Start VICE with `x64 -binarymonitor my_program.prg`, then start Regenerator 2000 with `--vice localhost:6502 my_program.prg` (or connect via **Debugger → Connect to VICE...**). Toggle the panel with ++alt+6++. Supports breakpoints (++f2++), watchpoints (++f6++), run-to-cursor (++f4++), stepping (++f7++ / ++f8++ / ++shift+f8++), and live memory dumps. See [Live Debugger](debugger.md).
+Start VICE with `x64 -binarymonitor my_program.prg`. Connect with `--vice localhost:6502` or **Debugger → Connect to VICE...** (remembers your last address and shows a `VICE` menu badge). Connecting opens the Debugger pane (toggle with ++alt+6++). Supports breakpoints (++f2++), watchpoints (++f6++), run-to-cursor (++f4++), stepping (++f7++ / ++f8++ / ++shift+f8++), and memory dumps. See [Live Debugger](debugger.md).
 ///
 
 /// details | How do I connect an AI assistant via MCP?

@@ -49,7 +49,7 @@ Traces execution from the cursor across 6502 branches, jumps, and `JSR` calls, t
 
 !!! note "Where Tracing Stops"
 
-    Unconditional return instructions (`RTS` and `RTI`) stop the active trace path. Bytes immediately after a return stay unexplored until another branch or jump reaches them.
+    Tracing stops at `RTS`, `RTI`, `JMP`, disabled illegal opcodes, and Address Region boundaries. Later bytes stay unexplored until another jump reaches them.
 
 ### Code
 
@@ -240,30 +240,30 @@ Here is how the exact same 8 raw bytes (`$00, $01, $02, $03, $c0, $d1, $e2, $f3`
 
 **Shortcut:** ++shift+e++
 
-Keeps large binary blobs (such as SID music or bitmaps) out of your `.asm` listing. On export, Regenerator 2000 writes the range to a `.bin` file and emits an include directive (for bytes at `$1000`–`$1007`):
+Keeps large binary blobs (SID music, bitmaps) out of `.asm`. Export writes `{base}_{start}_{end}.bin` (`{base}_r{id}_{start}_{end}.bin` in relocated regions) and emits an include directive:
 
 === "64tass"
 
     ```ca65
-    .binary "export-$1000-$1007.bin"
+    .binary "export_1000_1007.bin"
     ```
 
 === "ACME"
 
     ```ca65
-    !binary "export-$1000-$1007.bin"
+    !binary "export_1000_1007.bin"
     ```
 
 === "KickAssembler"
 
     ```ca65
-    .import binary "export-$1000-$1007.bin"
+    .import binary "export_1000_1007.bin"
     ```
 
 === "ca65"
 
     ```ca65
-    .incbin "export-$1000-$1007.bin"
+    .incbin "export_1000_1007.bin"
     ```
 
 ### Undefined
@@ -342,7 +342,7 @@ Use comments, scopes, splitters, and collapsing to keep large disassemblies navi
 ### Comments
 
 - **Side Comment (++semicolon++):** Appears inline to the right of an instruction or data directive.
-- **Line Comment (++colon++):** Appears on dedicated lines above the address. Use ++shift+enter++ or ++ctrl+j++ for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for divider lines.
+- **Line Comment (++colon++):** Appears on dedicated lines above the address. Use ++shift+enter++, `Alt+Enter`, or `Ctrl+Enter` for newlines, and ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for divider lines.
 
 !!! note "Line Comments Split Tables"
 
@@ -389,7 +389,7 @@ Press ++r++ on an unscoped instruction (or across a Visual selection) to create 
     Wraps scopes in `{` and `}` with the label above the opening brace:
 
     ```ca65
-    my_routine
+    my_routine:
     {
         lda #$00
         beq l00
@@ -488,7 +488,7 @@ Folds a large data table or finished subroutine into one summary line in the TUI
 
 Retro 6502 binaries often embed code or data at one physical offset while running it at another address (overlays, zero-page routines, drive code, or padding). **Address Regions** map file byte spans `[file_start, file_end)` independently of the base load address.
 
-When you press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**), the dialog prompts for a **Runtime Origin**, physical **Range**, optional **Name**, and **Isolate (e.g. 1541 drive code)**. Editing an existing region lets you adjust its inclusive **Start Address** and **End Address**, or delete the region.
+Press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**) on a selection. Creation locks the physical **Range** and asks for **Runtime Origin**, **Name**, and **Isolate**. Editing lets you change **Start Address**, **End Address** (including `+$XXXX` beyond `$FFFF`), or delete the region.
 
 ### Region Modes
 
@@ -502,7 +502,7 @@ When you press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**), the dialog pro
 === "64tass"
 
     ```ca65
-    stub_src:
+    stub_src
     .logical $0334
         lda #$01
         jmp $034a
@@ -544,4 +544,4 @@ When you press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**), the dialog pro
 
 - **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Relocated regions automatically receive an auto-generated Pre-Label (with cross-references) whenever external code or data references their physical start address. Press ++l++ on the Pre-Label or opening directive line to set a custom name, or clear it to revert to the auto-generated label while still referenced.
 - **Isolate (Disallow Inward & Outward):** Enables both `disallow_inward` and `disallow_outward`. External references stay in a separate namespace so host labels do not collide with secondary-CPU code (like 1541 drive firmware). Set these flags separately via `.dis65` or MCP.
-- **Target Region Pin:** When two overlays share a runtime address, pin a call or pointer site to `Base Space` or a specific region (`Region #1`, `Region #2`). Flow analysis, labels, and cross-references then resolve deterministically.
+- **Target Region Pin:** Pin an overlaid call or pointer to `Base Space` or a region via `.dis65` import or MCP (`r2000_set_target_region`). Analysis and X-Refs then resolve deterministically.

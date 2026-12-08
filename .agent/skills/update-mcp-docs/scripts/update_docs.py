@@ -3,10 +3,12 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT_DIR = Path(__file__).resolve().parents[4]
 DEFAULT_DOCS_PATH = ROOT_DIR / "docs" / "mcp.md"
@@ -85,15 +87,23 @@ def fetch_tools() -> list[dict]:
     request = json.dumps(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     )
-    proc = subprocess.run(
-        ["cargo", "run", "--quiet", "--", "--mcp-server-stdio"],
-        cwd=ROOT_DIR,
-        input=f"{request}\n",
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        orig_home = Path.home()
+        env = os.environ.copy()
+        env.setdefault("RUSTUP_HOME", str(orig_home / ".rustup"))
+        env.setdefault("CARGO_HOME", str(orig_home / ".cargo"))
+        env["HOME"] = tmpdir
+        env["XDG_CONFIG_HOME"] = tmpdir
+        proc = subprocess.run(
+            ["cargo", "run", "--quiet", "--", "--mcp-server-stdio"],
+            cwd=ROOT_DIR,
+            env=env,
+            input=f"{request}\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
     if proc.returncode != 0:
         sys.stderr.write(
             f"MCP stdio server failed (exit {proc.returncode}):\n{proc.stderr}\n"
@@ -125,7 +135,7 @@ def escape_table_cell(text: str) -> str:
 def first_sentence(text: str) -> str:
     """Extract the concise first sentence of a tool description for summaries."""
     collapsed = " ".join(text.split())
-    match = re.match(r"(.+?\.)(?:\s|$)", collapsed)
+    match = re.match(r"(.+?(?<!\be\.g)(?<!\bi\.e)\.)(?:\s|$)", collapsed)
     return match.group(1) if match else collapsed
 
 
@@ -209,6 +219,28 @@ def generate_markdown(tools: list[dict]) -> str:
                     if isinstance(p_type, list):
                         p_type = " \\| ".join(p_type)
                     p_desc = escape_table_cell(prop_data.get("description", "-"))
+                    enum_vals = prop_data.get("enum")
+                    if isinstance(enum_vals, list) and enum_vals:
+                        missing_vals = [
+                            str(v) for v in enum_vals if str(v) not in p_desc
+                        ]
+                        if missing_vals:
+                            formatted = ", ".join(f"`{v}`" for v in enum_vals)
+                            p_desc = f"{p_desc} Allowed values: {formatted}."
+                    items_schema = prop_data.get("items")
+                    if (
+                        prop_data.get("type") == "array"
+                        and isinstance(items_schema, dict)
+                        and isinstance(items_schema.get("properties"), dict)
+                    ):
+                        item_req = set(items_schema.get("required", []))
+                        fields = []
+                        for k, v in items_schema["properties"].items():
+                            k_type = v.get("type", "any")
+                            req_label = "required" if k in item_req else "optional"
+                            fields.append(f"`{k}` (`{k_type}`, {req_label})")
+                        if fields:
+                            p_desc = f"{p_desc} Each item is an object with {', '.join(fields)}."
                     is_req = "Yes" if prop_name in required else "No"
                     lines.append(
                         f"| `{prop_name}` | `{p_type}` | {is_req} | {p_desc} |"

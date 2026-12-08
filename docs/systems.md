@@ -7,7 +7,7 @@ description: Built-in memory maps, ROM labels, side comments, and custom TOML sy
 
 Regenerator 2000 ships with definitions for **13** 6502-based systems. Each system supplies ROM entry points, hardware register labels, side comments, and excluded address ranges.
 
-Switch the active target system in **File → Document Settings** (++alt+d++ or ++ctrl+shift+d++).
+Switch the active target system in **Edit → Document Settings** (++alt+d++ or ++ctrl+shift+d++).
 
 ---
 
@@ -23,7 +23,7 @@ Switch the active target system in **File → Document Settings** (++alt+d++ or 
 | **Commodore Plus4**   | KERNAL, Lower Page        | :material-check-circle: | :material-check-circle: |
 | **Commodore PET 2.0** | BASIC, KERNAL, Lower Page | :material-check-circle: | :material-check-circle: |
 | **Commodore PET 4.0** | BASIC, KERNAL, Lower Page | :material-check-circle: | :material-check-circle: |
-| **Commodore 1541**    | —                         |            —            |            —            |
+| **Commodore 1541**    | —                         | :material-check-circle: |            —            |
 
 ### Experimental (Disabled by Default)
 
@@ -54,7 +54,11 @@ Each `[labels.<GROUP>]` table becomes an independent toggle checkbox under **Sys
 : Zero-page and page-one OS variables.
 
 **SYSTEM**
-: Hardware registers and memory-mapped I/O addresses.
+: Hardware registers and memory-mapped I/O addresses (enabled by default when present).
+
+### Cartridge & Container Support
+
+Regenerator 2000 also supports **C16** (using the Plus/4 map), **1571**, and **1581** profiles. It loads VICE `.crt` v1.0–v2.0 cartridges across **88** C64, **11** VIC-20, **6** C128, and **5** Plus/4 types. It also detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers.
 
 ---
 

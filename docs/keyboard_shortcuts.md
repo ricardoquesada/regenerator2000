@@ -70,7 +70,7 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | **Manage Enums...**                                   | _(menu only)_                 |
 | **Set Label**                                         | ++l++                         |
 | **Set Symbolic Offset**                               | ++o++                         |
-| **Increment/Decrement Symbolic Offset**               | ++plus++ / ++minus++          |
+| **Increment/Decrement Symbolic Offset**               | ++plus++ / ++minus++ (or `=`) |
 | **Add Side Comment**                                  | ++semicolon++                 |
 | **Add Line Comment**                                  | ++colon++                     |
 | **Routine (Scope)**                                   | ++r++                         |
@@ -80,7 +80,7 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | **Toggle Splitter**                                   | ++pipe++                      |
 | **Toggle Collapsed Block**                            | ++ctrl+k++                    |
 | **Toggle Bookmark**                                   | ++ctrl+b++                    |
-| **List Bookmarks**                                    | ++ctrl+shift+b++ or ++alt+b++ |
+| **List Bookmarks**                                    | ++ctrl+shift+b++ or ++alt+b++ (`Alt+Shift+B`) |
 | **Analyze**                                           | ++ctrl+a++                    |
 
 ---
@@ -89,9 +89,8 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 
 | Action                                                  | Shortcut                            |
 | :------------------------------------------------------ | :---------------------------------- |
-| **Move Cursor**                                         | ++up++ / ++down++ / ++j++ / ++k++   |
-| **Previous/Next 10 Lines**                              | ++ctrl+u++ / ++ctrl+d++             |
-| **Page Up/Down**                                        | ++page-up++ / ++page-down++         |
+| **Move Cursor**                                         | ++up++ / ++down++ / ++j++ / ++k++                      |
+| **Page Up/Down**                                        | ++page-up++ / ++page-down++ or ++ctrl+u++ / ++ctrl+d++ |
 | **Home/End**                                            | ++home++ / ++end++                  |
 | **Jump to Address**                                     | ++ctrl+g++ or ++alt+g++             |
 | **Jump to Line**                                        | ++ctrl+shift+g++ or ++alt+shift+g++ |
@@ -110,35 +109,49 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | Action                                                                     | Shortcut                             |
 | :------------------------------------------------------------------------- | :----------------------------------- |
 | **Column Navigation**                                                      | ++left++ / ++right++ / ++h++ / ++l++ |
-| **Convert to Byte**                                                        | ++b++                                |
-| **Next / Prev Hex Text Mode** _(Screencode / PETSCII shifted & unshifted)_ | ++m++ / ++shift+m++                  |
-| **Jump to Disassembly + update cursor**                                    | ++enter++                            |
+| **Toggle Visual Mode**                                                     | ++shift+v++                                                      |
+| **Select Bytes**                                                           | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                                                        | ++escape++                                                       |
+| **Convert to Byte**                                                        | ++b++                                                            |
+| **Next / Prev Hex Text Mode** _(Screencode / PETSCII shifted & unshifted)_ | ++m++ / ++shift+m++                                              |
+| **Jump to Disassembly + update cursor**                                    | ++enter++                                                        |
 
 ### Sprites
 
-| Action                                  | Shortcut  |
-| :-------------------------------------- | :-------- |
-| **Convert to Byte**                     | ++b++     |
-| **Toggle Multicolor Sprites**           | ++m++     |
-| **Jump to Disassembly + update cursor** | ++enter++ |
+| Action                                  | Shortcut                                                         |
+| :-------------------------------------- | :--------------------------------------------------------------- |
+| **Column Navigation** _(2-sprites)_     | ++left++ / ++right++ / ++h++ / ++l++                             |
+| **Toggle Visual Mode**                  | ++shift+v++                                                      |
+| **Select Sprites**                      | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                     | ++escape++                                                       |
+| **Convert to Byte**                     | ++b++                                                            |
+| **Toggle Multicolor Sprites**           | ++m++                                                            |
+| **Jump to Disassembly + update cursor** | ++enter++                                                        |
 
 ### Charset
 
-| Action                                  | Shortcut  |
-| :-------------------------------------- | :-------- |
-| **Convert to Byte**                     | ++b++     |
-| **Toggle Multicolor Charset**           | ++m++     |
-| **Jump to Disassembly + update cursor** | ++enter++ |
+| Action                                  | Shortcut                                                         |
+| :-------------------------------------- | :--------------------------------------------------------------- |
+| **Column Navigation**                   | ++left++ / ++right++ / ++h++ / ++l++                             |
+| **Toggle Visual Mode**                  | ++shift+v++                                                      |
+| **Select Characters**                   | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
+| **Clear Selection**                     | ++escape++                                                       |
+| **Convert to Byte**                     | ++b++                                                            |
+| **Toggle Multicolor Charset**           | ++m++                                                            |
+| **Jump to Disassembly + update cursor** | ++enter++                                                        |
 
 ### Bitmap
 
-| Action                                             | Shortcut            |
-| :------------------------------------------------- | :------------------ |
-| **Convert to Byte**                                | ++b++               |
-| **Toggle Multicolor Bitmap**                       | ++m++               |
-| **Next / Prev Screen RAM** _(0x0000, 0x0400, ...)_ | ++s++ / ++shift+s++ |
-| **Screen RAM after Bitmap**                        | ++x++               |
-| **Jump to Disassembly + update cursor**            | ++enter++           |
+| Action                                             | Shortcut                      |
+| :------------------------------------------------- | :---------------------------- |
+| **Toggle Visual Mode**                             | ++shift+v++                   |
+| **Select Bitmaps**                                 | ++shift+up++ / ++shift+down++ |
+| **Clear Selection**                                | ++escape++                    |
+| **Convert to Byte**                                | ++b++                         |
+| **Toggle Multicolor Bitmap**                       | ++m++                         |
+| **Next / Prev Screen RAM** _(0x0000, 0x0400, ...)_ | ++s++ / ++shift+s++           |
+| **Screen RAM after Bitmap**                        | ++x++                         |
+| **Jump to Disassembly + update cursor**            | ++enter++                     |
 
 ### Blocks
 
@@ -161,7 +174,7 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | **Step Instruction**       | ++f7++       |
 | **Step Over**              | ++f8++       |
 | **Step Out**               | ++shift+f8++ |
-| **Run / Pause (Continue)** | ++f9++       |
+| **Continue**               | ++f9++       |
 
 ---
 
@@ -176,9 +189,10 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 | **Go to symbol**           | ++ctrl+p++                                            |
 | **Go to Cross References** | ++ctrl+x++                                            |
 | **Toggle Visual Mode**     | ++shift+v++                                           |
-| **Select Text**            | ++shift+up++ / ++down++ / Visual Mode + ++j++ / ++k++ |
+| **Select Text**            | ++shift+up++ / ++shift+down++ / Visual Mode + ++j++ / ++k++ |
 | **Clear Selection**        | ++escape++                                            |
 | **Drag to Select**         | Mouse Drag                                            |
+| **Double-Click Line**      | Jump to Operand / Toggle Collapsed Block              |
 
 ---
 
@@ -211,3 +225,16 @@ Press ++enter++ on an **Address**, **Lo/Hi Address**, or **Hi/Lo Address** line 
 | **Quick Jump (Targets 1–9)** | `1`–`9`                                                |
 | **Jump to Selected Target**  | ++enter++ or Left-Click Row                            |
 | **Cancel / Close**           | ++escape++, `[x]` Button, or Left-Click Outside Dialog |
+
+---
+
+## Dialog & Inline Search Controls
+
+| Surface | Controls |
+| :------ | :------- |
+| **Inline `/` Search** | `Ctrl+U` clear query · `Ctrl+W` delete previous word · `Up` recall previous query · `Backspace` on empty query cancels |
+| **Search Dialog (`Ctrl+F`)** | `Enter` search next · `Shift+Enter` search previous · `Tab` / `Shift+Tab` switch focus · `Alt+L`/`C`/`I`/`H`/`T`/`R`/`A`/`N` toggle filters · `h`/`j`/`k`/`l` + `Space` in filters · Mouse click / outside-click close |
+| **Go to Symbol (`Ctrl+P`)** | Filter by label name or hex address (`$1000`, `0x1000`) · `Ctrl+U` clear · `Ctrl+W` delete word · `Ctrl+N`/`Ctrl+P`, `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End` · Mouse scroll / click / double-click / outside-click |
+| **Find References (`Ctrl+X`)** | `Tab`/`Shift+Tab` or `a`/`r`/`w`/`c`/`J`/`o` filter by kind (`All`, `Read`, `Write`, `Call`, `Jump`, `Offset`) · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / double-click / outside-click |
+| **Open Recent (`Alt+O`)** | `1`–`9` quick-open · `Delete`/`Backspace` remove entry · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / outside-click |
+| **Modal Lists & Settings** | `j`/`k`/`h`/`l`, `Home`/`End`, `PageUp`/`PageDown`, `Ctrl+U` clear inputs, scroll wheel, row clicks, and outside-click close (`Backspace` goes to parent folder in File Browser) |

@@ -37,9 +37,9 @@ Disassembly View on the left with control-flow arrows, decoded instructions, aut
 
 ### Essential Navigation
 
-- **Move and Page:** Press ++up++ / ++down++ (or ++j++ / ++k++), plus ++page-up++ / ++page-down++.
+- **Move and Page:** Press ++up++ / ++down++ (++j++ / ++k++), or ++page-up++ / ++page-down++ (++ctrl+u++ / ++ctrl+d++). Jump to unexplored blocks with ++ctrl+n++ / ++ctrl+shift+n++ (or ++alt+n++ / ++alt+shift+n++).
 - **Jump to Address:** Press ++ctrl+g++, enter hex like `c000`, and press ++enter++.
-- **Follow Control Flow:** Put the cursor on any `JMP`, `JSR`, branch, or pointer and press ++enter++. Multi-target tables open a picker.
+- **Follow Control Flow:** Double-click an instruction line or press ++enter++ on any `JMP`, `JSR`, branch, or pointer. Multi-target tables open a picker.
 - **Jump Back:** Press ++backspace++ to retrace your navigation history.
 
 ### Auto-Analysis
@@ -86,8 +86,8 @@ Every instruction referencing `$C015` now reads `JMP main_loop`.
 ### Inspecting X-Refs & Symbols
 
 - **Inline X-Refs:** Read the trailing `; x-ref: $0820, $0850` comments on referenced lines.
-- **Find References (++ctrl+x++):** Opens a list of every caller with typed badges (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`). Press ++enter++ on any row to jump there.
-- **Go to Symbol (++ctrl+p++):** Type any part of a label name to filter and jump straight to it.
+- **Find References (++ctrl+x++):** Lists callers with typed badges (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`). Filter by kind (`All`, `Read`, `Write`, `Call`, `Jump`, `Offset`) and jump with ++enter++ or double-click.
+- **Go to Symbol (++ctrl+p++):** Type any part of a label name or hex address (such as `d020` or `$1000`) to filter and jump straight to it.
 
 ---
 
@@ -110,7 +110,7 @@ Every instruction referencing `$C015` now reads `JMP main_loop`.
     lda #$00
     ```
 
-    Use ++shift+enter++ or ++ctrl+j++ for newlines. Inside the dialog, press ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for `---`, `===`, or `-=-` divider bars.
+    Use ++shift+enter++, `Alt+Enter`, or `Ctrl+Enter` for newlines. Inside the dialog, press ++alt+minus++, ++alt+equal++, or ++alt+backslash++ for `---`, `===`, or `-=-` divider bars.
 
 === "Bookmarks (Ctrl+B)"
 
@@ -125,17 +125,18 @@ Every instruction referencing `$C015` now reads `JMP main_loop`.
 
 === "Vim Search (/)"
 
-    Press ++slash++, type text, and hit ++enter++ to search across labels, mnemonics, operands, and comments. Step through hits with ++n++ (next) and ++shift+n++ (previous).
+    Press ++slash++, type a query, and press ++enter++ to search labels, instructions, and comments. Use `Ctrl+U` (clear), `Ctrl+W` (delete word), and `Up` (recall last query). The status bar shows match counts (`Found 'lda' (2/3)`). Step with ++n++ and ++shift+n++.
 
 === "Search Dialog (Ctrl+F)"
 
-    Press ++ctrl+f++ for structured searches:
+    Press ++ctrl+f++ for structured searches with six toggleable filters:
 
-    - **Text:** Matches labels, comments, and instructions.
-    - **Hex Pattern:** Searches raw bytes like `A9 00 8D` (supports `??` single-byte wildcards).
-    - **PETSCII / Screencode:** Finds encoded text strings anywhere in memory.
+    - **Labels** (`Alt+L`), **Comments** (`Alt+C`), and **Instructions** (`Alt+I`)
+    - **Hex bytes** (`Alt+H`): Searches raw bytes like `A9 00 8D` (supports `??` single-byte wildcards).
+    - **Text (PETSCII, Screencode)** (`Alt+T`): Finds encoded strings in memory.
+    - **Regex mode** (`Alt+R`): Matches the query as a regular expression.
 
-    Step through matches afterward with ++f3++ / ++shift+f3++.
+    Press `Enter` for forward search or `Shift+Enter` for reverse search, then step through matches with ++f3++ / ++shift+f3++.
 
 ---
 
@@ -191,7 +192,7 @@ The Blocks View (Alt+1) maps every Code, Data, Undefined, Address Region, and Sc
 
 ### Relocated Code (++shift+r++)
 
-Some binaries embed code copied to another runtime address (such as `$0334`, Zero Page, or 1541 drive RAM). Select the embedded bytes in Visual Mode (++shift+v++) and press ++shift+r++ to define a relocated **Address Region**. Enable **Isolate** for secondary-CPU code. Press ++l++ on the region banner to add a physical pre-label for copy loops (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)).
+Some binaries embed code copied to another runtime address (such as `$0334`, Zero Page, or 1541 drive RAM). Select the embedded bytes in Visual Mode (++shift+v++) and press ++shift+r++ to define a relocated **Address Region**. Enable **Isolate** for secondary-CPU code. Referenced physical starts get automatic pre-labels (`f_`/`p_`/`a_`) and X-Refs. Press ++l++ on the region banner to set a custom name (see [Address Regions](blocks.md#address-regions-relocated-code)).
 
 ### Scopes (++r++)
 
@@ -209,7 +210,7 @@ Press ++ctrl+k++ to fold a large data table or finished subroutine into a single
 
 ## Phase 8: Saving & Exporting
 
-- **Save Project (++ctrl+s++):** Writes your binary, blocks, labels, comments, bookmarks, and undo history to `.regen2000proj`.
+- **Save Project (++ctrl+s++):** Saves binary, annotations, regions, scopes, enums, bookmarks, and settings atomically to `.regen2000proj` (creates `.v1.bak` on v1 upgrade). Undo history is per-session.
 - **Export ASM (++ctrl+e++):** Writes assembly for **64tass**, **ACME**, **KickAssembler**, or **ca65** (pick your assembler and fill-run threshold in **Document Settings**, ++alt+d++).
 
 For build scripts and CI pipelines, export or check parity from the command line in headless mode:
@@ -241,9 +242,9 @@ Live Debugger View (Alt+6) showing CPU registers, stack, VIC-II/CIA hardware chi
     regenerator2000 --vice localhost:6502 my_game.prg
     ```
 
-    *(Or connect anytime from **Debugger → Connect to VICE...**)*
+    *(Or use **Debugger → Connect to VICE...**, which remembers your last address. A `VICE` badge appears in the menu bar while connected.)*
 
-2. Open the Debugger pane with ++alt+6++ (or ++ctrl+6++).
+2. Regenerator 2000 opens and focuses the Debugger pane (toggle with ++alt+6++ / ++ctrl+6++).
 3. Toggle breakpoints (++f2++ / ++shift+f2++) or watchpoints (++f6++), resume with ++f9++, or run to cursor (++f4++). Step with ++f7++ (Into), ++f8++ (Over), or ++shift+f8++ (Out), and update labels and comments as you inspect live state.
 
 !!! warning "Keep Binaries Identical"

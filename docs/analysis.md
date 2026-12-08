@@ -9,7 +9,7 @@ Regenerator 2000 runs an **auto-analyzer** over your binary to name targets by a
 
 ## Triggering the Analyzer
 
-- **On Load:** Runs when auto-analysis is active in [Settings](settings.md).
+- **On Load:** Runs when **Auto-generate Labels & Cross-refs** is on in [Document Settings](settings.md#document-settings).
 - **On Demand (++ctrl+a++):** Reruns after you reclassify blocks, add address tables, or update system definitions.
 
 The analyzer never overwrites user-defined labels or comments. Renaming an address locks it from future auto-generation.
@@ -18,19 +18,17 @@ The analyzer never overwrites user-defined labels or comments. Renaming an addre
 
 ## How It Works
 
-The analyzer scans the binary in deterministic passes:
+The analyzer scans the binary in four deterministic stages:
 
 ```mermaid
 flowchart LR
-    P1["`**1. Scan**
-    Instructions`"] --> P2["`**2. Scan**
-    Address Tables`"]
-    P2 --> P3["`**3. Assign**
-    Labels`"]
-    P3 --> P4["`**4. Build**
-    Typed X-Refs`"]
-    P4 --> P5["`**5. Resolve**
-    Indirect JMP`"]
+    P1["`**1. Linear Scan**
+    Instructions, Tables & Indirect JMP`"] --> P2["`**2. Promote**
+    Return Stubs (r_)`"]
+    P2 --> P3["`**3. Scan Immediates**
+    Lo/Hi #&lt;/#&gt; X-Refs`"]
+    P3 --> P4["`**4. Normalize**
+    Unique Auto-Labels`"]
 ```
 
 ### 1. Instruction Scanning
@@ -56,17 +54,17 @@ _(Implied, Accumulator, and unlinked Immediate instructions do not create labels
 - **Address (`Address`) blocks:** Reads 16-bit little-endian pairs and creates `a_` labels at each target.
 - **Lo/Hi & Hi/Lo Address tables:** Splits the block in half and pairs corresponding low/high bytes into target labels. _(Insert [splitters](tutorial.md#splitters) with ++pipe++ between adjacent tables so they don't auto-merge.)_
 - **Lo/Hi & Hi/Lo Word tables:** Skipped during label generation because they hold raw numeric constants rather than addresses.
-- **Fill Run Detection:** Groups runs of identical bytes inside **Byte** blocks once they meet **Fill run threshold** in [Document Settings](settings.md).
 
-### 3. Label Generation
+_(Disassembly formatting collapses byte fill runs using **Fill run threshold** in [Document Settings](settings.md).)_
 
-1. **Preserve user labels:** Keeps any `LabelKind::User` name untouched.
-2. **Assign internal labels:** Targets inside the binary receive a label matching the first reference encountered.
-3. **Assign external labels:** Control-flow targets (`JSR`, `JMP`, branches) outside the binary receive **External Jump** (`e_`) labels. Data targets keep their normal prefix.
+### 3. Return-Stub Promotion & Immediate Scanning
 
-### 4. Cross-Reference Building
+- **Return promotion (`r_`):** Promotes `JSR`, `JMP`, and branch targets on `RTS` (`$60`) or `RTI` (`$40`) to `r_` labels.
+- **Immediate `#<` / `#>` X-Refs:** Linked `#<label` and `#>label` immediates record `[O]` cross-references at the target.
 
-Each reference records a typed `XRef` classified by badge:
+### 4. Cross-References & Indirect JMPs
+
+Each reference records a typed `XRef` badge. `JMP ($xxxx)` targeting an internal `Address` block also adds a `[J]` reference:
 
 | Badge   | Kind              | Source Instructions and Blocks                                                                    |
 | :------ | :---------------- | :------------------------------------------------------------------------------------------------ |
@@ -77,20 +75,16 @@ Each reference records a typed `XRef` classified by badge:
 | `[J]`   | Jump              | Unconditional jumps (`JMP`) and relative branches (`BNE`, `BEQ`, `BCC`, `BCS`)                    |
 | `[O]`   | Offset            | Immediate `#<label` / `#>label` operands and `Address` / `Lo/Hi Address` / `Hi/Lo Address` tables |
 
-The Disassembly View summarizes sources inline (`; x-ref: $xxxx, $yyyy`). Press ++ctrl+x++ (**Find References**) to view full typed badges and jump to any caller with ++enter++.
+Disassembly View shows inline callers (`; x-ref: $xxxx`). Press ++ctrl+x++ (**Find References**) to filter callers by kind (`All`, `Read`, `Write`, `Call`, `Jump`, `Offset`) and jump with ++enter++. `Read` and `Write` filters also include `[R/W]`. Press ++ctrl+p++ (**Go to Symbol**) to filter by name or hex address (`$1000`).
 
-### 5. Indirect Jump Resolution
+### Label Normalization & Address Regions
 
-In the final pass, `JMP ($xxxx)` instructions pointing at an internal **Address** block resolve their 16-bit vector and record a `[J]` jump cross-reference at the indirect destination.
-
-### Address Regions & Isolated Spaces
-
-When a project defines relocated overlays or non-addressable spans ([Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
+The analyzer keeps user labels unchanged and assigns normalized auto-labels to new targets. When a project defines Address Regions ([Block Types — Address Regions](blocks.md#address-regions-relocated-code)):
 
 - **Region boundaries:** Static flow analysis stops at Address Region boundaries rather than bleeding across distinct physical/runtime spaces.
-- **Colliding auto-labels:** Auto-generated labels sharing a runtime address across multiple overlays receive deterministic region suffixes (for example, `s_0334_r1`).
+- **Colliding auto-labels:** Shared runtime addresses receive deterministic suffixes (`_r{id}`, `_base`, `_ext`, `_r{id}_ext`, `_r{id}_pre`, or numeric suffixes like `s_0334_r1`).
 - **Inward / outward isolation:** Isolated secondary-CPU regions (such as 1541 drive code) block inward references from outside spaces. Outward hardware and ROM references stay in a separate external namespace so host registers (`$1800`, `$D020`) never collide.
-- **Pre-label references:** References targeting a region's physical storage start address record `[O]` cross-references against its `PreLabel`. Relocated regions without a custom `PreLabel` automatically receive a generated label (`f_XXXX`, `p_XXXX`, or `a_XXXX`) whenever referenced externally.
+- **Pre-label references:** References to a region's physical start add `[O]` X-Refs to its `PreLabel`. Referenced relocated regions without a custom `PreLabel` get an automatic label (`f_XXXX`, `p_XXXX`, `a_XXXX`, or ZP `zpf_XX`/`zpp_XX`/`zpa_XX`).
 
 ---
 
@@ -121,8 +115,8 @@ When a project defines relocated overlays or non-addressable spans ([Block Types
 
 | Prefix   | Full Name        | Description                                           |
 | :------- | :--------------- | :---------------------------------------------------- |
-| `L_`     | User-Defined     | Default prefix when creating a manual label (++l++)   |
-| `scope_` | LocalUserDefined | Prefix for labels inside a scope (`.proc` / `.block`) |
+| `L_`     | User / LocalUserDefined | Default prefix for manual (++l++) and local labels (assemblers prepend `_`, `.`, or `@`) |
+| `scope_` | Auto Scope Start        | Auto-generated global start label for an unlabeled Scope (++r++) |
 
 ---
 
@@ -132,7 +126,7 @@ When a project defines relocated overlays or non-addressable spans ([Block Types
 | :--------------------------------------- | :--------: | :--------------------------- |
 | Zero page (`$00–$FF`) with ZP type       |     2      | `zpa_A0`, `zpf_30`, `zpp_FB` |
 | Zero page (`$00–$FF`) with absolute type |     4      | `a_00A0`, `f_0030`, `p_00FB` |
-| Above zero page (`$0100+`)               |     4      | `s_C000`, `j_1005`, `a_D020` |
+| Above zero page (`$0100+`) or `ExternalJump` (`e_`) |     4      | `s_C000`, `j_1005`, `a_D020`, `e_00A0` |
 
 ---
 
@@ -140,13 +134,13 @@ When a project defines relocated overlays or non-addressable spans ([Block Types
 
 ### Excluding Noisy Addresses
 
-- **System-Level:** Enable **Exclude well-known addresses from symbolic analysis** in [Document Settings](settings.md) to suppress noisy system ranges from the active [Target System](systems.md).
+- **System-Level:** Enable **Exclude well-known addresses from auto-labels** in [Document Settings](settings.md) to suppress noisy system ranges from the active [Target System](systems.md).
 - **Per-Project:** Put the cursor on any **external label** and press ++delete++ to add it to the project's user-excluded list (press ++u++ to undo).
 
-Excluded addresses generate no labels or cross-references during analysis.
+Excluded addresses skip auto-generated and system labels. They keep user labels and still record cross-references.
 
 ### System-Specific Labels
 
-Selecting a target machine loads predefined `LabelKind::System` symbols for hardware registers, ROM routines, and OS variables. These symbols take precedence over auto-generated prefixes (for example, C64 `$D020` -> `BORDER`, `$D021` -> `BGCOL0`, `$FFD2` -> `CHROUT`, `$FFE4` -> `GETIN`).
+Selecting a target machine loads predefined system symbols for ROM routines and OS variables. These override auto-generated prefixes (for example, C64 `$FFD2` -> `KERNAL_CHROUT`, `$FFE4` -> `KERNAL_GETIN`). Hardware registers like `$D020` and `$D021` appear as system side comments.
 
 Rerun the analyzer anytime with ++ctrl+a++ after reclassifying blocks, defining tables, or loading updated system configs.

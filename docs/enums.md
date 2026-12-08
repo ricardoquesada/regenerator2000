@@ -17,7 +17,7 @@ Regenerator 2000 resolves enum definitions across three scopes in priority order
 | :--- | :--- | :--- | :--- | :---: |
 | **1. Project-Specific** | Active project only | Inside `.regen2000proj` | Highest | Yes (++u++ / ++ctrl+r++) |
 | **2. Global Custom** | All projects on your machine | `enum-*.toml` in config dir | Medium | — |
-| **3. Built-in System** | Curated per target system | Embedded (read-only) | Lowest | — |
+| **3. Built-in System** | Global (`VicIIColors`, `VicColors`, `PetsciiShifted`) | Embedded (read-only) | Lowest | — |
 
 ### Portability & Sharing
 
@@ -36,7 +36,7 @@ Regenerator 2000 resolves enum definitions across three scopes in priority order
 
 ### Managing Enums
 
-Open **Edit → Manage Enums...** (++f10++ or ++alt+t++). Switch across **Project**, **Global**, and **System** tabs to **Add**, **Edit**, **Delete** (unused enums only), or **Clone** enums between pools.
+Open **Edit → Manage Enums...** (press ++f10++ or ++alt+t++ for the **Edit** menu). Switch **Project**, **Global**, and **System** tabs to **Add**, **Edit**, or **Delete** enums, or **Copy** Global/System enums to Project. Deleting a used enum warns and reverts usages to hex.
 
 ---
 
@@ -75,13 +75,13 @@ Create `enum-*.toml` files in your configuration directory to share custom const
     description = "My custom system color definitions"
 
     [variants] # (2)!
-    BLACK = 0
-    WHITE = 1
-    RED = 2
+    "0" = "BLACK"
+    "0x01" = "WHITE"
+    "$02" = "RED"
     ```
 
     1. Reuse a built-in enum name (like `"VicIIColors"`) to override it globally across all projects.
-    2. Map each constant name to its integer value (supports decimal, or hex/binary if quoted/formatted as TOML integers).
+    2. Map quoted numeric keys (decimal, `0x`/`$` hex, or `0b`/`%` binary) to variant names.
 
 3. Restart Regenerator 2000. The enum appears under the **Global** tab in **Manage Enums** and **Apply Enum**.
 

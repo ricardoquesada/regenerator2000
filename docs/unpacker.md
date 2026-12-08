@@ -13,19 +13,19 @@ Many Commodore 8-bit binaries wrap code and data inside a decompression stub. St
 
 === "On File Load (Automatic)"
 
-    On open, Regenerator 2000 checks built-in packer signatures and computes Shannon entropy (default alert at `>= 7.4`, adjustable via **Entropy Warning Threshold** in [Settings](settings.md)).
+    On open, Regenerator 2000 checks built-in packer signatures and computes Shannon entropy (default alert at `> 7.4`, adjustable via **Entropy Warning Threshold** in [Settings](settings.md)).
 
     When the loader detects packing, **Import Context Setup** shows a warning and selects **`< Unpack >`**. Press ++enter++ to unpack.
 
 === "From the Menu (Manual)"
 
-    1. Open **File → Unpack Binary...** (++alt+f++).
+    1. Open **File → Unpack Binary...** (press ++alt+f++ for the **File** menu).
     2. Press ++enter++ to run auto-detection, or override any option:
 
         | Option | Default | Purpose |
         | :--- | :--- | :--- |
         | **Entry Point (Hex)** | Auto (`SYS` line) | Machine-code start address when no BASIC `SYS` stub exists (e.g. `0810`). |
-        | **Return Address (Hex)** | System RAM start (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code should run. |
+        | **Return Address (Hex)** | `load_addr.min(ram_start)` (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code should run. |
         | **Depacker Address (Hex)** | Auto | Explicit address of the depacker loop (e.g. `033C`). |
         | **Max Instructions** | `50000000` | Safety cap before stopping emulation. |
 
@@ -62,13 +62,13 @@ flowchart LR
 - **Phase 1 (Locate Depacker):** Runs from the BASIC `SYS` target (or **Entry Point**) until control enters the depacker stub.
 - **Phase 2 (Decompress):** Steps the stub and tracks every RAM write. It stops once execution jumps into the newly written code.
 - **Hardware & ROM Traps:** Emulates C64 `$00`/`$01` PLA bank switching (exposing RAM under `$A000`, `$D000`, and `$E000`). It also traps KERNAL calls so key-wait loops never hang.
-- **System-Aware Memory Map:** Sets RAM and BASIC start per platform via `TargetMachine` (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, and `$0400`/`$0401` PET).
+- **System-Aware Memory Map:** Sets RAM and BASIC start per platform via `TargetMachine` (`$0800`/`$0801` C64, `$1C00`/`$1C01` C128, `$1000`/`$1001` VIC-20, Plus/4, C16, `$0400`/`$0401` PET, `$0000` 1541/1571/1581 disk drives, and `Custom`).
 
 ---
 
 ## Supported Packers
 
-Regenerator 2000 includes signature detectors and hooks for **built-in packer families**:
+Regenerator 2000 includes signature detectors and hooks for **26 built-in packer families**:
 
 /// details | Built-in Packer Families
 type: info
@@ -97,7 +97,7 @@ type: info
 
 ## Using as a Standalone Rust Crate
 
-We publish the unpacker separately as `regenerator2000-unpacker`. External Rust tools can reuse the 6502 sandbox and packer detectors without depending on `regenerator2000-core`.
+We publish the unpacker as `regenerator2000-unpacker`. External Rust tools can reuse the 6502 sandbox and packer detectors without `regenerator2000-core`. Public enums and result structs (`TargetMachine`, `UnpackResult`, `UnpackReport`, `BoundSource`, `ExitReason`) are `#[non_exhaustive]`. `UnpackResult` includes detected `packer` info and execution `report` diagnostics.
 
 ```toml title="Cargo.toml"
 [dependencies]

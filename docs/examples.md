@@ -12,10 +12,10 @@ Regenerator 2000 exported every `.html` disassembly below straight from a `.rege
 | Title | System | Memory Range | Annotations | Export |
 | :--- | :--- | :--- | :--- | :--- |
 | [Frogger (8K Cartridge)](#frogger-8k-cartridge) | Commodore 64 | `$8000–$9FF9` (4,375 rows) | 568 labels · 9 enums | [HTML](examples/c64_frogger_8k.html) |
-| [Moving Tubes](#moving-tubes) | Commodore 64 | `$0800–$301B` (2,842 rows) | 301 labels · 1 enum | [HTML](examples/c64_moving_tubes_lxt.html) |
+| [Moving Tubes](#moving-tubes) | Commodore 64 | `$0800–$301B` (2,848 rows) | 301 labels · 1 enum | [HTML](examples/c64_moving_tubes_lxt.html) |
 | [Burnin' Rubber](#burnin-rubber) | Commodore 64 | `$1000–$BFF8` (6,877 rows) | 429 labels · 1 enum | [HTML](examples/c64_burnin_rubber.html) |
 | [H.E.R.O. Is Back!](#hero-is-back) | Commodore 128 | `$1C01–$8C37` (11,818 rows) | 690 labels · 3 enums | [HTML](examples/c128_hero_is_back.html) |
-| [Lode Runner](#lode-runner) | Commodore PET 4.0 | `$0401–$6700` (8,133 rows) | 480 labels · 1,155 comments | [HTML](examples/pet_loderunner.html) |
+| [Lode Runner](#lode-runner) | Commodore PET 4.0 | `$0401–$6700` (8,133 rows) | 480 labels · 1,384 comments | [HTML](examples/pet_loderunner.html) |
 | [Omega Race](#omega-race) | Commodore VIC-20 | `$A000–$BFED` (4,119 rows) | 309 labels · 2 enums | [HTML](examples/vic20_omega_race_cart_generic_a000.html) |
 | [Kikstart](#kikstart) | Commodore Plus/4 | `$1000–$3FF8` (4,223 rows) | 273 labels · 1 enum | [HTML](examples/plus4_kikstart_8192.html) |
 
@@ -47,7 +47,7 @@ Classic C64 demoscene intro [Moving Tubes](https://csdb.dk/release/?id=259330) b
 ///
 
 - :material-chip: **System:** Commodore 64 (Unpacked PRG) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$0800–$301B` (2,842 rows) · **Annotations:** 301 labels · 1 enum
+- :material-memory: **Range:** `$0800–$301B` (2,848 rows) · **Annotations:** 301 labels · 1 enum
 - :material-link-variant: **Source:** [CSDb — Moving Tubes](https://csdb.dk/release/?id=259330) (unpacked with [Unp64](https://csdb.dk/release/?id=260619))
 
 [:material-file-code-outline: Open HTML Disassembly](examples/c64_moving_tubes_lxt.html){ .md-button .md-button--primary }
@@ -100,7 +100,7 @@ Commodore PET clone of [Lode Runner](https://jimbo.itch.io/lode-runner-clone-for
 ///
 
 - :material-chip: **System:** Commodore PET 4.0 · **Assembler:** `64tass`
-- :material-memory: **Range:** `$0401–$6700` (8,133 rows) · **Annotations:** 480 labels · 1,155 comments
+- :material-memory: **Range:** `$0401–$6700` (8,133 rows) · **Annotations:** 480 labels · 1,384 comments
 - :material-link-variant: **Source:** [Lode Runner for the PET by jimbo (itch.io)](https://jimbo.itch.io/lode-runner-clone-for-commodore-pet)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/pet_loderunner.html){ .md-button .md-button--primary }
@@ -151,7 +151,7 @@ Commodore Plus/4 motorcycle stunt game [Kikstart](http://plus4world.powweb.com/s
 Export any Regenerator 2000 project as a self-contained HTML disassembly:
 
 **Interactive TUI**
-:   Select **File → Export → HTML** in the menu bar.
+:   Select **File → Export to .html** (or **File → Export to .html as...**) in the menu bar.
 
 **Headless CLI**
 :   Run `regenerator2000 --headless --export-html output.html your_project.regen2000proj`.

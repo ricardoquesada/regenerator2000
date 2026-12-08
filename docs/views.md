@@ -5,7 +5,10 @@ description: "Explore the workspace views: Disassembly, Blocks, Hexdump, Sprites
 
 # Views
 
-Regenerator 2000 splits the workspace into the **Disassembly View** on the left and a companion pane on the right. The right pane shows **Blocks**, **Hexdump**, **Sprites**, **Charset**, **Bitmap**, or **Debugger**. Press ++tab++ anytime to switch focus between panes.
+Regenerator 2000 splits the workspace into **Disassembly View** (left) and a companion pane (right): **Blocks**, **Hexdump**, **Sprites**, **Charset**, **Bitmap**, or **Debugger**. Press ++tab++ to switch panes. Narrow terminals clamp the right pane so Disassembly stays readable.
+
+- **Top Menu Bar:** Shows `MCP :<port>`, `VICE: RUN` / `VICE: PAUSED`, and update badges when active (hides them on narrow screens). Disables empty `Edit -> Undo` and `Redo`.
+- **Status Bar & Window Title:** Shows action feedback (`Undone: Set Label`), inline `/` search, match counts (`Found 'lda' (2/3, wrapped)`), address details, and `File: <name>*`. Syncs the terminal window title with the file and `*` dirty state, and clears it on exit.
 
 All scrollable views share standard cursor navigation:
 
@@ -25,6 +28,7 @@ The **Disassembly View** is your primary workspace for decoding instructions, de
 
 - **Control-Flow Margin:** Draws jump and branch arrows, nests outer Address Region rails (`╔═`/`║`/`╚═`) around inner lexical Scope brackets (`┌─`/`│`/`└─`), and dims unreferenced code blocks.
 - **Interactive Minimap:** Shows block classification and Address Region markers across the binary below the menu bar. Click anywhere on it to jump there.
+- **Double-Click Navigation:** Double-click an instruction with an operand to follow it (`Jump to Operand`). Double-click a collapsed block row to expand it.
 
 ![Disassembly View](regenerator2000_disassembly_screenshot.png)
 
@@ -137,13 +141,13 @@ The modal shows `Jump to Operand from $XXXX` (with `[current/total]` if scrollab
 - **Move Selection:** ++up++ / ++k++, ++down++ / ++j++ (wraps at ends), ++page-up++ / ++page-down++, ++home++ / ++end++, or mouse wheel.
 - **Jump:** Press `1`–`9` for targets 1–9, press ++enter++ on the active row, or left-click any row.
 - **Cancel:** Press ++escape++, click `[x]`, or click outside the modal.
-  ///
+///
 
 ---
 
 ## Blocks View
 
-Toggle with ++alt+1++ (or ++ctrl+1++). Shows your project's macro layout: **Code** (Blue), **Data** (Green/Yellow), **Undefined** (Grey), **Scopes** (`Scope: $XXXX-$XXXX [name]`), and **Collapsed blocks** (`+`). Groups relocated overlays and non-addressable spans under **Address Regions** using nested tree rails. Click any entry or press ++enter++ to jump there in the Disassembly View.
+Toggle with ++alt+1++ (or ++ctrl+1++). Shows your project's layout in active theme colors: **Code**, **Data**, **Undefined**, **Scopes**, and **Collapsed blocks** (`+`). Both **Address Regions** (`Region #N` / `[NA]`) and standalone **Scopes** nest child blocks under tree rails. Click or press ++enter++ to jump to Disassembly.
 
 ![Blocks View](regenerator2000_blocks_screenshot.png){ loading=lazy }
 

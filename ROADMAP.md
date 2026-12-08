@@ -25,20 +25,22 @@ Full native support for the entire Commodore 8-bit machine family is **100% Ship
 - **VIC-20**: Unexpanded & expanded RAM configurations, VIC-I character maps.
 - **Plus/4 & C16**: TED chip memory maps, 121-color palettes, BASIC 3.5.
 - **PET (BASIC 2.0 and 4.0)**: Monochrome PETSCII, non-standard memory origins.
-- **Disk Images (D64 / D71 / D81)**: Track/sector directory parsing and binary file extraction.
+- **Commodore 1541**: Drive memory map, VIA `$1800`/`$1C00`, and DOS ROM comments (`1571`/`1581` profiles included).
+- **Containers & Snapshots (`D64`/`D71`/`D81`/`T64`/`VSF`/`dis65`)**: Disk and tape extraction, C64 VICE snapshots, and SourceGen `.dis65` import.
 
 ---
 
-### 📦 v1.0 - Polishing & Stability (Current Focus)
+### 📦 v1.0 - Polishing & Stability (`v1.0.0-rc1`)
 
-_Target: Q4 2026_
+_Current stage: `v1.0.0-rc1` (next: `1.0.0` GA)_
 
-- Standalone `regenerator2000-unpacker` crate with 26-family packer detection and optional `embedded-roms`.
-- Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
-- Address Regions (`Shift+R`) for relocated overlays, gaps, and secondary-CPU spaces, plus Routine Scopes (`r`).
-- Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
-- Production-grade MCP server for automated AI agent collaboration (stdio and HTTP transports).
-- Final UX polish, documentation alignment, and roundtrip assembler verification.
+- [x] Standalone `regenerator2000-unpacker` crate with 26-family packer detection and optional `embedded-roms`.
+- [x] Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
+- [x] Address Regions (`Shift+R`) for relocated overlays, gaps, physical pre-labels, and secondary-CPU spaces, plus Routine Scopes (`r`).
+- [x] Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
+- [x] MCP server for automated AI agent collaboration (stdio and HTTP transports, 33 tools, 6 resources).
+- [x] Roundtrip assembler verification (`--verify`) across 64tass, ACME, KickAssembler, and ca65.
+- [ ] Final QA, screenshot updates, and `v1.0.0` release.
 
 ---
 

@@ -32,9 +32,10 @@ Connect Regenerator 2000 to [VICE](https://vice-emu.sourceforge.io/) over its Bi
 === "Connect from the Menu"
 
     1. Start VICE with `-binarymonitor` (`x64 -binarymonitor my_program.prg`).
-    2. In Regenerator 2000, open **Debugger → Connect to VICE...**.
-    3. Confirm `localhost:6502` (or your custom host/port) and press ++enter++.
-    4. Press ++alt+6++ (or ++ctrl+6++) to open the Debugger pane, then ++tab++ to focus it.
+    2. Open **Debugger → Connect to VICE...**. The dialog pre-fills your last address (or `localhost:6502`). Press `Ctrl+U` to clear or click outside to cancel.
+    3. Confirm the host/port and press ++enter++. Regenerator 2000 imports active checkpoints and opens the Debugger pane (toggle with ++alt+6++ / ++ctrl+6++).
+
+    While connected, the top menu bar shows a `VICE: RUN` or `VICE: PAUSED` badge.
 
 ![Debugger View](regenerator2000_debugger_screenshot.png)
 
@@ -45,22 +46,22 @@ Connect Regenerator 2000 to [VICE](https://vice-emu.sourceforge.io/) over its Bi
 When connected, the **Disassembly View** highlights `PC` and active breakpoints. The right-hand Debugger pane shows:
 
 **Connection & Live Disassembly**
-:   Shows connection state (`RUNNING` / `PAUSED` plus stop reason) and disassembly centered on `PC`. When overlays share a runtime address, `PC` tracking compares active overlays against VICE RAM to pick the matching copy.
+:   Shows connection state (`RUNNING` / `PAUSED`, flashes on stop) and disassembly around `PC`. For shared overlay addresses, `PC` tracking matches active overlays against VICE RAM. Ties or misses show `Ambiguous PC` and hide `>`. Non-addressable and isolated regions skip host `PC` tracking and block `F2` / `F4`.
 
 **CPU Registers & Stack**
-:   Shows `A`, `X`, `Y`, `SP`, and `P` status flags, plus the top 5 entries from the hardware stack (`$0100`–`$01FF`).
+:   Shows `PC`, `A`, `X`, `Y`, `SP`, and `P` status flags, plus the top 5 entries from the hardware stack (`$0100`–`$01FF`).
 
 **Hardware Registers & Vectors**
-:   Shows 6502 vectors (`NMI` `$FFFA`, `RESET` `$FFFC`, `IRQ` `$FFFE`) and platform chips. These cover 6510/8502 `$00`/`$01`, VIC-II, CIA 1 and CIA 2 (C64/C128), VIC-I `$9000–$900F` (VIC-20), and TED `$FF00–$FF3F` (Plus/4).
+:   Shows 6502 vectors (`NMI` `$FFFA`, `RESET` `$FFFC`, `IRQ` `$FFFE`) and platform chips when pane width exceeds 50 columns. Covers 6510/8502 `$00`/`$01`, VIC-II, CIA 1/2 (C64/C128), VIC-I (VIC-20), and TED (Plus/4).
 
 **Change Highlighting**
 :   Highlights any register, memory byte, stack entry, or vector modified on the latest step.
 
 **Breakpoints & Watchpoints**
-:   Lists active execution breakpoints and memory read/write watchpoints registered in VICE.
+:   Lists active VICE breakpoints and watchpoints. ++shift+f2++ and ++f6++ pre-fill the cursor address, strip `$`/`0x`, support `Ctrl+U`, and remove an existing entry on ++enter++. In Watchpoint, press `Tab` (or click the mode row) to cycle `[W]`, `[R]`, and `[RW]`.
 
 **Memory Dump (64 bytes)**
-:   Shows an 8×8 byte hex grid at any address when paused. Focus the Debugger pane, press ++m++, and enter a hex address (such as `0400` or `D000`). The dump refreshes on every step.
+:   Shows an 8×8 hex grid when paused and pane width exceeds 50 columns. Focus Debugger, press ++m++, and enter a hex address. Updates on every step.
 
 ![Debugger Only](regenerator2000_debugger_screenshot_only.png){ loading=lazy }
 
@@ -81,9 +82,9 @@ All controls are also available under the **Debugger** menu (see [Keyboard Short
 | **Watchpoint** | ++f6++ |
 | **Run to Cursor** | ++f4++ |
 | **Memory Dump...** *(focus Debugger pane)* | ++m++ |
-| **Step Into** | ++f7++ |
+| **Step Instruction** | ++f7++ |
 | **Step Over** | ++f8++ |
 | **Step Out** | ++shift+f8++ |
-| **Run / Pause (Continue)** | ++f9++ |
+| **Continue** *(resume when paused)* | ++f9++ |
 
 Select **Debugger → Disconnect from VICE** anytime to detach cleanly.

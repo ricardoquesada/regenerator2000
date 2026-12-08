@@ -49,10 +49,10 @@ regenerator2000 [OPTIONS] [FILE]
 | `.d71`           | 70/80-track C128/1571 double-sided disk image with a `.prg` picker.                                                                                            |
 | `.d81`           | 80-track 1581 disk image with a `.prg` picker.                                                                                                                 |
 | `.t64`           | C64 tape container image with a `.prg` picker.                                                                                                                 |
-| `.vsf`           | VICE snapshot. Extracts the 64 KB RAM image and sets `PC` as the entry point.                                                                                  |
+| `.vsf`           | C64 VICE snapshot. Extracts 64 KB `C64MEM` RAM (plus `$8000` generic cartridge ROM if present) and sets `PC` as entry point. |
 | `.dis65`         | Imports 6502bench SourceGen project files.                                                                                                                     |
 | `.bin`, `.raw`   | Raw binary without a load header. Detects cartridge headers and opens **Import Context** for System, Format, Origin, and Entry Point.                          |
-| `.regen2000proj` | Regenerator 2000 project file with binary, labels, comments, blocks, and undo history.                                                                         |
+| `.regen2000proj` | Project Format v2 file storing binary, blocks, labels, comments, regions, scopes, enums, bookmarks, and settings. Writes atomically with `.v1.bak` backups on v1 upgrade. |
 
 ### Command-Line Options
 
@@ -73,7 +73,7 @@ regenerator2000 [OPTIONS] [FILE]
 #### Headless Export & Verification
 
 `--headless`
-: Run without the TUI. Requires a `.regen2000proj` file and cannot combine with `--mcp-server`.
+: Run without the TUI. File input is optional with `--mcp-server` or `--mcp-server-stdio`. Any input file must end in `.regen2000proj`.
 
 `--export-asm <PATH>`
 : Export assembly source to `<PATH>`. Headless mode accepts `.regen2000proj` only.
@@ -85,18 +85,18 @@ regenerator2000 [OPTIONS] [FILE]
 : Override the target assembler (`64tass`, `acme`, `ca65`, or `kick`). Defaults to the saved project setting.
 
 `--verify`
-: Run roundtrip export checks across all available assemblers (implies `--headless`). See [Target Assemblers](assemblers.md).
+: Run roundtrip export checks across all available assemblers in `PATH` (implies `--headless`). See [Target Assemblers](assemblers.md).
 
 #### MCP & Live Debugging
 
 `--mcp-server`
-: Start the HTTP/SSE MCP server (default port `3000`, see [MCP Integration](mcp.md)). Cannot combine with `--headless` on non-project inputs.
+: Start the HTTP/SSE MCP server (default port `3000`, see [MCP Integration](mcp.md)). Works with `--headless` on `.regen2000proj` files or no file.
 
 `--mcp-port <PORT>`
 : Override the HTTP/SSE MCP server port (defaults to `3000`).
 
 `--mcp-server-stdio`
-: Start the headless MCP server over stdio for subprocess clients.
+: Start the headless MCP server over stdio for subprocess clients (implies `--headless`).
 
 `--vice <HOST:PORT>`
 : Auto-connect to the VICE binary monitor at startup (e.g. `localhost:6502`). See [Live Debugger](debugger.md).
@@ -111,6 +111,12 @@ regenerator2000 [OPTIONS] [FILE]
 
 `--dump-enum-files <PATH>`
 : Write built-in `enum-*.toml` hardware constants to `<PATH>` and exit. See [Custom Enums](enums.md#custom-global-enums).
+
+---
+
+## Configuration Directory
+
+{% include-markdown "_includes/config_dir.md" %}
 
 ---
 
@@ -129,5 +135,5 @@ regenerator2000 [OPTIONS] [FILE]
 [ghostty_url]: https://ghostty.org/
 [iterm2_url]: https://iterm2.com/
 [kitty_url]: https://sw.kovidgoyal.net/kitty/
-[wezterm_url]: https://wezfurlong.org/wezfurlong.html
+[wezterm_url]: https://wezterm.org/
 [windows_terminal_url]: https://github.com/microsoft/terminal
