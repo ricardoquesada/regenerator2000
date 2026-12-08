@@ -12,6 +12,63 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use std::env;
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
+
+/// Last single click recorded by [`ClickTracker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrackedClick<T> {
+    target: T,
+    clicked_at: Instant,
+}
+
+/// Tracks consecutive left clicks on the same target to detect double-clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickTracker<T> {
+    last: Option<TrackedClick<T>>,
+}
+
+impl<T> Default for ClickTracker<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> ClickTracker<T> {
+    /// Creates an empty [`ClickTracker`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Clears any pending first-click timestamp.
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
+impl<T: Copy + PartialEq> ClickTracker<T> {
+    /// Records a click on `target` and returns `true` if it forms a double-click.
+    ///
+    /// Clears any recorded click when a double-click completes so a third click
+    /// starts a fresh sequence.
+    #[must_use]
+    pub fn register(&mut self, target: T) -> bool {
+        if let Some(prev) = self.last
+            && prev.target == target
+            && prev.clicked_at.elapsed() <= DOUBLE_CLICK_WINDOW
+        {
+            self.last = None;
+            return true;
+        }
+        self.last = Some(TrackedClick {
+            target,
+            clicked_at: Instant::now(),
+        });
+        false
+    }
+}
 
 /// Outcome returned by widget key and mouse event handlers.
 #[derive(Debug, PartialEq)]

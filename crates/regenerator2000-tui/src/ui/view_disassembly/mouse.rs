@@ -5,13 +5,14 @@
 
 use super::layout::visual_line_counts;
 use super::navigation;
+use crate::state::actions::AppAction;
 use crate::ui::widget::WidgetResult;
-use crate::ui_state::UIState;
+use crate::ui_state::{DisassemblyClickTarget, UIState};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use regenerator2000_core::state::AppState;
 
-/// Handles mouse clicks, scrolling, and drag selections on the disassembly view with saturating math.
+/// Handles mouse clicks, double-clicks, scrolling, and drag selections on the disassembly view with saturating math.
 ///
 /// # Arguments
 ///
@@ -21,6 +22,7 @@ use regenerator2000_core::state::AppState;
 ///
 /// # Returns
 ///
+/// [`WidgetResult::Action`] on double-clicking an operand or collapsed block,
 /// [`WidgetResult::Handled`] if the mouse event was consumed inside the disassembly area,
 /// or [`WidgetResult::Ignored`] if the click occurred outside bounds.
 pub fn handle_mouse_events(
@@ -30,11 +32,13 @@ pub fn handle_mouse_events(
 ) -> WidgetResult {
     match mouse.kind {
         MouseEventKind::ScrollDown => {
+            ui_state.last_disassembly_click.clear();
             navigation::sync_selection_on_move(ui_state);
             navigation::move_cursor_down(app_state, ui_state, 3);
             return WidgetResult::Handled;
         }
         MouseEventKind::ScrollUp => {
+            ui_state.last_disassembly_click.clear();
             navigation::sync_selection_on_move(ui_state);
             navigation::move_cursor_up(app_state, ui_state, 3);
             return WidgetResult::Handled;
@@ -93,10 +97,27 @@ pub fn handle_mouse_events(
                 ui_state.selection_start = None;
             }
 
+            let new_sub = current_sub.saturating_add(click_row.saturating_sub(current_y));
             ui_state.cursor_index = current_inst;
-            ui_state.sub_cursor_index =
-                current_sub.saturating_add(click_row.saturating_sub(current_y));
+            ui_state.sub_cursor_index = new_sub;
 
+            if is_drag || shift_held || ui_state.is_visual_mode {
+                ui_state.last_disassembly_click.clear();
+                return WidgetResult::Handled;
+            }
+
+            let target = DisassemblyClickTarget {
+                cursor_index: current_inst,
+                sub_cursor_index: new_sub,
+            };
+            if ui_state.last_disassembly_click.register(target) {
+                if line.is_collapsed {
+                    return WidgetResult::Action(AppAction::ToggleCollapsedBlock);
+                }
+                if line.target_address.is_some() {
+                    return WidgetResult::Action(AppAction::JumpToOperand);
+                }
+            }
             return WidgetResult::Handled;
         }
 
@@ -207,5 +228,84 @@ mod tests {
 
         let result = handle_mouse_events(mouse_event, &mut app_state, &mut ui_state);
         assert_eq!(result, WidgetResult::Ignored);
+    }
+
+    fn test_line(
+        address: u16,
+        target_address: Option<Addr>,
+        is_collapsed: bool,
+    ) -> DisassemblyLine {
+        DisassemblyLine {
+            address: Addr(address),
+            bytes: vec![0x4C, 0x00, 0x20],
+            mnemonic: "JMP".to_string(),
+            operand: "$2000".to_string(),
+            comment: String::new(),
+            line_comment: None,
+            label: None,
+            opcode: None,
+            show_bytes: false,
+            target_address,
+            external_label_address: None,
+            is_collapsed,
+            kind: DisassemblyLineKind::Instruction,
+            file_offset: Some(0),
+            region_id: None,
+        }
+    }
+
+    #[test]
+    fn test_double_click_follows_operand_or_toggles_collapsed_block() {
+        let mut app_state = AppState::new();
+        app_state
+            .disassembly
+            .push(test_line(0x1000, Some(Addr(0x2000)), false));
+        app_state.disassembly.push(test_line(0x1003, None, true));
+        app_state.disassembly.push(test_line(0x1006, None, false));
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.disassembly_area = Rect::new(0, 0, 80, 24);
+
+        let click_at = |row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // 1. Two clicks on row 1 (operand target) -> JumpToOperand.
+        assert_eq!(
+            handle_mouse_events(click_at(1), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            handle_mouse_events(click_at(1), &mut app_state, &mut ui_state),
+            WidgetResult::Action(AppAction::JumpToOperand)
+        );
+
+        // 2. Two clicks on row 2 (collapsed block) -> ToggleCollapsedBlock.
+        assert_eq!(
+            handle_mouse_events(click_at(2), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            handle_mouse_events(click_at(2), &mut app_state, &mut ui_state),
+            WidgetResult::Action(AppAction::ToggleCollapsedBlock)
+        );
+
+        // 3. Rapid clicks on different rows (row 1 then row 3) do not double-click.
+        assert_eq!(
+            handle_mouse_events(click_at(1), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            handle_mouse_events(click_at(3), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        // Second click on row 3 (no target, not collapsed) returns Handled.
+        assert_eq!(
+            handle_mouse_events(click_at(3), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
     }
 }

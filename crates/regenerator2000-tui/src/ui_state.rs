@@ -8,7 +8,7 @@ use crate::theme::Theme;
 use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogParams};
 use crate::ui::navigable::AlignedGridRange;
 use crate::ui::statusbar::StatusBarState;
-use crate::ui::widget::Widget;
+use crate::ui::widget::{ClickTracker, Widget};
 use crate::utils;
 use image::DynamicImage;
 use ratatui::layout::Rect;
@@ -80,6 +80,15 @@ impl Default for BuildInfo {
             git_commit_date: "unknown",
         }
     }
+}
+
+/// Target line and sub-row of a plain left click inside the disassembly pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisassemblyClickTarget {
+    /// Target instruction line index of the click.
+    pub cursor_index: usize,
+    /// Visual sub-line index within `cursor_index`.
+    pub sub_cursor_index: usize,
 }
 
 /// Mutable transient TUI state wrapping [`CoreViewState`] via [`Deref`]/[`DerefMut`].
@@ -186,6 +195,8 @@ pub struct UIState {
 
     /// Last terminal window title emitted via `SetTitle` to avoid redundant escape writes.
     pub last_window_title: Option<String>,
+    /// Last plain left click in the disassembly view for double-click tracking.
+    pub last_disassembly_click: ClickTracker<DisassemblyClickTarget>,
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +266,7 @@ impl UIState {
             comment_textarea_area: Rect::default(),
             pending_unpack_entry_mode: None,
             last_window_title: None,
+            last_disassembly_click: ClickTracker::new(),
         }
     }
 
