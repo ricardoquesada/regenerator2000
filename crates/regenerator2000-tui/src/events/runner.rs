@@ -21,6 +21,8 @@ use crate::ui_state::{ActivePane, RightPane, UIState};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use crossterm::execute;
+use crossterm::terminal::SetTitle;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
@@ -45,6 +47,37 @@ enum EventOutcome {
     Quit,
 }
 
+/// Formats the terminal window title from the loaded project/binary filename and dirty flag.
+#[must_use]
+pub fn format_window_title(app_state: &AppState) -> String {
+    let active_path = app_state
+        .project_path
+        .as_ref()
+        .or(app_state.file_path.as_ref());
+    let Some(raw_name) = active_path
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy())
+        .filter(|s| !s.is_empty())
+    else {
+        return "Regenerator 2000".to_string();
+    };
+    let safe_name: String = raw_name.chars().filter(|c| !c.is_control()).collect();
+    if safe_name.is_empty() {
+        return "Regenerator 2000".to_string();
+    }
+    let dirty = if app_state.is_dirty() { "*" } else { "" };
+    format!("Regenerator 2000 — {safe_name}{dirty}")
+}
+
+/// Emits a terminal `SetTitle` escape sequence only when the computed window title changed.
+fn sync_window_title(app_state: &AppState, ui_state: &mut UIState) {
+    let title = format_window_title(app_state);
+    if ui_state.last_window_title.as_deref() != Some(title.as_str()) {
+        let _ = execute!(io::stdout(), SetTitle(&title));
+        ui_state.last_window_title = Some(title);
+    }
+}
+
 /// Runs the main application event loop.
 ///
 /// # Errors
@@ -60,6 +93,7 @@ pub fn run_app<B: Backend>(
     ui_state.core = core.view.clone();
 
     // Initial render before event loop
+    sync_window_title(&core.state, &mut ui_state);
     terminal
         .draw(|f| ui(f, &core.state, &mut ui_state))
         .map_err(|e| io::Error::other(e.to_string()))?;
@@ -190,6 +224,7 @@ pub fn run_app<B: Backend>(
         // Render AFTER event processing (only when something changed)
         if should_render {
             sync_views_before_render(&core.state, &mut ui_state);
+            sync_window_title(&core.state, &mut ui_state);
 
             terminal
                 .draw(|f| ui(f, &core.state, &mut ui_state))
@@ -746,6 +781,7 @@ mod tests {
         BoundSource, ExitReason, UnpackError, UnpackReport, UnpackResult,
     };
     use std::net::TcpListener;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     fn sample_unpack_result() -> UnpackResult {
@@ -2040,5 +2076,53 @@ mod tests {
         );
         assert!(!ui_state.vim_search_active);
         assert_eq!(ui_state.status_bar.message, "Ready");
+    }
+
+    #[test]
+    fn test_format_window_title_tracks_project_binary_and_dirty_flag() {
+        let mut state = AppState::new();
+        assert_eq!(
+            format_window_title(&state),
+            "Regenerator 2000",
+            "empty state must show application name only"
+        );
+
+        state.file_path = Some(PathBuf::from("/tmp/demo.prg"));
+        assert_eq!(
+            format_window_title(&state),
+            "Regenerator 2000 — demo.prg",
+            "clean loaded binary must show its filename without dirty marker"
+        );
+
+        state.settings.description = "dirty edit".to_string();
+        assert_eq!(
+            format_window_title(&state),
+            "Regenerator 2000 — demo.prg*",
+            "unsaved settings edit must append '*' to the window title"
+        );
+
+        state.project_path = Some(PathBuf::from("/tmp/demo.regen2000proj"));
+        state.mark_clean();
+        assert_eq!(
+            format_window_title(&state),
+            "Regenerator 2000 — demo.regen2000proj",
+            "project_path must take precedence over file_path once saved"
+        );
+
+        state.project_path = None;
+        state.file_path = Some(PathBuf::from("/tmp/foo\x1b]2;evil\x07.prg"));
+        let sanitized = format_window_title(&state);
+        assert_eq!(sanitized, "Regenerator 2000 — foo]2;evil.prg");
+        assert!(
+            !sanitized.chars().any(char::is_control),
+            "window title must strip all control characters: {sanitized:?}"
+        );
+
+        state.file_path = Some(PathBuf::from("/tmp/\x1b\x07"));
+        assert_eq!(
+            format_window_title(&state),
+            "Regenerator 2000",
+            "all-control filename must fall back to default title"
+        );
     }
 }

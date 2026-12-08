@@ -11,7 +11,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -480,7 +480,7 @@ fn setup_terminal() -> Result<TerminalSetup> {
     panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags, SetTitle(""));
 
         // Log the panic
         log::error!("Panic: {info:?}");
@@ -527,8 +527,12 @@ fn restore_terminal(terminal: &mut Term) -> Result<()> {
         DisableMouseCapture,
     )?;
 
-    // Try to pop enhancement flags, ignore error
-    let _ = execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags);
+    // Try to pop enhancement flags and clear terminal title, ignore errors
+    let _ = execute!(
+        terminal.backend_mut(),
+        PopKeyboardEnhancementFlags,
+        SetTitle("")
+    );
 
     terminal.show_cursor()?;
     Ok(())

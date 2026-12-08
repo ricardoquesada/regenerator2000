@@ -183,6 +183,9 @@ pub struct UIState {
     /// post-unpack `ImportContextDialog` so the user's `[ ] Disassemble from Entry Point Address`
     /// toggle persists across unpacking.
     pub pending_unpack_entry_mode: Option<EntryAnalysisMode>,
+
+    /// Last terminal window title emitted via `SetTitle` to avoid redundant escape writes.
+    pub last_window_title: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +254,7 @@ impl UIState {
             minimap_area: Rect::default(),
             comment_textarea_area: Rect::default(),
             pending_unpack_entry_mode: None,
+            last_window_title: None,
         }
     }
 
