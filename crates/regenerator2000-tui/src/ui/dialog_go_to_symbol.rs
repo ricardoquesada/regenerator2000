@@ -5,11 +5,12 @@ use crate::state::{AppState, ExternalSpace, LabelKind, Location, RegionId};
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use std::cell::{Cell, RefCell};
 
 /// Navigation target behind a symbol row in [`GoToSymbolDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +46,14 @@ pub struct GoToSymbolDialog {
     /// Full sorted list of searchable symbols.
     pub all_symbols: Vec<SymbolEntry>,
     all_symbols_lower: Vec<String>,
+    all_symbols_addr_hex: Vec<String>,
     /// Subset of [`Self::all_symbols`] matching [`Self::input`].
     pub filtered_symbols: Vec<SymbolEntry>,
     /// Index of the currently highlighted entry in [`Self::filtered_symbols`].
     pub selected_index: usize,
+    dialog_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    list_state: RefCell<ListState>,
 }
 
 impl GoToSymbolDialog {
@@ -108,7 +113,9 @@ impl GoToSymbolDialog {
 
         let mut all_symbols = Vec::with_capacity(entries.len());
         let mut all_symbols_lower = Vec::with_capacity(entries.len());
+        let mut all_symbols_addr_hex = Vec::with_capacity(entries.len());
         for raw in entries {
+            all_symbols_addr_hex.push(format!("{:04x}", raw.entry.address));
             all_symbols.push(raw.entry);
             all_symbols_lower.push(raw.lower_name);
         }
@@ -118,25 +125,79 @@ impl GoToSymbolDialog {
             filtered_symbols: all_symbols.clone(),
             all_symbols,
             all_symbols_lower,
+            all_symbols_addr_hex,
             selected_index: 0,
+            dialog_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            list_state: RefCell::new(ListState::default()),
+        }
+    }
+
+    fn action_for_entry(entry: &SymbolEntry) -> AppAction {
+        match entry.target {
+            SymbolJumpTarget::Location(loc) => AppAction::JumpToLocation(loc),
+            SymbolJumpTarget::PreLabel(rid) => AppAction::JumpToPreLabel(rid),
+        }
+    }
+
+    fn next(&mut self) {
+        if !self.filtered_symbols.is_empty() {
+            self.selected_index = (self.selected_index + 1) % self.filtered_symbols.len();
+        }
+    }
+
+    fn previous(&mut self) {
+        if !self.filtered_symbols.is_empty() {
+            if self.selected_index == 0 {
+                self.selected_index = self.filtered_symbols.len() - 1;
+            } else {
+                self.selected_index -= 1;
+            }
         }
     }
 
     fn update_filter(&mut self) {
         let query = self.input.to_lowercase();
-        self.filtered_symbols = self
-            .all_symbols
+        if query.is_empty() {
+            self.filtered_symbols.clone_from(&self.all_symbols);
+            self.selected_index = 0;
+            return;
+        }
+
+        let addr_query = query
+            .trim()
+            .trim_start_matches('$')
+            .trim_start_matches("0x");
+
+        let mut ranked: Vec<(u8, usize)> = self
+            .all_symbols_lower
             .iter()
-            .zip(&self.all_symbols_lower)
-            .filter(|(_, lower_name)| lower_name.contains(&query))
-            .map(|(sym, _)| sym.clone())
+            .zip(&self.all_symbols_addr_hex)
+            .enumerate()
+            .filter_map(|(idx, (lower_name, addr_hex))| {
+                let addr_exact = !addr_query.is_empty() && addr_hex == addr_query;
+                let addr_prefix = !addr_query.is_empty() && addr_hex.starts_with(addr_query);
+                let addr_substring = !addr_query.is_empty() && addr_hex.contains(addr_query);
+
+                let tier = if lower_name == &query || addr_exact {
+                    0
+                } else if lower_name.starts_with(&query) || addr_prefix {
+                    1
+                } else if lower_name.contains(&query) || addr_substring {
+                    2
+                } else {
+                    return None;
+                };
+                Some((tier, idx))
+            })
             .collect();
 
-        if self.selected_index >= self.filtered_symbols.len() && !self.filtered_symbols.is_empty() {
-            self.selected_index = self.filtered_symbols.len() - 1;
-        } else if self.filtered_symbols.is_empty() {
-            self.selected_index = 0;
-        }
+        ranked.sort_unstable();
+        self.filtered_symbols = ranked
+            .into_iter()
+            .map(|(_, idx)| self.all_symbols[idx].clone())
+            .collect();
+        self.selected_index = 0;
     }
 }
 
@@ -145,8 +206,9 @@ impl Widget for GoToSymbolDialog {
         let theme = &ui_state.theme;
         let block = widget::create_dialog_block(" Go to Symbol ", theme);
 
-        let area = utils::centered_rect_adaptive(60, 60, 60, 12, area);
+        let area = utils::centered_rect_adaptive(60, 64, 60, 12, area);
         ui_state.active_dialog_area = area;
+        self.dialog_area.set(area);
 
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
@@ -182,6 +244,7 @@ impl Widget for GoToSymbolDialog {
         }
 
         if self.filtered_symbols.is_empty() {
+            self.list_area.set(Rect::default());
             let msg = if self.input.is_empty() {
                 "No symbols defined"
             } else {
@@ -205,6 +268,7 @@ impl Widget for GoToSymbolDialog {
                 .split(layout[1]);
             f.render_widget(empty, v_layout[1]);
         } else {
+            self.list_area.set(layout[1]);
             let items: Vec<ListItem> = self
                 .filtered_symbols
                 .iter()
@@ -228,13 +292,13 @@ impl Widget for GoToSymbolDialog {
                 .collect();
 
             let list = List::new(items).highlight_symbol(">> ");
-            let mut state = ListState::default();
+            let mut state = self.list_state.borrow_mut();
             state.select(Some(self.selected_index));
             f.render_stateful_widget(list, layout[1], &mut state);
         }
 
         let count_text = format!(
-            " {} of {} symbols │ ↑↓: select │ Enter: go │ Esc: close",
+            " {}/{} (name or $addr) │ ↑↓: select │ Enter: go │ Esc: close",
             self.filtered_symbols.len(),
             self.all_symbols.len()
         );
@@ -252,14 +316,34 @@ impl Widget for GoToSymbolDialog {
             KeyCode::Esc => WidgetResult::Close,
             KeyCode::Enter => {
                 if let Some(entry) = self.filtered_symbols.get(self.selected_index) {
-                    let action = match entry.target {
-                        SymbolJumpTarget::Location(loc) => AppAction::JumpToLocation(loc),
-                        SymbolJumpTarget::PreLabel(rid) => AppAction::JumpToPreLabel(rid),
-                    };
-                    WidgetResult::Action(action)
+                    WidgetResult::Action(Self::action_for_entry(entry))
                 } else {
                     WidgetResult::Close
                 }
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.input.clear();
+                self.update_filter();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+                let trimmed = self.input.trim_end_matches(|c: char| !c.is_alphanumeric());
+                let new_len = trimmed
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !c.is_alphanumeric())
+                    .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+                self.input.truncate(new_len);
+                self.update_filter();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => {
+                self.next();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
+                self.previous();
+                WidgetResult::Handled
             }
             KeyCode::Char(c)
                 if !key
@@ -276,17 +360,70 @@ impl Widget for GoToSymbolDialog {
                 WidgetResult::Handled
             }
             KeyCode::Down => {
-                if !self.filtered_symbols.is_empty() {
-                    self.selected_index = (self.selected_index + 1) % self.filtered_symbols.len();
-                }
+                self.next();
                 WidgetResult::Handled
             }
             KeyCode::Up => {
+                self.previous();
+                WidgetResult::Handled
+            }
+            KeyCode::PageDown => {
                 if !self.filtered_symbols.is_empty() {
-                    if self.selected_index == 0 {
-                        self.selected_index = self.filtered_symbols.len() - 1;
-                    } else {
-                        self.selected_index -= 1;
+                    self.selected_index =
+                        (self.selected_index + 10).min(self.filtered_symbols.len() - 1);
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::PageUp => {
+                self.selected_index = self.selected_index.saturating_sub(10);
+                WidgetResult::Handled
+            }
+            KeyCode::Home => {
+                self.selected_index = 0;
+                WidgetResult::Handled
+            }
+            KeyCode::End => {
+                if !self.filtered_symbols.is_empty() {
+                    self.selected_index = self.filtered_symbols.len() - 1;
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.previous();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.next();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let rel_row = usize::from(mouse.row.saturating_sub(list_area.y));
+                    let clicked_idx = self.list_state.borrow().offset().saturating_add(rel_row);
+                    if let Some(entry) = self.filtered_symbols.get(clicked_idx) {
+                        let action = Self::action_for_entry(entry);
+                        self.selected_index = clicked_idx;
+                        return WidgetResult::Action(action);
                     }
                 }
                 WidgetResult::Handled
@@ -447,5 +584,91 @@ mod tests {
             &mut ui_state,
         );
         assert!(dialog.input.is_empty());
+    }
+
+    #[test]
+    fn test_address_filter_prefix_ranking_and_mouse() {
+        let mut app = create_mock_app();
+        app.labels.insert(
+            Location::external_base(Addr(0xD020)),
+            vec![Label {
+                name: "VIC_BORDER_COLOR".to_string(),
+                kind: LabelKind::System,
+                label_type: LabelType::Predefined,
+            }],
+        );
+        app.labels.insert(
+            Location::external_base(Addr(0x3000)),
+            vec![Label {
+                name: "sub_loop_main".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::Subroutine,
+            }],
+        );
+        let mut dialog = GoToSymbolDialog::new(&app);
+        let mut ui_state = UIState::new(Theme::default());
+
+        // Hex address filtering (both bare and $-prefixed)
+        dialog.input = "d020".to_string();
+        dialog.update_filter();
+        assert_eq!(dialog.filtered_symbols.len(), 1);
+        assert_eq!(dialog.filtered_symbols[0].name, "VIC_BORDER_COLOR");
+
+        dialog.input = "$1000".to_string();
+        dialog.update_filter();
+        assert_eq!(dialog.filtered_symbols.len(), 1);
+        assert_eq!(dialog.filtered_symbols[0].name, "MainLoop");
+
+        // Prefix match ("MainLoop") ranks ahead of substring match ("sub_loop_main")
+        dialog.input = "main".to_string();
+        dialog.update_filter();
+        assert_eq!(dialog.filtered_symbols.len(), 2);
+        assert_eq!(dialog.filtered_symbols[0].name, "MainLoop");
+        assert_eq!(dialog.filtered_symbols[1].name, "sub_loop_main");
+
+        // Ctrl+U clears query
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            &mut app,
+            &mut ui_state,
+        );
+        assert!(dialog.input.is_empty());
+        assert_eq!(dialog.filtered_symbols.len(), 5);
+
+        // Render and click first item inside list_area
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app, &mut ui_state))
+            .expect("drawing GoToSymbolDialog should succeed");
+
+        let list_area = dialog.list_area.get();
+        let expected_action = GoToSymbolDialog::action_for_entry(&dialog.filtered_symbols[0]);
+        let click_res = dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: list_area.x + 1,
+                row: list_area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app,
+            &mut ui_state,
+        );
+        assert_eq!(click_res, WidgetResult::Action(expected_action));
+
+        // Clicking outside closes dialog
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
+        );
     }
 }
