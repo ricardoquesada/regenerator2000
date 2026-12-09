@@ -42,9 +42,6 @@ pub static REGISTRY: &[&PackerSpec] = &[
     &turbo_cruncher::SPEC,
 ];
 
-/// Alias for [`REGISTRY`] that exposes all registered [`PackerSpec`] entries in priority order.
-pub static PACKERS: &[&PackerSpec] = REGISTRY;
-
 /// Returns `true` if `spec` produces `packer_name` either as `spec.name`
 /// or as a variant display name from [`PackerSpec::resolve`].
 #[must_use]

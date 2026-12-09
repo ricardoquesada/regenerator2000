@@ -367,7 +367,7 @@ impl<'emu> EmulationState<'emu> {
             progress_callback,
             raw_data,
             load_addr,
-            registry::PACKERS,
+            registry::REGISTRY,
         )
     }
 

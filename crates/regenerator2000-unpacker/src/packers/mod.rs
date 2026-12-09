@@ -37,7 +37,7 @@ pub mod zx02;
 
 pub use info::PackerInfo;
 pub use registry::{
-    DetectedPacker, PACKERS, REGISTRY, detect, detect_all, detect_all_in_specs, detect_in_specs,
+    DetectedPacker, REGISTRY, detect, detect_all, detect_all_in_specs, detect_in_specs,
     detect_spec, detect_spec_in, find_entry_by_name,
 };
 pub use spec::{

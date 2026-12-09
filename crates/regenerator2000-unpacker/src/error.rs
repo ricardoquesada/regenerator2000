@@ -39,25 +39,4 @@ pub enum UnpackError {
         /// Detected execution entry point address.
         entry_point: u16,
     },
-
-    /// Indicates an unknown signature or an unsupported packer format.
-    #[error("Unsupported packer format signature: {0}")]
-    UnknownSignature(String),
-
-    /// Indicates a buffer underflow while reading the compressed stream.
-    #[error("Decompression buffer underflow at offset ${0:04X}")]
-    BufferUnderflow(usize),
-
-    /// Indicates a corrupt payload header in the packed binary.
-    #[error("Corrupt depacker payload header")]
-    CorruptHeader,
-
-    /// Indicates that unpacked output overlaps a reserved address range.
-    #[error("Destination memory collision at range ${start:04X}-${end:04X}")]
-    MemoryCollision {
-        /// First address of the collision range.
-        start: u16,
-        /// Last address of the collision range.
-        end: u16,
-    },
 }
