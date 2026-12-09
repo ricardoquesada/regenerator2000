@@ -374,6 +374,12 @@ impl AddrRange {
         usize::from(self.end - self.start) + 1
     }
 
+    /// Returns `false` because every [`AddrRange`] covers at least one byte.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        false
+    }
+
     /// Returns `true` if `other` lies completely inside `self`.
     #[must_use]
     pub fn contains_range(self, other: Self) -> bool {

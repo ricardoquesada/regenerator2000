@@ -17,12 +17,13 @@
 
 mod check;
 mod cli;
-mod corpus;
 mod markdown;
 mod observation;
 mod record;
 mod unp64;
 mod update;
+
+pub(crate) use regenerator2000_unpacker_corpus::corpus;
 
 #[cfg(test)]
 mod tests;

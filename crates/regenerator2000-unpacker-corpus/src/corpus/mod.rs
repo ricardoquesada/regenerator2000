@@ -46,10 +46,6 @@
 //! [`Baseline::load`], and [`DirFixtures`] access the file system, so unit
 //! tests run in memory.
 
-// Both the `unpacker_compare_all` binary and the `unpack_corpus` integration
-// test compile this module and use different subsets of its items.
-#![allow(dead_code)]
-
 mod baseline;
 mod classify;
 mod constants;
@@ -70,48 +66,30 @@ mod verdict;
 #[cfg(test)]
 mod tests;
 
-// Each including crate uses a subset of this public surface. Allow
-// `unused_imports` on this re-export statement only so stray imports inside
-// submodules still fail the build.
-#[allow(unused_imports)]
 pub use self::baseline::{
     Baseline, BaselineDiff, BaselineField, BaselineOutcome, BaselineRow, BaselineUnpacked,
 };
-#[allow(unused_imports)]
 pub use self::classify::{Divergence, Unp64Observation, classify};
-#[allow(unused_imports)]
 pub use self::constants::{
     BASELINE_FILE, DEFAULT_MAX_INSTRUCTIONS, FIXTURE_DIR, INITIAL_REVIEW_MARKER, MANIFEST_FILE,
     PRG_HEADER_LEN, UNP64_TOP_PAGE,
 };
-#[allow(unused_imports)]
 pub use self::error::CorpusError;
-#[allow(unused_imports)]
 pub use self::filter::CorpusFilter;
-#[allow(unused_imports)]
 pub use self::fixtures::{DirFixtures, FixtureResolver};
-#[allow(unused_imports)]
 pub use self::io::write_file_atomically;
-#[allow(unused_imports)]
 pub use self::kinds::{DivergenceKind, ExpectedFailReason, Field, FieldSet};
-#[allow(unused_imports)]
 pub use self::manifest::{
     AcceptedDivergence, Case, Corpus, Group, Overlap, ReviewState, Unp64Failed, Unp64Record,
     Unp64Saved,
 };
-#[allow(unused_imports)]
 pub use self::oracle::{Evaluator, GroundTruth};
-#[allow(unused_imports)]
 pub use self::report::{render_action_items, render_failure_table};
-#[allow(unused_imports)]
 pub use self::result::{CaseResult, R2000Error, UnpackedImage, unpack_error_variant};
-#[allow(unused_imports)]
 pub use self::runner::{Schedule, run_case, run_cases, unpack_config_for};
-#[allow(unused_imports)]
 pub use self::values::{
     AddrRange, Fnv64, HexAddr, Unp64Entry, ValueFormatError, fnv1a64, hash_window,
 };
-#[allow(unused_imports)]
 pub use self::verdict::{
     CaseFailure, CaseReport, ConsensusProperty, CorpusOutcome, FailureReason, Oracle, ReportNote,
     Subject,

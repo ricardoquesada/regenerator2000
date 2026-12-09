@@ -96,7 +96,7 @@ impl<'corpus> Evaluator<'corpus> {
     /// # Errors
     ///
     /// Returns all [`CorpusError`] values from reading or decoding the group
-    /// originals, sorted by [`CorpusError::sort_key`].
+    /// originals in deterministic sort order.
     pub fn new(
         corpus: &'corpus Corpus,
         fixtures: &dyn FixtureResolver,

@@ -71,7 +71,7 @@ pub fn run_case(case: &Case, fixtures: &dyn FixtureResolver) -> Result<CaseResul
 ///
 /// # Errors
 ///
-/// Returns all fixture errors sorted by [`CorpusError::sort_key`] if any
+/// Returns all fixture errors in deterministic sort order if any
 /// fixture fails to load.
 pub fn run_cases(
     cases: &[&Case],

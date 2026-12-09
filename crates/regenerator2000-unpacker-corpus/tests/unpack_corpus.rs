@@ -7,7 +7,7 @@
 //! It also compares every observable output with `tests/6502/unpack_baseline.toml`.
 //!
 //! The test collects all failures and reports them together.
-//! It shares the `corpus` module with `unpacker_compare_all` via `#[path]`.
+//! It imports the shared `corpus` module from the `regenerator2000_unpacker_corpus` library crate.
 //!
 //! Environment variables:
 //!
@@ -17,9 +17,6 @@
 //!   The harness rejects this variable when `CORPUS_FILTER` is active so a partial run never drops unselected rows.
 //! * `UNPACK_CORPUS_TIME_LIMIT_SECS` overrides the wall-clock limit of the full parallel run.
 
-#[path = "../src/bin/unpacker_compare_all/corpus/mod.rs"]
-mod corpus;
-
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -27,11 +24,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use regenerator2000_unpacker::packers::registry;
-
-use corpus::{
-    BASELINE_FILE, Baseline, BaselineOutcome, Case, CaseResult, Corpus, CorpusFilter, DirFixtures,
-    DivergenceKind, Evaluator, ExpectedFailReason, FIXTURE_DIR, Field, INITIAL_REVIEW_MARKER,
-    MANIFEST_FILE, ReviewState, Schedule, render_action_items, render_failure_table, run_cases,
+use regenerator2000_unpacker_corpus::corpus::{
+    self, BASELINE_FILE, Baseline, BaselineOutcome, Case, CaseResult, Corpus, CorpusFilter,
+    DirFixtures, DivergenceKind, Evaluator, ExpectedFailReason, FIXTURE_DIR, Field,
+    INITIAL_REVIEW_MARKER, MANIFEST_FILE, ReviewState, Schedule, render_action_items,
+    render_failure_table, run_cases,
 };
 
 /// Environment variable that selects a subset of cases.
