@@ -13,12 +13,6 @@ use tokio::sync::oneshot;
 /// Default local TCP port used by the HTTP/SSE MCP server.
 pub const DEFAULT_MCP_PORT: u16 = 3000;
 
-/// Spawns the MCP HTTP server thread on [`DEFAULT_MCP_PORT`] and returns a shutdown sender handle.
-#[must_use]
-pub fn spawn_mcp_server_thread(event_tx: &Sender<AppEvent>) -> Option<oneshot::Sender<()>> {
-    spawn_mcp_server_thread_on_port(event_tx, DEFAULT_MCP_PORT)
-}
-
 /// Spawns the MCP HTTP server thread on `port` and returns a shutdown sender handle.
 ///
 /// The background thread binds `127.0.0.1:{port}` before it emits [`AppEvent::McpServerStarted`].
