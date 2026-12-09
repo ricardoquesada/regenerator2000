@@ -29,6 +29,9 @@ use std::path::PathBuf;
 /// [`migrate_v1_to_v2`]).
 pub const PROJECT_FORMAT_VERSION: u32 = 2;
 
+/// Maximum permitted uncompressed size (`16 MiB`) when loading `raw_data_base64` from a project file.
+pub const MAX_PROJECT_RAW_DATA_BYTES: usize = 16 * 1024 * 1024;
+
 fn default_project_version() -> u32 {
     PROJECT_FORMAT_VERSION
 }
@@ -662,12 +665,19 @@ pub fn encode_raw_data_to_base64(data: &[u8]) -> anyhow::Result<String> {
 /// Decode a base64 string to raw byte data.
 ///
 /// # Errors
-/// Returns an error if decoding or decompression fails.
+/// Returns an error if decoding or decompression fails, or if the decompressed payload exceeds
+/// [`MAX_PROJECT_RAW_DATA_BYTES`].
 pub fn decode_raw_data_from_base64(data: &str) -> anyhow::Result<Vec<u8>> {
     let decoded_compressed = general_purpose::STANDARD.decode(data)?;
-    let mut decoder = GzDecoder::new(&decoded_compressed[..]);
+    let decoder = GzDecoder::new(&decoded_compressed[..]);
+    let mut limited = decoder.take((MAX_PROJECT_RAW_DATA_BYTES as u64) + 1);
     let mut raw_data = Vec::new();
-    decoder.read_to_end(&mut raw_data)?;
+    limited.read_to_end(&mut raw_data)?;
+    if raw_data.len() > MAX_PROJECT_RAW_DATA_BYTES {
+        anyhow::bail!(
+            "Decompressed project raw data exceeds maximum allowed size of {MAX_PROJECT_RAW_DATA_BYTES} bytes"
+        );
+    }
     Ok(raw_data)
 }
 
@@ -1358,6 +1368,19 @@ mod serialization_tests {
         assert_eq!(
             with_backup.format_saved_message("demo.regen2000proj"),
             "Saved: demo.regen2000proj (v1 backup: demo.regen2000proj.v1.bak)"
+        );
+    }
+
+    #[test]
+    fn test_decode_raw_data_rejects_oversized_gzip_bomb() {
+        let oversized = vec![0u8; MAX_PROJECT_RAW_DATA_BYTES + 1024];
+        let encoded =
+            encode_raw_data_to_base64(&oversized).expect("compress oversized test buffer");
+        let err = decode_raw_data_from_base64(&encoded)
+            .expect_err("oversized decompressed payload must be rejected");
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "unexpected error: {err}"
         );
     }
 }
