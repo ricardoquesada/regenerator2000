@@ -5,7 +5,6 @@
 //! Tools include `r2000_set_symbolic_offset`, Tier 2 expressions in `r2000_set_label_name`, and
 //! signed displacements in `r2000_set_immediate_format`.
 
-use crate::analyzer;
 use crate::commands::Command;
 use crate::cpu::AddressingMode;
 use crate::disassembler::symbols;
@@ -340,8 +339,7 @@ fn disassemble_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mcp
         ));
     };
 
-    let ranges = analyzer::flow_analyze_from_offset(app_state, start_off);
-    if ranges.is_empty() {
+    if app_state.flow_disassemble_from_offset(start_off) == 0 {
         return Ok(json!({
             "content": [{
                 "type": "text",
@@ -350,35 +348,11 @@ fn disassemble_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mcp
         }));
     }
 
-    let old_labels = app_state.labels.clone();
-    let old_cross_refs = app_state.cross_refs.clone();
-    let max_len = app_state.block_types.len();
-    let mut commands = Vec::with_capacity(ranges.len());
-
-    for range in ranges {
-        let end = range.end.min(max_len);
-        if let Some(slice) = app_state.block_types.get_mut(range.start..end) {
-            let old_types = slice.to_vec();
-            slice.fill(BlockType::Code);
-            commands.push(Command::SetBlockType {
-                range,
-                new_type: BlockType::Code,
-                old_types,
-            });
-        }
-    }
-
-    let outcome = app_state.perform_analysis();
-    let msg = outcome.status_message;
-    let analysis_cmd = Command::SetAnalysisData {
-        labels: app_state.labels.clone(),
-        cross_refs: app_state.cross_refs.clone(),
-        old_labels,
-        old_cross_refs,
+    let msg = if app_state.settings.auto_analyze {
+        "Analysis Complete"
+    } else {
+        "Auto-analysis disabled"
     };
-    let batch = Command::Batch(commands);
-    app_state.push_command(Command::Batch(vec![analysis_cmd, batch]));
-
     let target_desc = resolved.display_label();
     Ok(json!({
         "content": [{

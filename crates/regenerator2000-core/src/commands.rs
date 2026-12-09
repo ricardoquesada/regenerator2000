@@ -352,10 +352,6 @@ impl Command {
 
                 if start < end {
                     state.block_types[start..end].fill(*new_type);
-
-                    let result = analyzer::analyze(state);
-                    state.labels = result.labels;
-                    state.cross_refs = result.cross_refs;
                 }
             }
             Command::SetLabel {
@@ -450,9 +446,11 @@ impl Command {
                     state.user_excluded_addresses.remove(location);
                 }
                 state.load_system_assets();
-                let result = analyzer::analyze(state);
-                state.labels = result.labels;
-                state.cross_refs = result.cross_refs;
+                if state.settings.auto_analyze {
+                    let result = analyzer::analyze(state);
+                    state.labels = result.labels;
+                    state.cross_refs = result.cross_refs;
+                }
                 state.disassemble();
             }
             Command::UpdateUserExcludedAddresses { added, removed } => {
@@ -568,10 +566,6 @@ impl Command {
                     {
                         *slot = *old_type;
                     }
-
-                    let result = analyzer::analyze(state);
-                    state.labels = result.labels;
-                    state.cross_refs = result.cross_refs;
                 }
             }
             Command::SetLabel {
@@ -796,6 +790,9 @@ fn sync_region_pre_label_in_labels(state: &mut AppState, region: &AddressRegion)
     }
 }
 
+/// Default maximum number of commands retained in [`UndoStack`].
+pub const DEFAULT_MAX_UNDO_DEPTH: usize = 500;
+
 /// Manages the command history buffer and tracks the current undo/redo cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoStack {
@@ -803,6 +800,8 @@ pub struct UndoStack {
     commands: Vec<Command>,
     /// Index of the next command to redo (`0..=commands.len()`).
     pointer: usize,
+    /// Maximum number of commands retained in the stack.
+    max_depth: usize,
 }
 
 impl Default for UndoStack {
@@ -812,22 +811,41 @@ impl Default for UndoStack {
 }
 
 impl UndoStack {
-    /// Creates an empty [`UndoStack`].
+    /// Creates an empty [`UndoStack`] capped at [`DEFAULT_MAX_UNDO_DEPTH`].
     #[must_use]
     pub fn new() -> Self {
+        Self::with_max_depth(DEFAULT_MAX_UNDO_DEPTH)
+    }
+
+    /// Creates an empty [`UndoStack`] capped at `max_depth` commands (clamped to at least `1`).
+    #[must_use]
+    pub fn with_max_depth(max_depth: usize) -> Self {
         Self {
             commands: Vec::new(),
             pointer: 0,
+            max_depth: max_depth.max(1),
         }
     }
 
-    /// Appends `command` to the stack and discards any undone commands after `pointer`.
-    pub fn push(&mut self, command: Command) {
+    /// Appends `command` to the stack, discards any undone commands after `pointer`,
+    /// and evicts oldest entries if the stack exceeds `max_depth`.
+    ///
+    /// Returns the number of oldest commands evicted from the front.
+    pub fn push(&mut self, command: Command) -> usize {
         if self.pointer < self.commands.len() {
             self.commands.truncate(self.pointer);
         }
         self.commands.push(command);
         self.pointer += 1;
+
+        if self.commands.len() > self.max_depth {
+            let evicted = self.commands.len() - self.max_depth;
+            self.commands.drain(..evicted);
+            self.pointer = self.pointer.saturating_sub(evicted);
+            evicted
+        } else {
+            0
+        }
     }
 
     /// Reverts the most recent applied command and refreshes the disassembly.
@@ -1037,14 +1055,11 @@ mod tests {
             old_types,
         };
 
-        command.apply(&mut app_state);
-        app_state.undo_stack.push(command);
+        app_state.apply_block_command_with_analysis(command);
 
         assert!(!app_state.labels.contains_key(&target_loc));
 
-        let mut stack = mem::take(&mut app_state.undo_stack);
-        stack.undo(&mut app_state);
-        app_state.undo_stack = stack;
+        app_state.undo_last_command();
 
         assert!(app_state.labels.contains_key(&target_loc));
         assert_eq!(
@@ -1582,5 +1597,24 @@ mod tests {
             Command::Batch(vec![single_byte, multi_byte]).description(),
             "Set Code (1 byte) (+1 more)"
         );
+    }
+
+    #[test]
+    fn test_undo_stack_with_max_depth_evicts_oldest() {
+        let mut stack = UndoStack::with_max_depth(3);
+        let cmd = |offset: usize| Command::ToggleSplitter {
+            location: Location::Offset(offset),
+        };
+
+        assert_eq!(stack.push(cmd(0)), 0);
+        assert_eq!(stack.push(cmd(1)), 0);
+        assert_eq!(stack.push(cmd(2)), 0);
+        assert_eq!(stack.pointer(), 3);
+        assert_eq!(stack.active_commands().len(), 3);
+
+        // 4th push evicts the oldest command (offset 0) and keeps depth at 3.
+        assert_eq!(stack.push(cmd(3)), 1);
+        assert_eq!(stack.pointer(), 3);
+        assert_eq!(stack.active_commands(), &[cmd(1), cmd(2), cmd(3)]);
     }
 }

@@ -508,20 +508,62 @@ impl AppState {
         outcome
     }
 
-    /// Applies `block_cmd`, records the pre-command analysis snapshot for undo, rebuilds the
-    /// disassembly, and pushes one atomic [`Command::Batch`] onto [`Self::undo_stack`].
+    /// Applies `block_cmd`, runs a single static analysis pass when `auto_analyze` is enabled,
+    /// rebuilds the disassembly, and pushes one atomic command onto [`Self::undo_stack`].
     pub fn apply_block_command_with_analysis(&mut self, block_cmd: Command) {
-        let old_labels = self.labels.clone();
-        let old_cross_refs = self.cross_refs.clone();
-        block_cmd.apply(self);
-        let analysis_cmd = Command::SetAnalysisData {
-            labels: self.labels.clone(),
-            cross_refs: self.cross_refs.clone(),
-            old_labels,
-            old_cross_refs,
-        };
-        self.disassemble();
-        self.push_command(Command::Batch(vec![analysis_cmd, block_cmd]));
+        if self.settings.auto_analyze {
+            let old_labels = self.labels.clone();
+            let old_cross_refs = self.cross_refs.clone();
+            block_cmd.apply(self);
+
+            #[cfg(test)]
+            ANALYSIS_PASS_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+
+            let result = analyzer::analyze(self);
+            self.labels = result.labels;
+            self.cross_refs = result.cross_refs;
+
+            let analysis_cmd = Command::SetAnalysisData {
+                labels: self.labels.clone(),
+                cross_refs: self.cross_refs.clone(),
+                old_labels,
+                old_cross_refs,
+            };
+            self.disassemble();
+            self.push_command(Command::Batch(vec![block_cmd, analysis_cmd]));
+        } else {
+            block_cmd.apply(self);
+            self.disassemble();
+            self.push_command(block_cmd);
+        }
+    }
+
+    /// Runs reachability flow analysis from `start_offset`, marks discovered ranges as
+    /// [`BlockType::Code`], and applies them in a single batched undoable command.
+    ///
+    /// Returns the number of non-empty block ranges applied (`0` when no new code was found).
+    pub fn flow_disassemble_from_offset(&mut self, start_offset: usize) -> usize {
+        let ranges = analyzer::flow_analyze_from_offset(self, start_offset);
+        let max_len = self.block_types.len();
+        let mut commands = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let end = range.end.min(max_len);
+            if range.start < end
+                && let Some(slice) = self.block_types.get(range.start..end)
+            {
+                let old_types = slice.to_vec();
+                commands.push(Command::SetBlockType {
+                    range: range.start..end,
+                    new_type: BlockType::Code,
+                    old_types,
+                });
+            }
+        }
+        let count = commands.len();
+        if count > 0 {
+            self.apply_block_command_with_analysis(Command::Batch(commands));
+        }
+        count
     }
 
     /// Validates and builds an undoable [`Command`] creating a lexical scope over `start_off..=end_off`.
@@ -1284,16 +1326,23 @@ impl AppState {
 
     /// Pushes an applied [`Command`] onto [`AppState::undo_stack`].
     ///
-    /// Invalidates [`AppState::last_saved_pointer`] if the undo history was rewound past the saved state.
+    /// Invalidates [`AppState::last_saved_pointer`] if the undo history was rewound past or
+    /// evicted beyond the saved state.
     pub fn push_command(&mut self, command: Command) {
         if self.undo_stack.pointer() < self.last_saved_pointer {
             self.last_saved_pointer = usize::MAX;
         }
-        self.undo_stack.push(command);
+        let evicted = self.undo_stack.push(command);
+        if evicted > 0 && self.last_saved_pointer != usize::MAX {
+            self.last_saved_pointer = self
+                .last_saved_pointer
+                .checked_sub(evicted)
+                .unwrap_or(usize::MAX);
+        }
     }
 
     /// Normalizes and checks a plain [`LabelKind::User`] identifier at `location`.
-    fn normalize_and_validate_plain_user_label_at<'a>(
+    pub(super) fn normalize_and_validate_plain_user_label_at<'a>(
         &self,
         location: Location,
         name: &'a str,
@@ -8892,6 +8941,154 @@ mod tests {
         assert!(
             state.is_dirty(),
             "changing bytes_per_line after save must mark state dirty"
+        );
+    }
+
+    #[test]
+    fn test_apply_block_command_respects_auto_analyze_false() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        // JMP $1005, NOP, NOP, NOP
+        state.raw_data = vec![0x4C, 0x05, 0x10, 0xEA, 0xEA, 0xEA];
+        state.block_types = vec![BlockType::Code; 6];
+        state.settings.auto_analyze = false;
+        state.labels.clear();
+        state.cross_refs.clear();
+
+        let cmd = Command::SetBlockType {
+            range: 3..4,
+            new_type: BlockType::DataByte,
+            old_types: vec![BlockType::Code],
+        };
+        state.apply_block_command_with_analysis(cmd);
+        assert!(
+            state.labels.is_empty(),
+            "auto_analyze = false must not generate auto-labels on apply"
+        );
+        assert!(
+            state.cross_refs.is_empty(),
+            "auto_analyze = false must not generate xrefs on apply"
+        );
+
+        state.undo_last_command();
+        assert_eq!(state.block_types[3], BlockType::Code);
+        assert!(
+            state.labels.is_empty() && state.cross_refs.is_empty(),
+            "auto_analyze = false must not generate auto-labels or xrefs on undo"
+        );
+
+        state.redo_last_command();
+        assert_eq!(state.block_types[3], BlockType::DataByte);
+        assert!(
+            state.labels.is_empty() && state.cross_refs.is_empty(),
+            "auto_analyze = false must not generate auto-labels or xrefs on redo"
+        );
+    }
+
+    #[test]
+    fn test_push_command_eviction_keeps_is_dirty_accurate() {
+        let mut state = AppState::new();
+        state.undo_stack = UndoStack::with_max_depth(3);
+        let cmd = |offset: usize| Command::ToggleSplitter {
+            location: Location::Offset(offset),
+        };
+
+        // Push 1 command and save -> last_saved_pointer = 1.
+        let c0 = cmd(0);
+        c0.apply(&mut state);
+        state.push_command(c0);
+        state.mark_clean();
+        assert!(!state.is_dirty());
+
+        // Push 2 more -> depth 3, last_saved_pointer still 1.
+        for off in [1, 2] {
+            let c = cmd(off);
+            c.apply(&mut state);
+            state.push_command(c);
+        }
+        assert!(state.is_dirty());
+        assert_eq!(state.last_saved_pointer, 1);
+
+        // Push 4th -> 1 evicted, last_saved_pointer shifts from 1 to 0.
+        let c3 = cmd(3);
+        c3.apply(&mut state);
+        state.push_command(c3);
+        assert_eq!(state.last_saved_pointer, 0);
+        assert!(state.is_dirty());
+
+        // Push 5th -> 1 evicted, last_saved_pointer shifts past 0 -> usize::MAX.
+        let c4 = cmd(4);
+        c4.apply(&mut state);
+        state.push_command(c4);
+        assert_eq!(state.last_saved_pointer, usize::MAX);
+        assert!(state.is_dirty());
+
+        // Undoing all remaining commands still reports dirty because saved state was evicted.
+        while state.undo_stack.can_undo() {
+            state.undo_last_command();
+        }
+        assert!(
+            state.is_dirty(),
+            "is_dirty() must stay true after saved state is evicted past 0"
+        );
+    }
+
+    #[test]
+    fn test_flow_disassemble_from_offset_analyzes_once_and_zero_on_undo_redo() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        // $1000: JSR $1006, RTS; $1004-$1005: $00 $00 (data gap); $1006: NOP, RTS
+        state.raw_data = vec![0x20, 0x06, 0x10, 0x60, 0x00, 0x00, 0xEA, 0x60];
+        state.block_types = vec![BlockType::Undefined; 8];
+        state.settings.auto_analyze = true;
+
+        AppState::reset_analysis_pass_count();
+        let applied = state.flow_disassemble_from_offset(0);
+        assert!(
+            applied >= 2,
+            "disjoint code ranges ($1000..$1004 and $1006..$1008) should apply >= 2 ranges, got {applied}"
+        );
+        assert_eq!(
+            AppState::analysis_pass_count(),
+            1,
+            "flow_disassemble_from_offset must run analyzer::analyze at most once"
+        );
+        assert!(
+            state.labels.contains_key(&Location::Offset(6)),
+            "JSR $1006 must produce label at $1006"
+        );
+
+        AppState::reset_analysis_pass_count();
+        state.undo_last_command();
+        assert_eq!(
+            AppState::analysis_pass_count(),
+            0,
+            "undoing batched flow disassembly must run 0 analysis passes"
+        );
+        assert!(
+            state
+                .block_types
+                .iter()
+                .all(|&bt| bt == BlockType::Undefined),
+            "undo must restore all blocks to Undefined"
+        );
+        assert!(
+            !state.labels.contains_key(&Location::Offset(6)),
+            "undo must restore pre-disassembly labels"
+        );
+
+        AppState::reset_analysis_pass_count();
+        state.redo_last_command();
+        assert_eq!(
+            AppState::analysis_pass_count(),
+            0,
+            "redoing batched flow disassembly must run 0 analysis passes"
+        );
+        assert_eq!(state.block_types[0], BlockType::Code);
+        assert_eq!(state.block_types[6], BlockType::Code);
+        assert!(
+            state.labels.contains_key(&Location::Offset(6)),
+            "redo must restore auto-generated label at $1006"
         );
     }
 }

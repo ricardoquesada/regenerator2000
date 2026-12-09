@@ -8,6 +8,7 @@ use super::address_map::{ExternalSpace, Location};
 use super::app_state::{AppState, BlockItem};
 use super::project::{self, Block};
 use super::types::{Addr, AddrSpan, BlockType, ExternalXRefs, LabelType, OffsetSpan};
+use crate::analyzer;
 use crate::commands::Command;
 use crate::disassembler::context;
 use crate::disassembler::formatter::Formatter;
@@ -165,6 +166,11 @@ impl AppState {
                 };
 
                 command.apply(self);
+                if self.settings.auto_analyze {
+                    let result = analyzer::analyze(self);
+                    self.labels = result.labels;
+                    self.cross_refs = result.cross_refs;
+                }
                 self.disassemble();
                 return Some(command);
             }

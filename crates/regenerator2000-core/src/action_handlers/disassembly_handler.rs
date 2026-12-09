@@ -2,7 +2,6 @@
 //! comments, scopes, immediate operand packing, bookmarks, and auto-analysis.
 
 use super::{ActionContext, CoreError, DomainActionHandler};
-use crate::analyzer;
 use crate::assets;
 use crate::commands::Command;
 use crate::cpu::AddressingMode;
@@ -2712,25 +2711,11 @@ impl DomainActionHandler for DisassemblyActionHandler {
                     return Ok(true);
                 }
                 let addr = line.address;
-                let ranges = analyzer::flow_analyze_from_offset(ctx.state, start_offset);
-                let mut commands = Vec::new();
-                for range in ranges {
-                    let Some(slice) = ctx.state.block_types.get(range.start..range.end) else {
-                        continue;
-                    };
-                    let old_types = slice.to_vec();
-                    commands.push(Command::SetBlockType {
-                        range,
-                        new_type: BlockType::Code,
-                        old_types,
-                    });
-                }
-                if !commands.is_empty() {
-                    let batch = Command::Batch(commands);
-                    ctx.preserve_cursor(|c| {
-                        c.state.apply_block_command_with_analysis(batch);
-                    });
-
+                let mut applied_count = 0;
+                ctx.preserve_cursor(|c| {
+                    applied_count = c.state.flow_disassemble_from_offset(start_offset);
+                });
+                if applied_count > 0 {
                     ctx.events.push(CoreEvent::StatusMessage(format!(
                         "Flow analyzed from ${:04X}",
                         addr.0
