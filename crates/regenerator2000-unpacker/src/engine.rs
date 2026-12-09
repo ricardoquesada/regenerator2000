@@ -327,7 +327,7 @@ struct EmulationState<'emu> {
     basic_start: u16,
     load_addr: u16,
     data_len: usize,
-    load_end: u16,
+    load_end: usize,
     ret_addr: u16,
     traps: &'static RomTrapTable,
     snapshot: Vec<u8>,
@@ -374,11 +374,13 @@ impl<'emu> EmulationState<'emu> {
     /// Initializes [`EmulationState`] using the provided `specs` registry slice.
     ///
     /// Strictly enforces the pre-emulation initialization order:
-    /// 1. `init_zero_page(&mut memory, ...)`
-    /// 2. `registry::detect_spec_in(specs, &LoadedImage::new(&memory.mem, load_addr, load_end, system))`
-    /// 3. Entry resolution (`config.forced_entry` > `spec.forced_entry` > `find_sys_address`)
-    /// 4. Apply `sig_match.resolved.patches` to `memory.mem`
-    /// 5. `let snapshot = memory.mem.clone();`
+    /// 1. `init_power_on_memory(&mut memory)`
+    /// 2. Copy `raw_data` into `memory.mem[load_addr..load_addr + data_len]`
+    /// 3. `init_post_load_zero_page(&mut memory, load_addr, data_len, basic_start)`
+    /// 4. `registry::detect_spec_in(specs, &LoadedImage::new(&memory.mem, load_addr, load_end as u16, system))`
+    /// 5. Entry resolution (`config.forced_entry` > `spec.forced_entry` > `find_sys_address`)
+    /// 6. Apply `sig_match.resolved.patches` to `memory.mem`
+    /// 7. `let snapshot = memory.mem.clone();`
     fn new_with_specs(
         config: &'emu UnpackConfig,
         progress_callback: Option<&'emu dyn Fn(u64)>,
@@ -413,7 +415,11 @@ impl<'emu> EmulationState<'emu> {
         // Set up memory
         let mut memory = C64Bus::new(system, basic_rom, kernal_rom, char_rom);
 
-        // Load binary into memory at load_addr
+        // 1. Initialize power-on zero page, IRQ vector, and screen RAM before loading
+        //    so any loaded program bytes overlapping screen RAM or system areas survive.
+        init_power_on_memory(&mut memory);
+
+        // 2. Load binary into memory at load_addr
         let data_len = raw_data
             .len()
             .min(ADDRESS_SPACE_SIZE - usize::from(load_addr));
@@ -421,19 +427,18 @@ impl<'emu> EmulationState<'emu> {
             memory.mem[usize::from(load_addr) + i] = byte;
         }
 
-        // 1. Initialize zero-page and system area before detection so `Anchor::BasicStart`
-        //    and spec resolvers see initialized zero-page pointers.
-        init_zero_page(&mut memory, load_addr, data_len as u16, basic_start);
+        // 3. Initialize post-load BASIC zero-page pointers and sync C64 banking masks
+        //    before detection so `Anchor::BasicStart` and spec resolvers see valid pointers.
+        init_post_load_zero_page(&mut memory, load_addr, data_len, basic_start);
 
         let ret_addr = config
             .forced_ret_addr
             .unwrap_or_else(|| load_addr.min(system.ram_start()));
-        // Note: `load_end` wraps to `$0000` when `load_addr + data_len == 0x1_0000`.
-        let load_end = load_addr.wrapping_add(data_len as u16);
+        let load_end = usize::from(load_addr) + data_len;
 
-        // 2. Detect packer spec against the zero-page-initialized image.
+        // 4. Detect packer spec against the zero-page-initialized image.
         let detected = {
-            let image = LoadedImage::new(&memory.mem, load_addr, load_end, system);
+            let image = LoadedImage::new(&memory.mem, load_addr, load_end as u16, system);
             registry::detect_spec_in(specs, &image).map(|detected| {
                 let info = PackerInfo::resolve(&image, &detected.sig_match);
                 let spec_forced_entry = detected
@@ -747,7 +752,7 @@ impl<'emu> EmulationState<'emu> {
         if known_entry.is_none()
             && !exact_return
             && pc >= self.cpu.memory.ram_start
-            && (pc < self.load_addr || pc >= self.load_end)
+            && (pc_idx < usize::from(self.load_addr) || pc_idx >= self.load_end)
             && self.cpu.memory.written[pc_idx]
         {
             return Step::Done(ExitReason::LeftLoadedRegion { pc });
@@ -901,8 +906,7 @@ impl<'emu> EmulationState<'emu> {
 // System & zero-page initialization helpers
 // ---------------------------------------------------------------------------
 
-fn init_zero_page(mem: &mut C64Bus, load_addr: u16, data_len: u16, basic_start: u16) {
-    let end_addr = load_addr.wrapping_add(data_len);
+fn init_power_on_memory(mem: &mut C64Bus) {
     let system = mem.system;
 
     if system.is_c64() {
@@ -911,39 +915,6 @@ fn init_zero_page(mem: &mut C64Bus, load_addr: u16, data_len: u16, basic_start: 
         mem.mem[0x00] = 0x2F;
         mem.mem[0x01] = 0x37;
     }
-
-    // Set BASIC text start from `basic_start`.
-    mem.mem[0x2B] = (basic_start & 0xFF) as u8;
-    mem.mem[0x2C] = (basic_start >> 8) as u8;
-
-    // Variables start = end of loaded data
-    mem.mem[0x2D] = (end_addr & 0xFF) as u8;
-    mem.mem[0x2E] = (end_addr >> 8) as u8;
-
-    // Array start = same
-    mem.mem[0x2F] = (end_addr & 0xFF) as u8;
-    mem.mem[0x30] = (end_addr >> 8) as u8;
-
-    // String start = same
-    mem.mem[0x31] = (end_addr & 0xFF) as u8;
-    mem.mem[0x32] = (end_addr >> 8) as u8;
-
-    // BASIC end (top of memory for strings)
-    if system.is_c64() {
-        let ram_start = system.ram_start();
-        mem.mem[0x37] = (ram_start & 0xFF) as u8;
-        mem.mem[0x38] = (ram_start >> 8) as u8;
-    }
-
-    // First BASIC line number (read from loaded data)
-    if data_len >= 4 {
-        mem.mem[0x39] = mem.mem[basic_start as usize + 2];
-        mem.mem[0x3A] = mem.mem[basic_start as usize + 3];
-    }
-
-    // End of program
-    mem.mem[0xAE] = (end_addr & 0xFF) as u8;
-    mem.mem[0xAF] = (end_addr >> 8) as u8;
 
     if let Some(irq) = system.default_irq() {
         mem.mem[irq.vector_addr as usize] = (irq.handler_addr & 0xFF) as u8;
@@ -954,6 +925,45 @@ fn init_zero_page(mem: &mut C64Bus, load_addr: u16, data_len: u16, basic_start: 
         for addr in screen_range {
             mem.mem[addr as usize] = SCREEN_CODE_SPACE;
         }
+    }
+
+    // BASIC end (top of memory for strings)
+    if system.is_c64() {
+        let ram_start = system.ram_start();
+        mem.mem[0x37] = (ram_start & 0xFF) as u8;
+        mem.mem[0x38] = (ram_start >> 8) as u8;
+    }
+}
+
+fn init_post_load_zero_page(mem: &mut C64Bus, load_addr: u16, data_len: usize, basic_start: u16) {
+    if load_addr >= 0x0100 {
+        let end_addr = load_addr.wrapping_add(data_len as u16);
+
+        // Set BASIC text start from `basic_start`.
+        mem.mem[0x2B] = (basic_start & 0xFF) as u8;
+        mem.mem[0x2C] = (basic_start >> 8) as u8;
+
+        // Variables start = end of loaded data
+        mem.mem[0x2D] = (end_addr & 0xFF) as u8;
+        mem.mem[0x2E] = (end_addr >> 8) as u8;
+
+        // Array start = same
+        mem.mem[0x2F] = (end_addr & 0xFF) as u8;
+        mem.mem[0x30] = (end_addr >> 8) as u8;
+
+        // String start = same
+        mem.mem[0x31] = (end_addr & 0xFF) as u8;
+        mem.mem[0x32] = (end_addr >> 8) as u8;
+
+        // First BASIC line number (read from loaded data)
+        if data_len >= 4 && (basic_start as usize) + 3 < ADDRESS_SPACE_SIZE {
+            mem.mem[0x39] = mem.mem[basic_start as usize + 2];
+            mem.mem[0x3A] = mem.mem[basic_start as usize + 3];
+        }
+
+        // End of program
+        mem.mem[0xAE] = (end_addr & 0xFF) as u8;
+        mem.mem[0xAF] = (end_addr >> 8) as u8;
     }
 
     // Synchronize cached banking bitmasks after writing `$0000`/`$0001` directly to `mem.mem`.
@@ -1631,12 +1641,11 @@ mod tests {
         );
     }
 
-    /// Verifies that for a file reaching `$FFFF`, the phase-2 `load_end` wraps
-    /// to `$0000`, so *every* written address at or above RAM start counts as
-    /// "outside the loaded region". The same program one byte shorter keeps
-    /// running inside its region and times out.
+    /// Verifies that for a file reaching `$FFFF`, the phase-2 `load_end` equals
+    /// `0x1_0000` (no 16-bit wraparound to `$0000`), so written addresses inside
+    /// the loaded region do not spuriously trigger `LeftLoadedRegion`.
     #[test]
-    fn engine_load_end_wraps_to_zero_quirk() {
+    fn engine_load_end_does_not_wrap_to_zero() {
         const HIGH_LOAD: u16 = 0xC000;
         const HIGH_TARGET: u16 = 0xC100;
 
@@ -1656,10 +1665,11 @@ mod tests {
         };
         let to_top = 0x1_0000 - usize::from(HIGH_LOAD);
 
-        let reaching_ffff = run(&high_program(to_top), HIGH_LOAD, &config)
-            .expect("high-memory program reaching $FFFF should succeed");
-        assert_eq!(reaching_ffff.entry_point, HIGH_TARGET);
-        assert_eq!(reaching_ffff.dep_addr, STAGE2_ADDR);
+        assert_eq!(
+            run(&high_program(to_top), HIGH_LOAD, &config)
+                .expect_err("high-memory program reaching $FFFF must not falsely leave region"),
+            UnpackError::Phase2Timeout
+        );
 
         assert_eq!(
             run(&high_program(to_top - 1), HIGH_LOAD, &config)
@@ -1769,15 +1779,6 @@ mod tests {
                 ..budget(0)
             };
             for (load, basic_start) in LOADS {
-                let footprint = load..=basic_start + 12;
-                // The engine fills screen RAM after loading, which would erase
-                // a line placed there.
-                let on_screen = system.screen_ram().is_some_and(|screen| {
-                    screen.start() <= footprint.end() && footprint.start() <= screen.end()
-                });
-                if on_screen {
-                    continue;
-                }
                 let found = run(&program_with_line_at(load, basic_start), load, &config);
                 if found.as_ref().err() != Some(&UnpackError::Phase1Timeout) {
                     failures.push(format!(
@@ -4230,5 +4231,75 @@ mod tests {
         assert_eq!(state.cpu.memory.basic_rom, None);
         assert_eq!(state.cpu.memory.kernal_rom, None);
         assert_eq!(state.cpu.memory.char_rom, None);
+    }
+
+    #[test]
+    fn unpack_preserves_loaded_bytes_in_c64_screen_ram() {
+        // Synthetic PRG loaded at $07C0 (overlapping C64 screen RAM $0400..=$07E7):
+        // BASIC stub at $07C1 (`10 SYS2061`) -> jumps to $080D (`SYS_ENTRY`), where
+        // stage 1 installs a Phase-2 depacker that writes a NOP at $1000 and jumps to it.
+        let stage1 = stage1_installing(&store_and_jump(0x1000));
+        let sys_offset = usize::from(SYS_ENTRY - 0x07C0);
+        let mut raw = vec![0u8; sys_offset + stage1.len()];
+        let stub = sys_program(&[]);
+        raw[1..1 + stub.len()].copy_from_slice(&stub);
+        raw[sys_offset..sys_offset + stage1.len()].copy_from_slice(&stage1);
+        let config = UnpackConfig {
+            target_machine: Some(TargetMachine::C64),
+            ..budget(TIMEOUT_BUDGET)
+        };
+        let res = run(&raw, 0x07C0, &config).expect(
+            "PRG loaded at $07C0 overlapping screen RAM should preserve BASIC stub and unpack",
+        );
+        assert_eq!(res.entry_point, 0x1000);
+    }
+
+    #[test]
+    fn vic20_prg_loaded_past_screen_ram_preserves_screen_bytes() {
+        // VIC-20 PRG at $1001 spanning past $1E00..=$1FFF (VIC-20 unexpanded screen RAM).
+        let mut raw = vec![0xAAu8; 0x2000 - 0x1001];
+        let stub = sys_program(&[]);
+        raw[..stub.len()].copy_from_slice(&stub);
+        let cfg = UnpackConfig {
+            target_machine: Some(TargetMachine::Vic20),
+            ..budget(0)
+        };
+        let state = EmulationState::new_with_specs(&cfg, None, &raw, 0x1001, &[])
+            .expect("VIC-20 EmulationState should initialize");
+        assert!(
+            state.cpu.memory.mem[0x1E00..=0x1FFF]
+                .iter()
+                .all(|&b| b == 0xAA),
+            "VIC-20 loaded bytes in $1E00..=$1FFF must not be overwritten by screen fill"
+        );
+    }
+
+    #[test]
+    fn binary_reaching_ffff_executing_self_modified_code_inside_region_does_not_leave_region() {
+        // Binary loaded at $0801 reaching $FFFF (len = 0xF7FF).
+        // Stage 1 installs a Phase-2 depacker at STAGE2_ADDR that writes NOP at $C000
+        // (inside the loaded region) and jumps to it; must NOT trigger `LeftLoadedRegion`.
+        const LOAD_ADDR: u16 = 0x0801;
+        let len = 0x1_0000 - usize::from(LOAD_ADDR);
+        const TARGET: u16 = 0xC000;
+        let mut raw = vec![0u8; len];
+        let stage1 = stage1_installing(&store_and_jump(TARGET));
+        raw[..stage1.len()].copy_from_slice(&stage1);
+        // At $C001 (unwritten, right after written $C000): JMP $C001 (loop so Phase2 times out)
+        let target_off = usize::from(TARGET - LOAD_ADDR);
+        raw[target_off + 1..target_off + 4].copy_from_slice(&[0x4C, 0x01, 0xC0]);
+
+        let config = UnpackConfig {
+            forced_entry: Some(LOAD_ADDR),
+            ..budget(TIMEOUT_BUDGET)
+        };
+        let state_res = run(&raw, LOAD_ADDR, &config);
+        // Must hit Phase2Timeout rather than falsely exiting via LeftLoadedRegion at $C000.
+        assert_eq!(
+            state_res.expect_err(
+                "self-modified code inside $0801..=$FFFF must not exit via LeftLoadedRegion"
+            ),
+            UnpackError::Phase2Timeout
+        );
     }
 }

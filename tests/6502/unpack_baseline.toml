@@ -11,7 +11,7 @@ dep = "$0100"
 packer = "1001 CardCruncher ACM"
 instructions = 314707
 len = 10716
-fnv64 = "dd3a92b7b0b002ad"
+fnv64 = "996ba72d4b001f06"
 
 [[row]]
 file = "c64_8_bit_ball.meanteam_cruncher.prg"

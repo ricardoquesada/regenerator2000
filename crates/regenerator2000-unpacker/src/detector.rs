@@ -219,10 +219,17 @@ pub fn scan_hybrid_range(
     trim_mode: TrimMode,
     system: TargetMachine,
 ) -> Option<HybridScanRange> {
+    if mem.is_empty() || snapshot.is_empty() || written.is_empty() {
+        return None;
+    }
+
     let upper = end
-        .min(written.len().saturating_sub(1))
-        .min(mem.len().saturating_sub(1))
-        .min(snapshot.len().saturating_sub(1));
+        .min(written.len() - 1)
+        .min(mem.len() - 1)
+        .min(snapshot.len() - 1);
+    if start > upper {
+        return None;
+    }
 
     // Find the first written byte or first diff byte in RAM (start..=upper)
     let mut first_written = None;
@@ -237,7 +244,7 @@ pub fn scan_hybrid_range(
     if first < ram_start {
         let mut diffs_below = 0;
         let mut gap_before_ram = 0;
-        for a in first..ram_start {
+        for a in first..ram_start.min(upper + 1) {
             if mem[a] != snapshot[a] || written.get(a).copied().unwrap_or(false) {
                 diffs_below += 1;
             } else {
@@ -1100,5 +1107,44 @@ mod tests {
         assert_eq!(WORKSPACE_CLUSTER_MIN_GAP, 128);
         assert_eq!(WORKSPACE_CLUSTER_MAX_GAP, 4096);
         assert_eq!(WORKSPACE_CLUSTER_MAX_SIZE, 512);
+    }
+
+    #[test]
+    fn scan_hybrid_range_handles_empty_and_short_slices_without_panicking() {
+        assert_eq!(
+            scan_hybrid_range(
+                &[],
+                &[],
+                &[],
+                0,
+                0xFFFF,
+                TrimMode::TrimTrailing,
+                TargetMachine::C64
+            ),
+            None
+        );
+
+        let short_scan = scan_hybrid_range(
+            &[1; 16],
+            &[0; 16],
+            &[true; 16],
+            0,
+            15,
+            TrimMode::TrimTrailing,
+            TargetMachine::C64,
+        );
+        assert!(
+            short_scan.is_some(),
+            "short modified slice should return Some"
+        );
+
+        assert_eq!(
+            detect_output_range(&[], &[], &[], 0, TargetMachine::C64),
+            None
+        );
+        assert_eq!(
+            detect_output_range(&[0], &[0], &[false], 0, TargetMachine::C64),
+            None
+        );
     }
 }

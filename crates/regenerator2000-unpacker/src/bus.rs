@@ -325,6 +325,9 @@ impl Bus for C64Bus {
 /// Input bits (`DDR == 0`) float high to `1` via internal pull-ups.
 #[must_use]
 pub(crate) fn get_c64_bank(mem: &[u8]) -> u8 {
+    if mem.len() < 2 {
+        return 0x37;
+    }
     (mem[0x01] & mem[0x00]) | (!mem[0x00] & 0x07)
 }
 
