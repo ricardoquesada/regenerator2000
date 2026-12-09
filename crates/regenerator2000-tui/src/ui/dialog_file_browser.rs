@@ -325,11 +325,12 @@ impl FileBrowserDialog {
                 let name = if path == &parent_path {
                     "..".to_string()
                 } else {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = widget::sanitize_terminal_text(&raw_name);
                     if path.is_dir() {
                         format!("{name}/")
                     } else {
-                        name.to_string()
+                        name.into_owned()
                     }
                 };
                 ListItem::new(name)
@@ -365,9 +366,10 @@ impl FileBrowserDialog {
                 ])
                 .split(inner);
 
+            let dir_display = widget::abbreviate_home(&self.current_dir);
             let dir_header = Paragraph::new(format!(
                 " Dir: {}",
-                widget::abbreviate_home(&self.current_dir)
+                widget::sanitize_terminal_text(&dir_display)
             ))
             .style(
                 Style::default()
@@ -416,10 +418,11 @@ impl FileBrowserDialog {
             .split(inner);
 
         let items = self.format_directory_items();
+        let dir_display = widget::abbreviate_home(&self.current_dir);
         let list_block = Block::default()
             .title(format!(
                 " Directory: {} ",
-                widget::abbreviate_home(&self.current_dir)
+                widget::sanitize_terminal_text(&dir_display)
             ))
             .borders(Borders::ALL)
             .border_style(if self.focus == FileBrowserFocus::DirectoryList {
@@ -1622,5 +1625,44 @@ mod tests {
         assert_eq!(res, WidgetResult::Close);
 
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn file_browser_strips_escape_sequences_from_directory_entries() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut dialog = FileBrowserDialog::new_open(PathBuf::from("/tmp"));
+        dialog.files = vec![PathBuf::from("/tmp/bad\x1b[31mfile.prg")];
+        dialog.selected_index = 0;
+
+        let items = dialog.format_directory_items();
+        assert_eq!(items.len(), 1);
+
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, Rect::new(0, 0, 80, 20), &app_state, &mut ui_state))
+            .expect("draw file browser dialog");
+
+        let buf = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..20 {
+            for x in 0..80 {
+                if let Some(cell) = buf.cell((x, y)) {
+                    rendered.push_str(cell.symbol());
+                }
+            }
+        }
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "file browser buffer must not contain control characters"
+        );
+        assert!(
+            rendered.contains("bad[31mfile.prg"),
+            "expected sanitized filename in rendered dialog:\n{rendered}"
+        );
     }
 }

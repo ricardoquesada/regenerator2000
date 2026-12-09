@@ -10,6 +10,7 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::borrow::Cow;
 use std::env;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -252,6 +253,17 @@ pub(crate) fn render_dialog_buttons(
     );
 }
 
+/// Strips terminal control characters (including ANSI/OSC escape sequences) from `text`.
+///
+/// Returns [`Cow::Borrowed`] without allocating when `text` contains no control characters.
+#[must_use]
+pub fn sanitize_terminal_text(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.chars().filter(|c| !c.is_control()).collect())
+}
+
 /// Places the blinking terminal cursor within `row_area` at `col_offset` clamped to its right edge.
 pub(crate) fn place_dialog_cursor(f: &mut Frame, cursor_target: Option<CursorTarget>) {
     if let Some(CursorTarget {
@@ -299,5 +311,19 @@ mod tests {
             .collect();
         assert!(top_row.contains("Test Dialog"));
         assert!(top_row.contains("[x]"));
+    }
+
+    #[test]
+    fn test_sanitize_terminal_text_strips_control_sequences_and_borrows_clean_text() {
+        let clean = "hello_world.prg";
+        assert!(matches!(
+            sanitize_terminal_text(clean),
+            Cow::Borrowed("hello_world.prg")
+        ));
+
+        let evil = "bad\x1b]2;pwned\x07\n\r\tname.prg";
+        let sanitized = sanitize_terminal_text(evil);
+        assert_eq!(sanitized.as_ref(), "bad]2;pwnedname.prg");
+        assert!(!sanitized.chars().any(char::is_control));
     }
 }

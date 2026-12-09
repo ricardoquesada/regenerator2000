@@ -1,7 +1,7 @@
 //! Single-row status bar widget showing transient messages or search input and cursor context.
 
 use crate::state::{Addr, AddressRegion, AppState, RegionKind};
-use crate::ui::widget::{Widget, WidgetResult};
+use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::{ActivePane, UIState};
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
@@ -145,12 +145,13 @@ impl Widget for StatusBar {
             )
         };
 
-        let file_name = app_state
+        let raw_file_name = app_state
             .file_path
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
+        let file_name = widget::sanitize_terminal_text(&raw_file_name);
         let dirty_marker = if app_state.is_dirty() { "*" } else { "" };
 
         // Read only the active pane's selection anchor so unsynced Disassembly selections do not
@@ -192,12 +193,14 @@ impl Widget for StatusBar {
             }
         );
 
+        let sanitized_status = widget::sanitize_terminal_text(&ui_state.status_bar.message);
+        let sanitized_search = widget::sanitize_terminal_text(&ui_state.vim_search_input);
         let status_char_len = if ui_state.vim_search_active {
             // `'/'` + input + trailing block cursor cell
-            ui_state.vim_search_input.chars().count() + 2
+            sanitized_search.chars().count() + 2
         } else {
             // `' '` + status message
-            ui_state.status_bar.message.chars().count() + 1
+            sanitized_status.chars().count() + 1
         };
         let status_len_u16 = u16::try_from(status_char_len).unwrap_or(u16::MAX);
         let info_width = u16::try_from(info.chars().count()).unwrap_or(u16::MAX);
@@ -222,7 +225,7 @@ impl Widget for StatusBar {
         if ui_state.vim_search_active {
             let search_line = Line::from(vec![
                 Span::styled(
-                    format!("/{}", ui_state.vim_search_input),
+                    format!("/{sanitized_search}"),
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -241,7 +244,7 @@ impl Widget for StatusBar {
             f.render_widget(status_msg, chunks[0]);
             if chunks[0].width > 0 && chunks[0].height > 0 {
                 let input_cols =
-                    u16::try_from(ui_state.vim_search_input.chars().count()).unwrap_or(u16::MAX);
+                    u16::try_from(sanitized_search.chars().count()).unwrap_or(u16::MAX);
                 let cursor_x = chunks[0]
                     .x
                     .saturating_add(1)
@@ -251,7 +254,7 @@ impl Widget for StatusBar {
             }
         } else {
             let status_msg = Paragraph::new(Span::styled(
-                format!(" {}", ui_state.status_bar.message),
+                format!(" {sanitized_status}"),
                 Style::default().add_modifier(Modifier::BOLD),
             ))
             .style(
@@ -639,6 +642,46 @@ mod tests {
                 .get_cursor_position()
                 .expect("cursor position should be readable"),
             Position::new(4, 0)
+        );
+    }
+
+    #[test]
+    fn status_bar_strips_escape_sequences_from_filename_and_status() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA, 0x60])
+            .expect("load fixture");
+        app_state.file_path = Some(std::path::PathBuf::from("/tmp/evil\x1b[31m.prg"));
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.set_status_message("ok\x1b]2;pwn\x07done");
+
+        let backend = TestBackend::new(100, 1);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let bar = StatusBar;
+        terminal
+            .draw(|f| bar.render(f, Rect::new(0, 0, 100, 1), &app_state, &mut ui_state))
+            .expect("draw status bar");
+
+        let row: String = (0..100)
+            .map(|x| {
+                terminal
+                    .backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .map_or("", |c| c.symbol())
+            })
+            .collect();
+        assert!(
+            !row.chars().any(char::is_control),
+            "row must contain no control chars: {row:?}"
+        );
+        assert!(
+            row.contains("ok]2;pwndone"),
+            "sanitized status missing: {row:?}"
+        );
+        assert!(
+            row.contains("File: evil[31m.prg"),
+            "sanitized filename missing: {row:?}"
         );
     }
 }

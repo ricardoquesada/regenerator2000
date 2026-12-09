@@ -30,6 +30,7 @@ use regenerator2000_core::navigation::{
 use regenerator2000_core::state::{Addr, AddrSpan, AppState, BlockType, Location, RegionKind};
 
 use super::layout::visual_line_count_for_instruction;
+use crate::ui::widget;
 use crate::ui_state::{ActivePane, UIState};
 use regenerator2000_core::disassembler;
 use std::borrow::Cow;
@@ -840,7 +841,8 @@ fn render_mid_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<L
             ctx.base_style.fg(ctx.ui_state.theme.bytes)
         };
 
-        let label_def = mid.format_definition(ctx.formatter);
+        let raw_label_def = mid.format_definition(ctx.formatter);
+        let label_def = widget::sanitize_terminal_text(&raw_label_def);
         let mut spans = build_arrow_prefix_spans(
             ctx,
             gutter,
@@ -880,6 +882,7 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
     }
     if let Some(line_comment) = &ctx.line.line_comment {
         for comment_part in line_comment.lines() {
+            let clean_part = widget::sanitize_terminal_text(comment_part);
             let mut spans = build_arrow_prefix_spans(
                 ctx,
                 "     ",
@@ -891,7 +894,7 @@ fn render_line_comment_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line
                 ctx.base_style,
             ));
             spans.push(Span::styled(
-                format!("{} {}", ctx.formatter.comment_prefix(), comment_part),
+                format!("{} {clean_part}", ctx.formatter.comment_prefix()),
                 ctx.base_style.fg(ctx.ui_state.theme.comment),
             ));
             parts.push(Line::from(spans));
@@ -997,7 +1000,8 @@ fn append_side_comment_span(ctx: &RowRenderContext<'_>, inst_spans: &mut Vec<Spa
     let text = if ctx.line.comment.is_empty() {
         String::new()
     } else {
-        format!("{} {}", ctx.formatter.comment_prefix(), ctx.line.comment)
+        let clean_comment = widget::sanitize_terminal_text(&ctx.line.comment);
+        format!("{} {clean_comment}", ctx.formatter.comment_prefix())
     };
     inst_spans.push(Span::styled(
         text,
@@ -1011,7 +1015,10 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
     let line = ctx.line;
     let comment_prefix = ctx.formatter.comment_prefix();
     let kind = line.classify_kind(comment_prefix);
-    let label_text = line.formatted_label(ctx.formatter).unwrap_or_default();
+    let raw_label_text = line.formatted_label(ctx.formatter).unwrap_or_default();
+    let label_text = widget::sanitize_terminal_text(&raw_label_text).into_owned();
+    let mnemonic_text = widget::sanitize_terminal_text(&line.mnemonic);
+    let operand_text = widget::sanitize_terminal_text(&line.operand);
     let label_placement = line.label_placement(ctx.formatter);
 
     // When `LabelPlacement::OwnLine` holds (`formatted_label.len() >= LABEL_COLUMN_WIDTH` or an
@@ -1082,7 +1089,7 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
         }
         DisassemblyLineKind::CollapsedBlock => {
             inst_spans.push(Span::styled(
-                line.mnemonic.clone(),
+                mnemonic_text.into_owned(),
                 ctx.base_style
                     .fg(ctx.ui_state.theme.collapsed_block)
                     .add_modifier(Modifier::BOLD),
@@ -1104,14 +1111,14 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
             // Pad `mnemonic` to `CODE_COLUMN_WIDTH` (`41`) so side comments on equates and
             // preamble rows align with instruction side comments (`20 + 6 + 15 = 41`).
             inst_spans.push(Span::styled(
-                format!("{:<CODE_COLUMN_WIDTH$}", line.mnemonic),
+                format!("{mnemonic_text:<CODE_COLUMN_WIDTH$}"),
                 style,
             ));
             append_side_comment_span(ctx, &mut inst_spans);
         }
         DisassemblyLineKind::ScopeDelimiter => {
             inst_spans.push(Span::styled(
-                format!("{:<LABEL_COLUMN_WIDTH$}", line.mnemonic),
+                format!("{mnemonic_text:<LABEL_COLUMN_WIDTH$}"),
                 ctx.base_style
                     .fg(ctx.ui_state.theme.mnemonic)
                     .add_modifier(Modifier::BOLD),
@@ -1123,16 +1130,16 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
                     .add_modifier(Modifier::BOLD),
             ));
             inst_spans.push(Span::styled(
-                format!("{: <15}", line.operand),
+                format!("{operand_text: <15}"),
                 ctx.base_style.fg(ctx.ui_state.theme.operand),
             ));
             append_side_comment_span(ctx, &mut inst_spans);
         }
         DisassemblyLineKind::RegionStart(_) | DisassemblyLineKind::RegionEnd(_) => {
-            let directive_text = if line.operand.is_empty() {
-                Cow::Borrowed(line.mnemonic.as_str())
+            let directive_text = if operand_text.is_empty() {
+                Cow::Borrowed(mnemonic_text.as_ref())
             } else {
-                Cow::Owned(format!("{} {}", line.mnemonic, line.operand))
+                Cow::Owned(format!("{mnemonic_text} {operand_text}"))
             };
             inst_spans.push(Span::styled(
                 format!("{directive_text:<CODE_COLUMN_WIDTH$}"),
@@ -1160,13 +1167,13 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
                     .add_modifier(Modifier::BOLD),
             ));
             inst_spans.push(Span::styled(
-                format!("{: <5} ", line.mnemonic),
+                format!("{mnemonic_text: <5} "),
                 ctx.base_style
                     .fg(ctx.ui_state.theme.mnemonic)
                     .add_modifier(Modifier::BOLD),
             ));
             inst_spans.push(Span::styled(
-                format!("{: <15}", line.operand),
+                format!("{operand_text: <15}"),
                 ctx.base_style.fg(ctx.ui_state.theme.operand),
             ));
             append_side_comment_span(ctx, &mut inst_spans);

@@ -113,15 +113,15 @@ impl Widget for OpenRecentDialog {
                     } else {
                         "    ".to_string()
                     };
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let parent_text = path
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .map(|p| format!("  ({})", widget::abbreviate_home(p)));
+                    let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = widget::sanitize_terminal_text(&raw_name).into_owned();
+                    let parent_text =
+                        path.parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map(|p| {
+                                let abbr = widget::abbreviate_home(p);
+                                format!("  ({})", widget::sanitize_terminal_text(&abbr))
+                            });
 
                     let mut spans = vec![
                         Span::styled(badge, Style::default().fg(theme.comment)),
