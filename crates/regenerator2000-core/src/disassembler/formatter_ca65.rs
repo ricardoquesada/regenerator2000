@@ -4,7 +4,7 @@ use super::formatter::{
     FileDirective, FormatContext, FormattedDirective, Formatter, RegionSuccessor, TextFragment,
 };
 use crate::cpu::AddressingMode;
-use crate::state::{Addr, EnumDefinition};
+use crate::state::{Addr, EnumDefinition, RegionId};
 use std::fmt::Write;
 
 /// Maximum number of arguments accepted by cc65's `scrcode` macro (`arg1`..`arg9` in `cbm.mac`).
@@ -374,6 +374,22 @@ impl Formatter for Ca65Formatter {
         name: Option<&str>,
     ) -> Option<(Option<String>, String, Option<String>)> {
         let label = name.unwrap_or("unnamed_scope").to_string();
+        Some((None, ".proc".to_string(), Some(label)))
+    }
+
+    fn format_scope_start_at(
+        &self,
+        name: Option<&str>,
+        address: Addr,
+        region_id: Option<RegionId>,
+    ) -> Option<(Option<String>, String, Option<String>)> {
+        let label = match name {
+            Some(n) => n.to_string(),
+            None => match region_id {
+                Some(rid) => format!("unnamed_scope_r{}_{:04x}", rid.0, address.0),
+                None => format!("unnamed_scope_{:04x}", address.0),
+            },
+        };
         Some((None, ".proc".to_string(), Some(label)))
     }
 

@@ -25,7 +25,7 @@ use std::fmt::{self, Display};
 use std::fs;
 use std::hash::BuildHasher;
 use std::mem;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Escapes `&`, `<`, and `>` for safe insertion into HTML text nodes.
 #[must_use]
@@ -66,13 +66,13 @@ impl ExportOptions {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("export")
-            .to_string();
+            .replace(['\r', '\n', '\0'], "_");
         let source_name = state
             .file_path
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .map(ToString::to_string);
+            .map(|s| s.replace(['\r', '\n', '\0'], "_"));
         Self {
             assembler,
             base_name,
@@ -95,21 +95,14 @@ pub struct ExportSidecar {
 
 #[must_use]
 fn sanitize_sidecar_filename(raw: &str) -> String {
-    let mut clean = raw
-        .replace(['/', '\\', '\0', '\r', '\n'], "_")
+    let clean = raw
+        .replace(['/', '\\', '\0', '\r', '\n', ':'], "_")
         .replace("..", "__");
     let trimmed = clean.trim();
     if trimmed.is_empty() || trimmed == "." {
         return "sidecar".to_string();
     }
-    clean = trimmed.to_string();
-    if Path::new(&clean)
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        clean = clean.replace(':', "_");
-    }
-    clean
+    trimmed.to_string()
 }
 
 impl ExportSidecar {
@@ -985,7 +978,7 @@ fn lower_instruction_row(
         .unwrap_or_default();
 
     let mid_labels = line
-        .mid_instruction_labels(state)
+        .mid_instruction_labels_with_formatter(state, formatter)
         .into_iter()
         .map(|mid| {
             let mid_loc = line.file_offset.map_or_else(
@@ -3207,5 +3200,15 @@ mod tests {
             !html.primary_content.contains("href=\"#P1\""),
             "rendered HTML must not contain broken href=\"#P1\" link when R1 has no PreLabel"
         );
+    }
+
+    #[test]
+    fn sanitize_sidecar_filename_strips_colons() {
+        let sanitized = sanitize_sidecar_filename("javascript:alert(1);<!--");
+        assert!(
+            !sanitized.contains(':'),
+            "sanitized filename must not contain ':': {sanitized}"
+        );
+        assert_eq!(sanitized, "javascript_alert(1);<!--");
     }
 }

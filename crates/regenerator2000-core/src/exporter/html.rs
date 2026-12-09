@@ -167,7 +167,7 @@ fn render_operand_tokens_html(tokens: &[OperandToken]) -> String {
     out
 }
 
-/// Percent-encodes URL delimiters (`%`, `#`, `?`) in a local sidecar filename for `href`.
+/// Percent-encodes URL delimiters (`%`, `#`, `?`, `:`) in a local sidecar filename for `href`.
 #[must_use]
 fn percent_encode_href_delimiters(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -176,6 +176,7 @@ fn percent_encode_href_delimiters(raw: &str) -> String {
             '%' => out.push_str("%25"),
             '#' => out.push_str("%23"),
             '?' => out.push_str("%3F"),
+            ':' => out.push_str("%3A"),
             _ => out.push(ch),
         }
     }
@@ -1571,5 +1572,49 @@ mod tests {
             "href must percent-encode %, #, and ?:\n{}",
             bundle.primary_content
         );
+    }
+
+    #[test]
+    fn test_html_href_blocks_javascript_scheme_and_colons_in_sidecars() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x11, 0x22, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state.perform_analysis();
+
+        for base in ["javascript:alert(1);<!--", "demo:v1"] {
+            let options = ExportOptions::for_assembler(
+                &state,
+                Path::new(&format!("{base}.asm")),
+                Assembler::Tass64,
+            );
+            let doc = build_export_document(&state, &options);
+            let bundle = render_html_document(&doc, Path::new(&format!("{base}.html")));
+
+            assert!(
+                !bundle.primary_content.contains("href=\"javascript:"),
+                "rendered HTML must not contain javascript: href for {base}:\n{}",
+                bundle.primary_content
+            );
+            assert_eq!(bundle.sidecars.len(), 1);
+            let sidecar_name = &bundle.sidecars[0].filename;
+            assert!(
+                !sidecar_name.contains(':'),
+                "sidecar filename must not contain ':': {sidecar_name}"
+            );
+            let expected_href = html_escape_attr(&percent_encode_href_delimiters(sidecar_name));
+            assert!(
+                bundle
+                    .primary_content
+                    .contains(&format!("href=\"{expected_href}\"")),
+                "rendered HTML must link to sanitized sidecar {expected_href}:\n{}",
+                bundle.primary_content
+            );
+        }
     }
 }

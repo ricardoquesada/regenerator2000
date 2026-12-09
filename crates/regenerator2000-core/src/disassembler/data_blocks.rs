@@ -509,12 +509,18 @@ pub fn disassemble_petscii(
         fragments.push(TextFragment::Text(current_literal));
     }
 
+    let scope_boundary_at = |off: usize| {
+        formatter.supports_scopes()
+            && (ctx.annotations.is_scope_start(off) || ctx.scope_ends.contains(&off))
+    };
     let is_start = pc == span_bounds.start
         || pc.checked_sub(1).and_then(|prev| ctx.block_types.get(prev))
-            != Some(&BlockType::PetsciiText);
+            != Some(&BlockType::PetsciiText)
+        || scope_boundary_at(pc);
     let next_pc = pc + count;
-    let is_end =
-        next_pc >= span_bounds.end || ctx.block_types.get(next_pc) != Some(&BlockType::PetsciiText);
+    let is_end = next_pc >= span_bounds.end
+        || ctx.block_types.get(next_pc) != Some(&BlockType::PetsciiText)
+        || scope_boundary_at(next_pc);
 
     if count > 0 {
         let formatted_lines = formatter.format_text(&fragments, is_start, is_end);
@@ -617,12 +623,18 @@ pub fn disassemble_screencode(
         fragments.push(TextFragment::Text(current_literal));
     }
 
+    let scope_boundary_at = |off: usize| {
+        formatter.supports_scopes()
+            && (ctx.annotations.is_scope_start(off) || ctx.scope_ends.contains(&off))
+    };
     let is_start = pc == span_bounds.start
         || pc.checked_sub(1).and_then(|prev| ctx.block_types.get(prev))
-            != Some(&BlockType::ScreencodeText);
+            != Some(&BlockType::ScreencodeText)
+        || scope_boundary_at(pc);
     let next_pc = pc + count;
     let is_end = next_pc >= span_bounds.end
-        || ctx.block_types.get(next_pc) != Some(&BlockType::ScreencodeText);
+        || ctx.block_types.get(next_pc) != Some(&BlockType::ScreencodeText)
+        || scope_boundary_at(next_pc);
 
     if count > 0 {
         let mut all_formatted_parts = Vec::new();

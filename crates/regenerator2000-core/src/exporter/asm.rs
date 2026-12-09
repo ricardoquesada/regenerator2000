@@ -58,7 +58,13 @@ pub fn render_asm_document(doc: &ExportDocument, path: &Path) -> ExportBundle {
     let _ = writeln!(output, "{comment_prefix}");
 
     for cmd_line in &doc.header.build_command_lines {
-        let _ = writeln!(output, "{cmd_line}");
+        if cmd_line.is_empty() {
+            let _ = writeln!(output, "{comment_prefix}");
+        } else if cmd_line.starts_with(comment_prefix) {
+            let _ = writeln!(output, "{cmd_line}");
+        } else {
+            let _ = writeln!(output, "{comment_prefix} {cmd_line}");
+        }
     }
     output.push_str(&separator);
 
@@ -1591,6 +1597,162 @@ mod tests {
         assert!(
             acme_asm.contains("my_data = $1000"),
             "ACME must still hoist ExternalFile equate when scopes are omitted:\n{acme_asm}"
+        );
+    }
+
+    #[test]
+    fn test_asm_header_prevents_newline_injection_across_all_assemblers() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1000), vec![0xEA, 0x60])
+            .expect("load fixture");
+        let malicious_path = Path::new("game\n*=$2000.asm");
+
+        for assembler in [
+            Assembler::Tass64,
+            Assembler::Acme,
+            Assembler::Ca65,
+            Assembler::Kick,
+        ] {
+            state.settings.assembler = assembler;
+            let comment_prefix = state.formatter().comment_prefix();
+            let asm = render_asm(&state, malicious_path).primary_content;
+            let header_lines: Vec<&str> = asm
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.starts_with(&format!("{comment_prefix}=-")))
+                .collect();
+            assert!(
+                !header_lines.is_empty(),
+                "expected non-empty header for {assembler:?}"
+            );
+            for line in header_lines {
+                assert!(
+                    line.starts_with(comment_prefix),
+                    "{assembler:?}: every header line must start with '{comment_prefix}', got: {line:?}"
+                );
+            }
+            assert!(
+                !asm.contains("\n*=$2000"),
+                "{assembler:?}: injected directive must not appear un-commented:\n{asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_bit_skip_mid_instruction_label_uses_local_name_inside_scope() {
+        let mut state = AppState::new();
+        // $1000: BIT $00A9 (2C A9 00) -> mid-instruction LDA #$00 at $1001
+        // $1003: BNE $1001 (D0 FC) -> branches to $1001!
+        // $1005: RTS       (60)
+        state
+            .load_binary(Addr(0x1000), vec![0x2C, 0xA9, 0x00, 0xD0, 0xFC, 0x60])
+            .expect("load BIT-skip fixture");
+        state.block_types = vec![BlockType::Code; 6];
+        state.perform_analysis();
+        state
+            .create_add_scope_command(0, 5)
+            .expect("create scope 0..=5")
+            .command
+            .apply(&mut state);
+
+        for assembler in [Assembler::Tass64, Assembler::Ca65, Assembler::Kick] {
+            state.settings.assembler = assembler;
+            let asm = render_asm(&state, Path::new("bit_skip.asm")).primary_content;
+            assert!(
+                asm.contains("bne l00"),
+                "{assembler:?} must branch to local label `l00`:\n{asm}"
+            );
+            assert!(
+                !asm.contains("b1001"),
+                "{assembler:?} must NOT emit global `b1001` for mid-instruction label inside scope:\n{asm}"
+            );
+            assert!(
+                asm.contains("l00 =*+")
+                    || asm.contains("l00 = * +")
+                    || asm.contains(".label l00 = * +"),
+                "{assembler:?} must define `l00` relative label:\n{asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_text_blocks_spanning_scope_boundary_balance_encode_directives() {
+        for block_type in [BlockType::PetsciiText, BlockType::ScreencodeText] {
+            let mut state = AppState::new();
+            state
+                .load_binary(Addr(0x1000), b"HELLO_WRLD".to_vec())
+                .expect("load text fixture");
+            state.block_types = vec![block_type; 10];
+            state
+                .create_add_scope_command(0, 4)
+                .expect("create scope 0..=4")
+                .command
+                .apply(&mut state);
+            state.settings.assembler = Assembler::Tass64;
+            let asm = render_asm(&state, Path::new("text_scope.asm")).primary_content;
+
+            let expected_open = ".encode";
+            let expected_close = ".endencode";
+            let open_positions: Vec<usize> =
+                asm.match_indices(expected_open).map(|(i, _)| i).collect();
+            let close_positions: Vec<usize> =
+                asm.match_indices(expected_close).map(|(i, _)| i).collect();
+            let bend_pos = asm.find(".bend").expect("expected .bend in 64tass output");
+
+            assert_eq!(
+                open_positions.len(),
+                2,
+                "{block_type:?}: expected 2 `{expected_open}` directives:\n{asm}"
+            );
+            assert_eq!(
+                close_positions.len(),
+                2,
+                "{block_type:?}: expected 2 `{expected_close}` directives:\n{asm}"
+            );
+            if block_type == BlockType::ScreencodeText {
+                assert_eq!(
+                    asm.matches(".enc \"screen\"").count(),
+                    2,
+                    "ScreencodeText must reopen `.enc \"screen\"` in both halves:\n{asm}"
+                );
+            }
+            assert!(
+                close_positions[0] < bend_pos && open_positions[1] > bend_pos,
+                "{block_type:?}: first `{expected_close}` must precede `.bend` and second `{expected_open}` must follow `.bend`:\n{asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ca65_unnamed_scopes_emit_distinct_proc_names() {
+        let mut state = AppState::new();
+        // Two scopes at $1000..=$1001 and $1004..=$1005 with no user/auto labels.
+        state
+            .load_binary(Addr(0x1000), vec![0xEA; 6])
+            .expect("load NOP fixture");
+        state
+            .create_add_scope_command(0, 1)
+            .expect("first scope")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_scope_command(4, 5)
+            .expect("second scope")
+            .command
+            .apply(&mut state);
+        state.labels.clear();
+        state.disassemble();
+
+        state.settings.assembler = Assembler::Ca65;
+        let asm = render_asm(&state, Path::new("scopes.asm")).primary_content;
+        assert!(
+            asm.contains(".proc unnamed_scope_1000"),
+            "expected `.proc unnamed_scope_1000`:\n{asm}"
+        );
+        assert!(
+            asm.contains(".proc unnamed_scope_1004"),
+            "expected `.proc unnamed_scope_1004`:\n{asm}"
         );
     }
 }

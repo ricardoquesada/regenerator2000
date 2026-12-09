@@ -828,7 +828,7 @@ pub fn disassemble_range_ctx(
                 };
 
                 if let Some((label, mnemonic, operand)) =
-                    formatter.format_scope_start(label_name_opt.as_deref())
+                    formatter.format_scope_start_at(label_name_opt.as_deref(), address, region_id)
                 {
                     current_scope_name = label_name_opt;
 

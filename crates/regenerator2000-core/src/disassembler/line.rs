@@ -336,17 +336,61 @@ impl DisassemblyLine {
     }
 
     /// Resolves all mid-instruction labels (`offset` in `1..self.bytes.len()`)
-    /// using [`symbols::resolve_label`].
+    /// using [`symbols::resolve_label`], delegating to [`Self::mid_instruction_labels_with_formatter`]
+    /// with `state.formatter()`.
     #[must_use]
     pub fn mid_instruction_labels(&self, state: &AppState) -> Vec<MidInstructionLabel> {
-        self.iter_mid_instruction_labels(state)
+        self.mid_instruction_labels_with_formatter(state, state.formatter().as_ref())
+    }
+
+    /// Resolves all mid-instruction labels (`offset` in `1..self.bytes.len()`)
+    /// using [`symbols::resolve_label`], substituting scoped local label names (`l00`, etc.)
+    /// when `formatter.supports_scopes()` and the mid-instruction byte lies strictly inside an
+    /// enclosing scope.
+    #[must_use]
+    pub fn mid_instruction_labels_with_formatter(
+        &self,
+        state: &AppState,
+        formatter: &dyn Formatter,
+    ) -> Vec<MidInstructionLabel> {
+        let mut labels: Vec<MidInstructionLabel> = self
+            .iter_mid_instruction_labels(state)
             .map(|(offset, address, label)| MidInstructionLabel {
                 address,
                 name: label.name.clone(),
                 label_type: label.label_type,
                 offset,
             })
-            .collect()
+            .collect();
+
+        if !labels.is_empty()
+            && formatter.supports_scopes()
+            && let Some(base_offset) = self.file_offset
+            && let Some(scope) = state.enclosing_scope_for_offset(base_offset)
+        {
+            let clamped_end = scope.end.min(state.raw_data.len().saturating_sub(1));
+            let local_map = symbols::compute_local_label_names_in_range(
+                &state.disassembler.opcodes,
+                &state.raw_data,
+                &state.address_map,
+                &state.labels,
+                &state.annotations,
+                scope.start,
+                clamped_end,
+                formatter,
+            );
+            for mid in &mut labels {
+                let mid_offset = base_offset + mid.offset;
+                if mid_offset > scope.start && mid_offset <= clamped_end {
+                    let mid_loc = Location::Offset(mid_offset);
+                    if let Some(local_name) = local_map.get(&mid_loc) {
+                        mid.name.clone_from(local_name);
+                    }
+                }
+            }
+        }
+
+        labels
     }
 
     /// Computes the visual sub-line counts for this line under `formatter`.

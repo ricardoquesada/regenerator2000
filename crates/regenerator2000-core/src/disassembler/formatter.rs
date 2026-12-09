@@ -562,6 +562,19 @@ pub trait Formatter {
         None
     }
 
+    /// Formats the opening line of a lexical scope at `address` (optionally inside `region_id`)
+    /// as `(label, mnemonic, operand)` when supported.
+    ///
+    /// Defaults to [`Self::format_scope_start`].
+    fn format_scope_start_at(
+        &self,
+        name: Option<&str>,
+        _address: Addr,
+        _region_id: Option<RegionId>,
+    ) -> Option<(Option<String>, String, Option<String>)> {
+        self.format_scope_start(name)
+    }
+
     /// Formats the closing directive of a lexical scope (for example, `".bend"` or `".endproc"`).
     fn format_scope_end(&self) -> Option<String> {
         None
