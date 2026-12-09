@@ -19,9 +19,12 @@ use rmcp::transport::streamable_http_server::session::local::{LocalSessionManage
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::oneshot;
+
+const MCP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
 
 use crate::mcp::handler::{MCP_SERVER_DESCRIPTION, MCP_SERVER_INSTRUCTIONS, MCP_SERVER_NAME};
 use crate::mcp::types::McpRequest;
@@ -204,23 +207,24 @@ pub async fn serve_listener_with_shutdown(
     let handler = RegeneratorOps::new(sender);
     let handler_clone = handler.clone();
 
-    // Disable the default 5-minute keep_alive timeout because local desktop MCP
-    // sessions may remain idle for extended periods.
+    // Use a finite 1-hour idle timeout so long-lived desktop MCP sessions stay open
+    // while abandoned sessions are eventually reaped.
     let session_manager = Arc::new({
         let mut mgr = LocalSessionManager::default();
         let mut sc = SessionConfig::default();
-        sc.keep_alive = None;
+        sc.keep_alive = Some(MCP_SESSION_IDLE_TIMEOUT);
         mgr.session_config = sc;
         mgr
     });
 
     // Disable SSE retry priming events because some MCP clients parse every SSE event
     // payload as JSON-RPC and reject empty `retry:` events.
-    let service = StreamableHttpService::new(move || Ok(handler_clone.clone()), session_manager, {
-        let mut config = StreamableHttpServerConfig::default();
-        config.sse_retry = None;
-        config
-    });
+    // Enforce Origin validation to block cross-origin browser CSRF against localhost.
+    let mut config = StreamableHttpServerConfig::default().enforce_origin_validation();
+    config.sse_retry = None;
+    let cancel_token = config.cancellation_token.clone();
+    let service =
+        StreamableHttpService::new(move || Ok(handler_clone.clone()), session_manager, config);
 
     let app = axum::Router::new().nest_service("/mcp", service);
 
@@ -234,6 +238,7 @@ pub async fn serve_listener_with_shutdown(
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
+            cancel_token.cancel();
         })
         .await?;
 
@@ -317,5 +322,177 @@ mod tests {
             .accepted_subscription_filter(&filter)
             .expect("subscriptions/listen must be accepted");
         assert_eq!(accepted.tools_list_changed, Some(true));
+    }
+
+    async fn send_raw_bytes(stream: &tokio::net::TcpStream, bytes: &[u8]) {
+        let mut written = 0;
+        while written < bytes.len() {
+            stream.writable().await.expect("socket writable");
+            match stream.try_write(&bytes[written..]) {
+                Ok(n) => written += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("write failed: {e}"),
+            }
+        }
+    }
+
+    async fn read_http_head(stream: &tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                return String::from_utf8_lossy(&buf[..pos + 4]).into_owned();
+            }
+            stream.readable().await.expect("socket readable");
+            match stream.try_read(&mut tmp) {
+                Ok(0) => return String::from_utf8_lossy(&buf).into_owned(),
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("read failed: {e}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn serve_rejects_disallowed_origin_with_forbidden() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral listener");
+        let port = listener.local_addr().expect("local_addr").port();
+        let (req_tx, _req_rx) = mpsc::channel(8);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+        let server = tokio::spawn(async move {
+            serve_listener_with_shutdown(listener, req_tx, shutdown_rx).await
+        });
+
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect to test server");
+        let body = r#"{"jsonrpc":"2.0","method":"initialize","params":{},"id":1}"#;
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Origin: https://evil.example\r\n\
+             Accept: application/json, text/event-stream\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\
+             \r\n\
+             {body}",
+            body.len()
+        );
+        send_raw_bytes(&stream, req.as_bytes()).await;
+        let head = read_http_head(&stream).await;
+        assert!(
+            head.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 Forbidden for evil Origin, got:\n{head}"
+        );
+
+        let _ = shutdown_tx.send(());
+        let res = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should shut down within timeout")
+            .expect("server task should not panic");
+        res.expect("server should exit cleanly");
+    }
+
+    #[tokio::test]
+    async fn serve_shuts_down_promptly_with_open_sse_stream() {
+        use crate::mcp::types::McpResponse;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral listener");
+        let port = listener.local_addr().expect("local_addr").port();
+        let (req_tx, mut req_rx) = mpsc::channel::<McpRequest>(8);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+        let responder = tokio::spawn(async move {
+            while let Some(req) = req_rx.recv().await {
+                let _ = req.response_sender.send(McpResponse {
+                    result: Some(Value::Null),
+                    error: None,
+                });
+            }
+        });
+
+        let server = tokio::spawn(async move {
+            serve_listener_with_shutdown(listener, req_tx, shutdown_rx).await
+        });
+
+        // 1. Send valid `initialize` POST without Origin header.
+        let init_stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect for initialize");
+        let init_body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1.0" }
+            },
+            "id": 1
+        })
+        .to_string();
+        let init_req = format!(
+            "POST /mcp HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Accept: application/json, text/event-stream\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\
+             \r\n\
+             {init_body}",
+            init_body.len()
+        );
+        send_raw_bytes(&init_stream, init_req.as_bytes()).await;
+        let init_head = read_http_head(&init_stream).await;
+        assert!(
+            init_head.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 OK on initialize, got:\n{init_head}"
+        );
+        let session_id = init_head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("mcp-session-id") {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .expect("initialize response must include Mcp-Session-Id");
+        drop(init_stream);
+
+        // 2. Open GET /mcp SSE stream and keep it open across shutdown.
+        let sse_stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect for SSE stream");
+        let sse_req = format!(
+            "GET /mcp HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Accept: text/event-stream\r\n\
+             Mcp-Session-Id: {session_id}\r\n\
+             \r\n"
+        );
+        send_raw_bytes(&sse_stream, sse_req.as_bytes()).await;
+        let sse_head = read_http_head(&sse_stream).await;
+        assert!(
+            sse_head.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 OK on SSE GET, got:\n{sse_head}"
+        );
+
+        // 3. Signal shutdown while SSE stream is still open; server must terminate promptly.
+        shutdown_tx.send(()).expect("send shutdown");
+        let res = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server with open SSE stream must shut down within 2 seconds")
+            .expect("server task should not panic");
+        res.expect("server should exit cleanly");
+
+        drop(sse_stream);
+        responder.abort();
     }
 }
