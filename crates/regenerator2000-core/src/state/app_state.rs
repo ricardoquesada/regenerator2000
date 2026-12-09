@@ -2361,6 +2361,75 @@ impl AppState {
         self.create_set_comment_command_at(loc, comment, kind)
     }
 
+    /// Builds a [`Command`] to create, update, rename, or delete a project enum in `self.enums`,
+    /// automatically updating or clearing matching `enum_usage` entries in `self.annotations`.
+    #[must_use]
+    pub fn create_apply_project_enum_command(
+        &self,
+        name: &str,
+        definition: Option<EnumDefinition>,
+        rename_from: Option<&str>,
+    ) -> Command {
+        let Some(def) = definition else {
+            let old_definition = self.enums.get(name).cloned();
+            let mut batch_cmds: Vec<Command> = self
+                .annotations
+                .iter()
+                .filter(|(_, entry)| entry.enum_usage.as_deref() == Some(name))
+                .map(|(location, _)| Command::SetEnumUsage {
+                    location,
+                    new_enum: None,
+                    old_enum: Some(name.to_string()),
+                })
+                .collect();
+            let delete_cmd = Command::SetEnumDefinition {
+                name: name.to_string(),
+                new_definition: None,
+                old_definition,
+            };
+            if batch_cmds.is_empty() {
+                return delete_cmd;
+            }
+            batch_cmds.push(delete_cmd);
+            return Command::Batch(batch_cmds);
+        };
+
+        if let Some(old_name) = rename_from
+            && old_name != name
+        {
+            let old_definition = self.enums.get(old_name).cloned();
+            let existing_dest = self.enums.get(name).cloned();
+            let mut batch_cmds: Vec<Command> = self
+                .annotations
+                .iter()
+                .filter(|(_, entry)| entry.enum_usage.as_deref() == Some(old_name))
+                .map(|(location, _)| Command::SetEnumUsage {
+                    location,
+                    new_enum: Some(name.to_string()),
+                    old_enum: Some(old_name.to_string()),
+                })
+                .collect();
+            batch_cmds.push(Command::SetEnumDefinition {
+                name: old_name.to_string(),
+                new_definition: None,
+                old_definition,
+            });
+            batch_cmds.push(Command::SetEnumDefinition {
+                name: name.to_string(),
+                new_definition: Some(def),
+                old_definition: existing_dest,
+            });
+            return Command::Batch(batch_cmds);
+        }
+
+        let old_definition = self.enums.get(name).cloned();
+        Command::SetEnumDefinition {
+            name: name.to_string(),
+            new_definition: Some(def),
+            old_definition,
+        }
+    }
+
     /// Checks whether `name` is valid for a new project enum.
     ///
     /// Ensures `name` is non-empty, uses only ASCII letters, digits, or `'_'`, and does not

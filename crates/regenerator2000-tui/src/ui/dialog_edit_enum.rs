@@ -261,14 +261,18 @@ impl EditEnumDialog {
             }
         }
 
+        let is_rename = self.original_def.as_ref().is_some_and(|d| d.name != name);
         let new_def = EnumDefinition {
             name: name.clone(),
             description: self.description(),
             variants: variants_map,
-            source_file: self
-                .original_def
-                .as_ref()
-                .and_then(|d| d.source_file.clone()),
+            source_file: if is_rename {
+                None
+            } else {
+                self.original_def
+                    .as_ref()
+                    .and_then(|d| d.source_file.clone())
+            },
         };
 
         let rename_from = self.original_def.as_ref().map(|d| d.name.clone());
@@ -602,5 +606,46 @@ mod tests {
             dialog.variants[0],
             ("0x01".to_string(), "WHITE".to_string())
         );
+    }
+
+    #[test]
+    fn test_renaming_global_enum_clears_source_file() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut def = EnumDefinition {
+            name: "OldGlobal".to_string(),
+            description: None,
+            variants: BTreeMap::new(),
+            source_file: Some("old_global.yaml".to_string()),
+        };
+        def.variants.insert(1, "ONE".to_string());
+
+        let mut dialog = EditEnumDialog::new(Some(def), EnumScope::Global);
+        dialog.active_focus = 0;
+        // Replace name with "NewGlobal"
+        dialog.name_textarea.select_all();
+        dialog.name_textarea.cut();
+        dialog.name_textarea.insert_str("NewGlobal");
+        // Save via Ctrl+S
+        let result = dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        match result {
+            WidgetResult::Action(AppAction::ApplyGlobalEnumDefinition {
+                name,
+                definition: Some(new_def),
+                rename_from,
+            }) => {
+                assert_eq!(name, "NewGlobal");
+                assert_eq!(rename_from.as_deref(), Some("OldGlobal"));
+                assert_eq!(
+                    new_def.source_file, None,
+                    "renaming a global enum must clear source_file"
+                );
+            }
+            other => panic!("expected ApplyGlobalEnumDefinition, got {other:?}"),
+        }
     }
 }

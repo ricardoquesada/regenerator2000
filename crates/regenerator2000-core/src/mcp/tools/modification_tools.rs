@@ -1978,44 +1978,17 @@ pub(crate) fn update_project_enum_impl(
         old_definition.description.clone()
     };
 
+    let target_name = new_name.unwrap_or(name);
     let updated_def = EnumDefinition {
-        name: new_name.unwrap_or(name).to_string(),
+        name: target_name.to_string(),
         description: desc,
         variants,
         source_file: old_definition.source_file.clone(),
     };
 
-    let cmd = if let Some(n) = new_name
-        && n != name
-    {
-        let mut batch_cmds = Vec::new();
-        for (loc, entry) in app_state.annotations.iter() {
-            if entry.enum_usage.as_deref() == Some(name) {
-                batch_cmds.push(Command::SetEnumUsage {
-                    location: loc,
-                    new_enum: Some(n.to_string()),
-                    old_enum: Some(name.to_string()),
-                });
-            }
-        }
-        batch_cmds.push(Command::SetEnumDefinition {
-            name: name.to_string(),
-            new_definition: None,
-            old_definition: Some(old_definition),
-        });
-        batch_cmds.push(Command::SetEnumDefinition {
-            name: n.to_string(),
-            new_definition: Some(updated_def),
-            old_definition: None,
-        });
-        Command::Batch(batch_cmds)
-    } else {
-        Command::SetEnumDefinition {
-            name: name.to_string(),
-            new_definition: Some(updated_def),
-            old_definition: Some(old_definition),
-        }
-    };
+    let rename_from = new_name.filter(|&n| n != name).map(|_| name);
+    let cmd =
+        app_state.create_apply_project_enum_command(target_name, Some(updated_def), rename_from);
 
     cmd.apply(app_state);
     app_state.push_command(cmd);
@@ -2056,9 +2029,12 @@ pub(crate) fn delete_project_enum_impl(
     force: bool,
 ) -> Result<(), McpError> {
     let name = name.trim();
-    let old_definition = app_state.enums.get(name).cloned().ok_or_else(|| {
-        make_mcp_error(-32602, format!("Enum '{name}' not found in project enums"))
-    })?;
+    if !app_state.enums.contains_key(name) {
+        return Err(make_mcp_error(
+            -32602,
+            format!("Enum '{name}' not found in project enums"),
+        ));
+    }
 
     let usages: Vec<Location> = app_state
         .annotations
@@ -2085,26 +2061,7 @@ pub(crate) fn delete_project_enum_impl(
         ));
     }
 
-    let delete_def_cmd = Command::SetEnumDefinition {
-        name: name.to_string(),
-        new_definition: None,
-        old_definition: Some(old_definition),
-    };
-
-    let command = if usages.is_empty() {
-        delete_def_cmd
-    } else {
-        let mut batch_cmds: Vec<Command> = usages
-            .into_iter()
-            .map(|location| Command::SetEnumUsage {
-                location,
-                new_enum: None,
-                old_enum: Some(name.to_string()),
-            })
-            .collect();
-        batch_cmds.push(delete_def_cmd);
-        Command::Batch(batch_cmds)
-    };
+    let command = app_state.create_apply_project_enum_command(name, None, None);
 
     command.apply(app_state);
     app_state.push_command(command);

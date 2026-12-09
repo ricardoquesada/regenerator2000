@@ -2893,29 +2893,11 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 rename_from,
             } => {
                 ctx.preserve_cursor(|c| {
-                    let command = if let Some(old_name) = &rename_from
-                        && old_name != name
-                    {
-                        let old_definition = c.state.enums.get(old_name).cloned();
-                        let cmd_remove = Command::SetEnumDefinition {
-                            name: old_name.clone(),
-                            new_definition: None,
-                            old_definition,
-                        };
-                        let cmd_add = Command::SetEnumDefinition {
-                            name: name.clone(),
-                            new_definition: definition.clone(),
-                            old_definition: None,
-                        };
-                        Command::Batch(vec![cmd_remove, cmd_add])
-                    } else {
-                        let old_definition = c.state.enums.get(name).cloned();
-                        Command::SetEnumDefinition {
-                            name: name.clone(),
-                            new_definition: definition.clone(),
-                            old_definition,
-                        }
-                    };
+                    let command = c.state.create_apply_project_enum_command(
+                        name,
+                        definition.clone(),
+                        rename_from.as_deref(),
+                    );
                     command.apply(c.state);
                     c.state.push_command(command);
                     c.state.disassemble();
@@ -2937,20 +2919,29 @@ impl DomainActionHandler for DisassemblyActionHandler {
             } => {
                 let mut status_msg = String::new();
                 ctx.preserve_cursor(|c| {
-                    let old_name_ref = rename_from.as_ref().unwrap_or(name);
+                    let is_rename = rename_from
+                        .as_deref()
+                        .is_some_and(|old_name| old_name != name);
+                    let old_name_ref = rename_from.as_deref().unwrap_or(name);
                     let old_def = c.state.user_global_enums.get(old_name_ref).cloned();
 
-                    if let Some(old_name) = &rename_from
-                        && old_name != name
-                    {
-                        let _ = assets::delete_global_enum(old_name, old_def.as_ref());
-                        c.state.user_global_enums.remove(old_name);
-                    }
-
                     if let Some(mut def) = definition.clone() {
+                        if is_rename {
+                            def.source_file = None;
+                        }
                         match assets::save_global_enum(&mut def) {
                             Ok(_) => {
                                 c.state.user_global_enums.insert(name.clone(), def);
+                                if is_rename && let Some(old_name) = rename_from.as_deref() {
+                                    if let Err(err) =
+                                        assets::delete_global_enum(old_name, old_def.as_ref())
+                                    {
+                                        log::warn!(
+                                            "Failed to delete old global enum '{old_name}' after rename to '{name}': {err}"
+                                        );
+                                    }
+                                    c.state.user_global_enums.remove(old_name);
+                                }
                                 status_msg = format!("Saved global enum '{name}'");
                             }
                             Err(e) => {
@@ -6379,5 +6370,104 @@ mod tests {
                 "{assembler:?}: LineComment on closing scope delimiter must not open Comment dialog: {end_events:?}"
             );
         }
+    }
+
+    #[test]
+    fn apply_enum_definition_rename_and_delete_update_and_clear_usages_with_undo() {
+        use crate::Core;
+        use crate::state::EnumDefinition;
+
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xA9, 0x01, 0x60])
+            .expect("load fixture");
+
+        let colors_def = EnumDefinition {
+            name: "Colors".to_string(),
+            description: None,
+            variants: BTreeMap::from([(1, "WHITE".to_string())]),
+            source_file: None,
+        };
+        core.apply_action(AppAction::ApplyEnumDefinition {
+            name: "Colors".to_string(),
+            definition: Some(colors_def.clone()),
+            rename_from: None,
+        });
+        Command::SetEnumUsage {
+            location: Location::Offset(0),
+            new_enum: Some("Colors".to_string()),
+            old_enum: None,
+        }
+        .apply(&mut core.state);
+
+        // Rename "Colors" -> "Palette"
+        let palette_def = EnumDefinition {
+            name: "Palette".to_string(),
+            ..colors_def
+        };
+        core.apply_action(AppAction::ApplyEnumDefinition {
+            name: "Palette".to_string(),
+            definition: Some(palette_def),
+            rename_from: Some("Colors".to_string()),
+        });
+        assert_eq!(
+            core.state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.enum_usage.as_deref()),
+            Some("Palette"),
+            "rename must update enum_usage references"
+        );
+        assert!(!core.state.enums.contains_key("Colors"));
+        assert!(core.state.enums.contains_key("Palette"));
+
+        // Undo rename restores "Colors"
+        core.state.undo_last_command();
+        assert_eq!(
+            core.state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.enum_usage.as_deref()),
+            Some("Colors"),
+            "undo rename must restore enum_usage to Colors"
+        );
+
+        // Redo rename back to "Palette"
+        core.state.redo_last_command();
+        assert_eq!(
+            core.state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.enum_usage.as_deref()),
+            Some("Palette")
+        );
+
+        // Delete "Palette" clears enum_usage
+        core.apply_action(AppAction::ApplyEnumDefinition {
+            name: "Palette".to_string(),
+            definition: None,
+            rename_from: None,
+        });
+        assert_eq!(
+            core.state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.enum_usage.as_deref()),
+            None,
+            "delete must clear enum_usage references"
+        );
+        assert!(!core.state.enums.contains_key("Palette"));
+
+        // Undo delete restores "Palette" and its enum_usage
+        core.state.undo_last_command();
+        assert_eq!(
+            core.state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.enum_usage.as_deref()),
+            Some("Palette"),
+            "undo delete must restore enum_usage"
+        );
+        assert!(core.state.enums.contains_key("Palette"));
     }
 }
