@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
+use std::cell::Cell;
 
 const SEPARATOR_LEN: usize = 78;
 
@@ -35,6 +36,7 @@ pub struct CommentDialog {
     pub address: Addr,
     /// Canonical [`Location`] owning this comment.
     pub location: Location,
+    dialog_area: Cell<Rect>,
 }
 
 impl CommentDialog {
@@ -66,6 +68,7 @@ impl CommentDialog {
             comment_type,
             address,
             location,
+            dialog_area: Cell::new(Rect::default()),
         }
     }
 
@@ -114,6 +117,7 @@ impl Widget for CommentDialog {
             CommentType::Side => utils::centered_rect_adaptive(70, 40, 0, 3, area),
             CommentType::Line => utils::centered_rect_adaptive(70, 40, 40, 12, area),
         };
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
 
@@ -275,11 +279,39 @@ impl Widget for CommentDialog {
         _app_state: &mut AppState,
         ui_state: &mut UIState,
     ) -> WidgetResult {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if self.comment_type == CommentType::Line {
+                    self.textarea.cancel_selection();
+                    self.textarea.move_cursor(CursorMove::Up);
+                }
+                return WidgetResult::Handled;
+            }
+            MouseEventKind::ScrollDown => {
+                if self.comment_type == CommentType::Line {
+                    self.textarea.cancel_selection();
+                    self.textarea.move_cursor(CursorMove::Down);
+                }
+                return WidgetResult::Handled;
+            }
+            _ => {}
+        }
+
         let is_down = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let is_drag = mouse.kind == MouseEventKind::Drag(MouseButton::Left);
 
         if !is_down && !is_drag {
             return WidgetResult::Ignored;
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if is_down
+            && dialog_area.width > 0
+            && dialog_area.height > 0
+            && !widget::rect_contains(dialog_area, mouse.column, mouse.row)
+        {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
         }
 
         let ta_area = ui_state.comment_textarea_area;
@@ -292,14 +324,8 @@ impl Widget for CommentDialog {
         let clamped_row = row.clamp(ta_area.y, ta_area.y + ta_area.height.saturating_sub(1));
 
         // For a plain click, only handle it when the cursor is inside the area.
-        if is_down {
-            let inside = col >= ta_area.x
-                && col < ta_area.x + ta_area.width
-                && row >= ta_area.y
-                && row < ta_area.y + ta_area.height;
-            if !inside {
-                return WidgetResult::Ignored;
-            }
+        if is_down && !widget::rect_contains(ta_area, col, row) {
+            return WidgetResult::Handled;
         }
 
         let rel_row = clamped_row.saturating_sub(ta_area.y);
@@ -441,6 +467,81 @@ mod tests {
         assert!(
             row_after_page_down > 0 && row_after_page_down < 24,
             "Expected PageDown to move by one viewport page, got row {row_after_page_down}"
+        );
+    }
+
+    #[test]
+    fn test_comment_dialog_mouse_click_scroll_and_outside_close() {
+        let mut dialog = CommentDialog::new(
+            Some("Line zero\nLine one\nLine two"),
+            CommentType::Line,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw CommentDialog");
+
+        let ta_area = ui_state.comment_textarea_area;
+        // Click row 0, col 3 inside textarea.
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: ta_area.x + 3,
+                    row: ta_area.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Handled
+        );
+        assert_eq!(dialog.textarea.cursor(), DataCursor(0, 3));
+
+        // Scroll down/up moves cursor in Line mode without extending a selection.
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: ta_area.x,
+                row: ta_area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.textarea.cursor().0, 1);
+        assert!(!dialog.textarea.is_selecting());
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: ta_area.x,
+                row: ta_area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.textarea.cursor().0, 0);
+        assert!(!dialog.textarea.is_selecting());
+
+        // Outside click closes dialog.
+        assert_eq!(
+            dialog.handle_mouse(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 0,
+                    row: 0,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut app_state,
+                &mut ui_state,
+            ),
+            WidgetResult::Close
         );
     }
 }

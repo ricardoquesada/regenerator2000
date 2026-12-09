@@ -12,7 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui_image::{FilterType, Resize, StatefulImage};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,6 +58,8 @@ pub struct AboutDialog {
     egg_start: Option<Instant>,
     /// The last known rendered logo area (used for click hit-testing).
     logo_area: RefCell<Rect>,
+    /// The last known rendered dialog area (used for outside-click dismissal).
+    dialog_area: Cell<Rect>,
 }
 
 /// Rebuilds [`UIState::about_logo_protocol`] for the current logo, picker, and `dialog_bg`.
@@ -109,6 +111,7 @@ impl AboutDialog {
             logo_click_count: 0,
             egg_start: None,
             logo_area: RefCell::new(Rect::default()),
+            dialog_area: Cell::new(Rect::default()),
         }
     }
 
@@ -239,6 +242,7 @@ impl Widget for AboutDialog {
         let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
         let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
         let popup_area = Rect::new(x, y, popup_width, popup_height);
+        self.dialog_area.set(popup_area);
         ui_state.active_dialog_area = popup_area;
         f.render_widget(Clear, popup_area);
 
@@ -337,6 +341,15 @@ impl Widget for AboutDialog {
         // While the egg animation is running, swallow all clicks silently.
         if self.egg_alive() {
             return WidgetResult::Handled;
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width > 0
+            && dialog_area.height > 0
+            && !widget::rect_contains(dialog_area, mouse.column, mouse.row)
+        {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
         }
 
         // Hit-test against the logo area.
@@ -835,6 +848,35 @@ mod tests {
         assert!(
             rendered.contains("Commit: deadbeef (2026-12-05)"),
             "expected BuildInfo commit metadata in AboutDialog, got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn test_about_dialog_mouse_outside_click_closes() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.logo = None;
+        ui_state.picker = None;
+        let (tx, _rx) = mpsc::channel();
+        let mut dialog = AboutDialog::new(&mut ui_state, tx);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw AboutDialog");
+
+        let area = dialog.dialog_area.get();
+        assert_eq!(
+            dialog.handle_mouse(
+                left_click(area.x + 1, area.y + 1),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            dialog.handle_mouse(left_click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
         );
     }
 }

@@ -5,11 +5,12 @@ use crate::ui::view_disassembly::DisassemblyView;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Paragraph};
+use std::cell::Cell;
 
 /// Whether the fixed byte in [`CompleteAddressDialog`] is the low or high byte of the address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub struct CompleteAddressDialog {
     pub address: Addr,
     /// Canonical [`Location`] of the instruction being formatted.
     pub location: Location,
+    dialog_area: Cell<Rect>,
 }
 
 impl CompleteAddressDialog {
@@ -49,6 +51,7 @@ impl CompleteAddressDialog {
             known_byte_position,
             address,
             location,
+            dialog_area: Cell::new(Rect::default()),
         }
     }
 
@@ -125,6 +128,7 @@ impl Widget for CompleteAddressDialog {
         let block = widget::create_dialog_block(title, theme);
 
         let area = utils::centered_rect_adaptive(50, 40, 0, 3, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
 
@@ -209,6 +213,25 @@ impl Widget for CompleteAddressDialog {
             _ => WidgetResult::Handled,
         }
     }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && !widget::rect_contains(dialog_area, mouse.column, mouse.row)
+        {
+            ui_state.set_status_message("Cancelled");
+            return WidgetResult::Close;
+        }
+        WidgetResult::Handled
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +284,43 @@ mod tests {
             None
         );
         assert!(!app_state.labels.contains_key(&Location::Offset(2)));
+    }
+
+    #[test]
+    fn test_complete_address_mouse_inside_and_outside_dismiss() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = CompleteAddressDialog::new(
+            0x02,
+            KnownBytePosition::Low,
+            Addr(0x1000),
+            Location::Offset(0),
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw CompleteAddressDialog");
+
+        let area = dialog.dialog_area.get();
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert_eq!(
+            dialog.handle_mouse(click(area.x + 1, area.y + 1), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
+        );
+        assert_eq!(ui_state.status_message.as_deref(), Some("Cancelled"));
     }
 }
