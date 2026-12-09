@@ -267,7 +267,8 @@ impl Dis65Project {
                     let max_valid_len = 0x10000usize.saturating_sub(seg_addr_usize);
                     let valid_end = a + (b - a).min(max_valid_len);
 
-                    let matches_base = seg_origin == base_origin.wrapping_add(a as u16)
+                    let matches_base = usize::from(base_origin.0).checked_add(a)
+                        == Some(seg_addr_usize)
                         && seg_pre_label.is_none()
                         && !frame.disallow_inward
                         && !frame.disallow_outward;
