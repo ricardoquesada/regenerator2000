@@ -6,7 +6,7 @@ use crate::exporter;
 use crate::navigation;
 use crate::state::GlobalConfigUpdate;
 use crate::state::actions::AppAction;
-use regenerator2000_unpacker::UnpackConfig;
+use regenerator2000_unpacker::{TargetMachine, UnpackConfig};
 
 /// Handler for file management actions (`Save`, `Open`, `Export`, `Unpack`, and `FileInfo`).
 #[derive(Debug, Default)]
@@ -64,7 +64,10 @@ fn request_export_dialog(ctx: &mut ActionContext<'_>, format: ExportFormat) {
 }
 
 /// Emits a [`CoreEvent::UnpackStarted`] event with `config`.
-fn start_unpack(ctx: &mut ActionContext<'_>, config: UnpackConfig) {
+fn start_unpack(ctx: &mut ActionContext<'_>, mut config: UnpackConfig) {
+    config
+        .target_machine
+        .get_or_insert_with(|| TargetMachine::from(&ctx.state.settings.system));
     let load_addr = ctx.state.origin().0;
     let raw_data = ctx.state.raw_data.clone();
     ctx.events.push(CoreEvent::UnpackStarted {
@@ -290,6 +293,47 @@ mod tests {
                 load_addr: 0x0801,
                 ..
             }
+        )));
+    }
+
+    #[test]
+    fn test_unpack_binary_and_with_config_honor_selected_target_machine() {
+        use crate::state::System;
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1001), vec![0xEA, 0x60])
+            .expect("test binary should load");
+        state.settings.system = System::Vic20;
+        let mut view = CoreViewState::new();
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        let handler = FileActionHandler::new();
+        handler
+            .handle_action(&AppAction::UnpackBinary, &mut ctx)
+            .expect("UnpackBinary action should succeed");
+        assert!(ctx.events.iter().any(|e| matches!(
+            e,
+            CoreEvent::UnpackStarted { config, .. }
+                if config.target_machine == Some(TargetMachine::Vic20)
+        )));
+
+        ctx.events.clear();
+        handler
+            .handle_action(
+                &AppAction::UnpackBinaryWithConfig(UnpackConfig::default()),
+                &mut ctx,
+            )
+            .expect("UnpackBinaryWithConfig action should succeed");
+        assert!(ctx.events.iter().any(|e| matches!(
+            e,
+            CoreEvent::UnpackStarted { config, .. }
+                if config.target_machine == Some(TargetMachine::Vic20)
         )));
     }
 }

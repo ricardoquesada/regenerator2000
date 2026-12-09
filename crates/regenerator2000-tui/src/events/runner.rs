@@ -177,12 +177,14 @@ pub fn run_app<B: Backend>(
                 ui_state.new_version_available = Some(version);
                 should_render = true;
             }
-            AppEvent::UnpackProgress(count) => {
-                ui_state.set_status_message(format!("Unpacking... ${count:08X}"));
-                should_render = true;
+            AppEvent::UnpackProgress { generation, count } => {
+                if generation == ui_state.unpack_generation {
+                    ui_state.set_status_message(format!("Unpacking... ${count:08X}"));
+                    should_render = true;
+                }
             }
-            AppEvent::UnpackComplete(result) => {
-                handle_unpack_complete(result, &mut core, &mut ui_state);
+            AppEvent::UnpackComplete { generation, result } => {
+                handle_unpack_complete(generation, result, &mut core, &mut ui_state);
                 should_render = true;
             }
             AppEvent::Crossterm(crossterm_event) => match crossterm_event {
@@ -253,14 +255,22 @@ pub fn run_app<B: Backend>(
 /// [`EntryAnalysisMode`] from the pre-unpack dialog so disassembly only runs if confirmed.
 /// On failure, clears any pending [`EntryAnalysisMode`] and displays the error in the status bar.
 pub fn handle_unpack_complete(
+    generation: u64,
     result: Result<UnpackResult, UnpackError>,
     core: &mut Core,
     ui_state: &mut UIState,
 ) {
+    if generation != ui_state.unpack_generation {
+        return;
+    }
     let entry_mode = ui_state
         .pending_unpack_entry_mode
         .take()
         .unwrap_or_default();
+    if core.state.is_dirty() {
+        ui_state.set_status_message("Unpack discarded: active document has unsaved edits");
+        return;
+    }
     match result {
         Ok(result) => {
             ui_state.invalidate_bitmap_cache();
@@ -807,7 +817,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
         let unpack_result = sample_unpack_result();
 
-        handle_unpack_complete(Ok(unpack_result), &mut core, &mut ui_state);
+        handle_unpack_complete(0, Ok(unpack_result), &mut core, &mut ui_state);
 
         let status = ui_state
             .status_message
@@ -829,7 +839,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
         let unpack_result = sample_unpack_result();
 
-        handle_unpack_complete(Ok(unpack_result), &mut core, &mut ui_state);
+        handle_unpack_complete(0, Ok(unpack_result), &mut core, &mut ui_state);
 
         assert!(
             core.state
@@ -895,7 +905,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
         ui_state.pending_unpack_entry_mode = Some(EntryAnalysisMode::SkipEntryAnalysis);
 
-        handle_unpack_complete(Err(UnpackError::NoEntryPoint), &mut core, &mut ui_state);
+        handle_unpack_complete(0, Err(UnpackError::NoEntryPoint), &mut core, &mut ui_state);
 
         assert!(
             ui_state.pending_unpack_entry_mode.is_none(),
@@ -2123,6 +2133,84 @@ mod tests {
             format_window_title(&state),
             "Regenerator 2000",
             "all-control filename must fall back to default title"
+        );
+    }
+
+    #[test]
+    fn stale_unpack_generation_is_ignored() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xEA, 0xEA])
+            .expect("load active binary");
+        let original_raw = core.state.raw_data.clone();
+        let mut ui_state = UIState::new(Theme::default());
+        let stale_gen = ui_state.unpack_generation;
+        ui_state.bump_unpack_generation();
+
+        handle_unpack_complete(
+            stale_gen,
+            Ok(sample_unpack_result()),
+            &mut core,
+            &mut ui_state,
+        );
+
+        assert_eq!(core.state.raw_data, original_raw);
+        assert!(
+            ui_state.active_dialog.is_none(),
+            "stale unpack must not push ImportContextDialog"
+        );
+    }
+
+    #[test]
+    fn matching_unpack_generation_on_dirty_document_discards_without_overwriting() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xEA, 0xEA])
+            .expect("load active binary");
+        core.state.settings.description = "unsaved user edit".to_string();
+        assert!(core.state.is_dirty());
+        let original_raw = core.state.raw_data.clone();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.pending_unpack_entry_mode = Some(EntryAnalysisMode::SkipEntryAnalysis);
+        let current_gen = ui_state.unpack_generation;
+
+        handle_unpack_complete(
+            current_gen,
+            Ok(sample_unpack_result()),
+            &mut core,
+            &mut ui_state,
+        );
+
+        assert_eq!(core.state.raw_data, original_raw);
+        assert!(ui_state.pending_unpack_entry_mode.is_none());
+        assert!(ui_state.active_dialog.is_none());
+        assert_eq!(
+            ui_state.status_message.as_deref(),
+            Some("Unpack discarded: active document has unsaved edits")
+        );
+    }
+
+    #[test]
+    fn matching_unpack_generation_on_clean_document_applies_result() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xEA, 0xEA])
+            .expect("load active binary");
+        core.state.mark_clean();
+        assert!(!core.state.is_dirty());
+
+        let mut ui_state = UIState::new(Theme::default());
+        let current_gen = ui_state.unpack_generation;
+        let unpack_result = sample_unpack_result();
+        let expected_mem = unpack_result.data.clone();
+
+        handle_unpack_complete(current_gen, Ok(unpack_result), &mut core, &mut ui_state);
+
+        assert_eq!(core.state.raw_data, expected_mem);
+        assert!(
+            ui_state.active_dialog.is_some(),
+            "matching unpack on clean document must push ImportContextDialog"
         );
     }
 }

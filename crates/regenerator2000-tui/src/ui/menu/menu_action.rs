@@ -395,6 +395,7 @@ fn apply_core_event(
             load_addr,
             config,
         } => {
+            let generation = ui_state.bump_unpack_generation();
             ui_state.set_status_message("Unpacking... $00000000");
             let tx = event_tx.clone();
             thread::spawn(move || {
@@ -404,7 +405,7 @@ fn apply_core_event(
                     let now = Instant::now();
                     if now.duration_since(last_update.get()) >= Duration::from_millis(50) {
                         last_update.set(now);
-                        let _ = progress_tx.send(AppEvent::UnpackProgress(count));
+                        let _ = progress_tx.send(AppEvent::UnpackProgress { generation, count });
                     }
                 };
                 let result = regenerator2000_unpacker::unpack(
@@ -413,7 +414,7 @@ fn apply_core_event(
                     &config,
                     Some(&progress_cb),
                 );
-                let _ = tx.send(AppEvent::UnpackComplete(result));
+                let _ = tx.send(AppEvent::UnpackComplete { generation, result });
             });
         }
         CoreEvent::StartMcpServerRequested => {

@@ -35,8 +35,18 @@ pub enum AppEvent {
     Tick,
     /// Notification that a newer application version is available.
     UpdateAvailable(String),
-    /// Progress update from the background unpacker thread (instruction count).
-    UnpackProgress(u64),
+    /// Progress update from the background unpacker thread (generation token and instruction count).
+    UnpackProgress {
+        /// Unpack generation token matching [`UIState::unpack_generation`](crate::ui_state::UIState::unpack_generation).
+        generation: u64,
+        /// Emulated instruction count reported so far.
+        count: u64,
+    },
     /// Completion notification from the background unpacker thread.
-    UnpackComplete(Result<UnpackResult, UnpackError>),
+    UnpackComplete {
+        /// Unpack generation token matching [`UIState::unpack_generation`](crate::ui_state::UIState::unpack_generation).
+        generation: u64,
+        /// Final unpack result or error.
+        result: Result<UnpackResult, UnpackError>,
+    },
 }

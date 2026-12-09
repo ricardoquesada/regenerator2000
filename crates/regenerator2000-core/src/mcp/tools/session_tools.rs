@@ -12,11 +12,14 @@ use crate::state::Addr;
 use crate::state::LabelLocality;
 use crate::state::{AppState, GlobalConfigUpdate};
 use crate::view_state::CoreViewState;
-use regenerator2000_unpacker::UnpackConfig;
+use regenerator2000_unpacker::{TargetMachine, UnpackConfig};
 use serde_json::{Value, json};
 use std::mem;
 #[cfg(test)]
 use std::path::Path;
+
+/// Upper bound on instruction steps an MCP caller may request in a single unpack call.
+const MAX_MCP_UNPACK_INSTRUCTIONS: u64 = 100_000_000;
 
 /// Returns JSON schemas for session, project, and undo/redo tools.
 #[must_use]
@@ -72,6 +75,24 @@ pub fn handle_call(
     }
 }
 
+/// Builds an [`UnpackConfig`] from `app_state` and MCP `args`, clamping `max_instructions`
+/// to [`MAX_MCP_UNPACK_INSTRUCTIONS`].
+fn build_unpack_config(app_state: &AppState, args: &Value) -> Result<UnpackConfig, McpError> {
+    let mut config = UnpackConfig {
+        target_machine: Some(TargetMachine::from(&app_state.settings.system)),
+        forced_entry: parse_optional_address_arg(args, "entry_point")?.map(|a| a.0),
+        forced_ret_addr: parse_optional_address_arg(args, "return_address")?.map(|a| a.0),
+        forced_dep_addr: parse_optional_address_arg(args, "depacker_address")?.map(|a| a.0),
+        ..UnpackConfig::default()
+    };
+
+    if let Some(max_inst) = args.get("max_instructions").and_then(Value::as_u64) {
+        config.max_instructions = max_inst.min(MAX_MCP_UNPACK_INSTRUCTIONS);
+    }
+
+    Ok(config)
+}
+
 /// Runs dynamic 6502 unpacking emulation and loads the unpacked image into `app_state`.
 ///
 /// # Errors
@@ -82,16 +103,7 @@ fn unpack_binary_impl(
     view_state: &mut CoreViewState,
     args: &Value,
 ) -> Result<Value, McpError> {
-    let mut config = UnpackConfig {
-        forced_entry: parse_optional_address_arg(args, "entry_point")?.map(|a| a.0),
-        forced_ret_addr: parse_optional_address_arg(args, "return_address")?.map(|a| a.0),
-        forced_dep_addr: parse_optional_address_arg(args, "depacker_address")?.map(|a| a.0),
-        ..UnpackConfig::default()
-    };
-
-    if let Some(max_inst) = args.get("max_instructions").and_then(Value::as_u64) {
-        config.max_instructions = max_inst;
-    }
+    let config = build_unpack_config(app_state, args)?;
 
     let result =
         regenerator2000_unpacker::unpack(&app_state.raw_data, app_state.origin().0, &config, None)
@@ -320,5 +332,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_unpack_config_uses_selected_target_machine_and_clamps_max_instructions() {
+        use crate::state::System;
+
+        let mut app_state = AppState::new();
+        app_state.settings.system = System::Vic20;
+
+        let config = build_unpack_config(&app_state, &json!({ "max_instructions": u64::MAX }))
+            .expect("build_unpack_config should succeed");
+        assert_eq!(config.target_machine, Some(TargetMachine::Vic20));
+        assert!(
+            config.max_instructions <= MAX_MCP_UNPACK_INSTRUCTIONS,
+            "max_instructions must be capped to {MAX_MCP_UNPACK_INSTRUCTIONS}, got {}",
+            config.max_instructions
+        );
+        assert_eq!(config.max_instructions, MAX_MCP_UNPACK_INSTRUCTIONS);
     }
 }

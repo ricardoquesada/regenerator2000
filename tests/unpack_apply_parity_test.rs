@@ -39,7 +39,7 @@ fn run_tui_unpack_flow(prg_path: &Path) -> (AppState, CoreViewState, Option<&'st
         None,
     );
     let detected_packer = result.as_ref().ok().and_then(|r| r.packer);
-    handle_unpack_complete(result, &mut core, &mut ui_state);
+    handle_unpack_complete(ui_state.unpack_generation, result, &mut core, &mut ui_state);
 
     let mut dialog = ui_state
         .active_dialog
@@ -222,7 +222,7 @@ fn tui_unpack_poke4k_respects_unchecked_entry_disassembly_toggle() {
         &UnpackConfig::default(),
         None,
     );
-    handle_unpack_complete(result, &mut core, &mut ui_state);
+    handle_unpack_complete(ui_state.unpack_generation, result, &mut core, &mut ui_state);
 
     // While the 2nd dialog is open, unpacked bytes must remain Undefined with no "start" label or disassembled instructions.
     assert!(

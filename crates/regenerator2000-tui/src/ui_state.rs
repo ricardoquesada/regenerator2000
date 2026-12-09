@@ -192,6 +192,9 @@ pub struct UIState {
     /// post-unpack `ImportContextDialog` so the user's `[ ] Disassemble from Entry Point Address`
     /// toggle persists across unpacking.
     pub pending_unpack_entry_mode: Option<EntryAnalysisMode>,
+    /// Monotonic generation token incremented whenever a new unpack starts or a new document
+    /// replaces the active session so stale background unpack events are ignored.
+    pub unpack_generation: u64,
 
     /// Last terminal window title emitted via `SetTitle` to avoid redundant escape writes.
     pub last_window_title: Option<String>,
@@ -265,6 +268,7 @@ impl UIState {
             minimap_area: Rect::default(),
             comment_textarea_area: Rect::default(),
             pending_unpack_entry_mode: None,
+            unpack_generation: 0,
             last_window_title: None,
             last_disassembly_click: ClickTracker::new(),
         }
@@ -353,6 +357,12 @@ impl UIState {
         Rect::new(0, 0, width, height)
     }
 
+    /// Advances [`Self::unpack_generation`] and returns the new generation token.
+    pub fn bump_unpack_generation(&mut self) -> u64 {
+        self.unpack_generation = self.unpack_generation.wrapping_add(1);
+        self.unpack_generation
+    }
+
     /// Clears cached decoded bitmaps and marks any existing [`UIState::bitmap_protocol`] as
     /// stale (`None` key) so the next render re-encodes in place without leaking Kitty IDs.
     pub fn invalidate_bitmap_cache(&mut self) {
@@ -365,6 +375,7 @@ impl UIState {
     /// Resets transient UI state, clears all selections, and restores saved pane cursors from
     /// `loaded_data`.
     pub fn restore_session(&mut self, loaded_data: &LoadedProjectData, app_state: &AppState) {
+        self.bump_unpack_generation();
         self.invalidate_bitmap_cache();
         self.cached_blocks_items = None;
         self.pending_unpack_entry_mode = None;
