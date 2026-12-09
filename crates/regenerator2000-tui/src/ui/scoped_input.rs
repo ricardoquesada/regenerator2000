@@ -8,12 +8,13 @@ use crate::theme::Theme;
 use crate::ui::widget::{self, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui_textarea::{CursorMove, TextArea};
+use std::cell::Cell;
 
 /// Outcome of routing a [`KeyEvent`] through [`ScopedInputModal::handle_key`].
 #[must_use]
@@ -50,6 +51,9 @@ pub(crate) struct ScopedInputModal {
     pub lock_scope: bool,
     /// Inline validation error that the footer shows when `Enter` fails validation.
     pub error_message: Option<String>,
+    dialog_area: Cell<Rect>,
+    input_area: Cell<Rect>,
+    checkbox_area: Cell<Rect>,
 }
 
 impl ScopedInputModal {
@@ -69,6 +73,9 @@ impl ScopedInputModal {
             editing_scope: false,
             lock_scope: scope_lock == ScopeLock::Locked,
             error_message: None,
+            dialog_area: Cell::new(Rect::default()),
+            input_area: Cell::new(Rect::default()),
+            checkbox_area: Cell::new(Rect::default()),
         }
     }
 
@@ -100,6 +107,7 @@ impl ScopedInputModal {
         let block = widget::create_dialog_block(title, theme);
         // Height: 2 (dialog border) + 3 (input with border) + 1 (checkbox) + 2 (footer) = 8
         let dialog_area = utils::centered_rect_adaptive(75, 92, 0, 8, area);
+        self.dialog_area.set(dialog_area);
         f.render_widget(Clear, dialog_area);
         f.render_widget(block.clone(), dialog_area);
 
@@ -111,6 +119,8 @@ impl ScopedInputModal {
                 Constraint::Length(2),
             ])
             .split(block.inner(dialog_area));
+        self.input_area.set(layout[0]);
+        self.checkbox_area.set(layout[1]);
 
         let mut textarea = self.textarea.clone();
         let border_fg = if self.editing_scope {
@@ -216,6 +226,38 @@ impl ScopedInputModal {
         }
     }
 
+    /// Routes `mouse` clicks across the dialog border, text input, and scope checkbox.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) -> ScopedInputEvent {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return ScopedInputEvent::Handled;
+        }
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return ScopedInputEvent::Handled;
+        }
+        if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+            return ScopedInputEvent::Cancel;
+        }
+
+        let input_area = self.input_area.get();
+        if widget::rect_contains(input_area, mouse.column, mouse.row) {
+            self.editing_scope = false;
+            widget::jump_textarea_cursor(&mut self.textarea, input_area, mouse, true);
+            return ScopedInputEvent::Handled;
+        }
+
+        if widget::rect_contains(self.checkbox_area.get(), mouse.column, mouse.row) {
+            self.editing_scope = true;
+            if !self.lock_scope {
+                self.error_message = None;
+                return ScopedInputEvent::ToggleScope;
+            }
+            return ScopedInputEvent::Handled;
+        }
+
+        ScopedInputEvent::Handled
+    }
+
     /// Applies supported single-line `Ctrl` cursor and delete chords.
     fn apply_ctrl_chord(&mut self, c: char) {
         match c.to_ascii_lowercase() {
@@ -315,6 +357,11 @@ pub(crate) mod test_support {
 
         pub(crate) fn render(&mut self) -> String {
             render_widget_text(&self.dialog, &self.app_state, &mut self.ui_state)
+        }
+
+        pub(crate) fn mouse(&mut self, mouse: MouseEvent) -> WidgetResult {
+            self.dialog
+                .handle_mouse(mouse, &mut self.app_state, &mut self.ui_state)
         }
     }
 

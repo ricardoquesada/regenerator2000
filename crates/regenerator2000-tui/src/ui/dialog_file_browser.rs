@@ -166,6 +166,7 @@ pub struct FileBrowserDialog {
     pub sub_dialog: Option<Box<dyn Widget>>,
     dialog_area: Cell<Rect>,
     list_area: Cell<Rect>,
+    filename_area: Cell<Rect>,
     list_state: RefCell<ListState>,
 }
 
@@ -198,6 +199,7 @@ impl FileBrowserDialog {
             sub_dialog: None,
             dialog_area: Cell::new(Rect::default()),
             list_area: Cell::new(Rect::default()),
+            filename_area: Cell::new(Rect::default()),
             list_state: RefCell::new(ListState::default()),
         };
         dialog.refresh_files();
@@ -352,6 +354,7 @@ impl FileBrowserDialog {
             let area = utils::centered_rect_adaptive(60, 64, 50, 14, area);
             ui_state.active_dialog_area = area;
             self.dialog_area.set(area);
+            self.filename_area.set(Rect::default());
             f.render_widget(Clear, area);
 
             let inner = block.inner(area);
@@ -463,6 +466,7 @@ impl FileBrowserDialog {
             });
 
         let input_inner = input_block.inner(dialog_layout[2]);
+        self.filename_area.set(dialog_layout[2]);
         f.render_widget(input_block, dialog_layout[2]);
 
         let ext = self.mode.target_extension().unwrap_or("");
@@ -932,6 +936,10 @@ impl Widget for FileBrowserDialog {
                     ui_state.set_status_message("Ready");
                     return WidgetResult::Close;
                 }
+                if widget::rect_contains(self.filename_area.get(), mouse.column, mouse.row) {
+                    self.focus = FileBrowserFocus::Filename;
+                    return WidgetResult::Handled;
+                }
                 let list_area = self.list_area.get();
                 if widget::rect_contains(list_area, mouse.column, mouse.row) {
                     let rel_row = usize::from(mouse.row.saturating_sub(list_area.y));
@@ -950,6 +958,10 @@ impl Widget for FileBrowserDialog {
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        widget::handle_sub_dialog_close(&mut self.sub_dialog)
     }
 }
 
@@ -1664,5 +1676,38 @@ mod tests {
             rendered.contains("bad[31mfile.prg"),
             "expected sanitized filename in rendered dialog:\n{rendered}"
         );
+    }
+
+    #[test]
+    fn test_file_browser_mouse_click_filename_switches_focus() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = FileBrowserDialog::new_save_project(
+            Some("demo.regen2000proj".to_string()),
+            PathBuf::from("/tmp"),
+        );
+        dialog.focus = FileBrowserFocus::DirectoryList;
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw save FileBrowserDialog");
+
+        let filename_area = dialog.filename_area.get();
+        let res = dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: filename_area.x + 1,
+                row: filename_area.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(res, WidgetResult::Handled);
+        assert_eq!(dialog.focus, FileBrowserFocus::Filename);
     }
 }

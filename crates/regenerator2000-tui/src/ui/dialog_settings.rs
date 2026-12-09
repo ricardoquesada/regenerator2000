@@ -20,6 +20,13 @@ pub struct SettingsDialog {
     /// Whether the theme picker sub-popup is open.
     pub is_selecting_theme: bool,
     dialog_area: Cell<Rect>,
+    row_rects: Cell<[Rect; 10]>,
+    entropy_dec_area: Cell<Rect>,
+    entropy_inc_area: Cell<Rect>,
+    theme_dec_area: Cell<Rect>,
+    theme_inc_area: Cell<Rect>,
+    popup_area: Cell<Rect>,
+    popup_offset: Cell<usize>,
 }
 
 impl SettingsDialog {
@@ -45,6 +52,16 @@ impl SettingsDialog {
         }
     }
 
+    fn select_theme_index(app_state: &mut AppState, ui_state: &mut UIState, idx: usize) {
+        let themes = Theme::all_names();
+        let Some(new_theme) = themes.get(idx).cloned() else {
+            return;
+        };
+        app_state.system_config.theme.clone_from(&new_theme);
+        ui_state.theme = Theme::from_name(&new_theme);
+        let _ = app_state.system_config.save();
+    }
+
     fn cycle_theme(app_state: &mut AppState, ui_state: &mut UIState, delta: isize) {
         let themes = Theme::all_names();
         if themes.is_empty() {
@@ -58,10 +75,61 @@ impl SettingsDialog {
         } else {
             (idx + 1) % len
         };
-        let new_theme = themes[new_idx].clone();
-        app_state.system_config.theme.clone_from(&new_theme);
-        ui_state.theme = Theme::from_name(&new_theme);
+        Self::select_theme_index(app_state, ui_state, new_idx);
+    }
+
+    fn step_entropy(app_state: &mut AppState, delta: f32) {
+        app_state.system_config.entropy_threshold =
+            (app_state.system_config.entropy_threshold + delta).clamp(0.0, 8.0);
         let _ = app_state.system_config.save();
+    }
+
+    fn toggle_selected_checkbox(&self, app_state: &mut AppState) {
+        let toggled = match self.selected_index {
+            0 => {
+                app_state.system_config.sync_blocks_view =
+                    !app_state.system_config.sync_blocks_view;
+                true
+            }
+            1 => {
+                app_state.system_config.sync_hex_dump = !app_state.system_config.sync_hex_dump;
+                true
+            }
+            2 => {
+                app_state.system_config.sync_sprites_view =
+                    !app_state.system_config.sync_sprites_view;
+                true
+            }
+            3 => {
+                app_state.system_config.sync_charset_view =
+                    !app_state.system_config.sync_charset_view;
+                true
+            }
+            4 => {
+                app_state.system_config.sync_bitmap_view =
+                    !app_state.system_config.sync_bitmap_view;
+                true
+            }
+            5 => {
+                app_state.system_config.open_last_project =
+                    !app_state.system_config.open_last_project;
+                true
+            }
+            6 => {
+                app_state.system_config.default_is_unexplored =
+                    !app_state.system_config.default_is_unexplored;
+                true
+            }
+            7 => {
+                app_state.system_config.check_for_updates =
+                    !app_state.system_config.check_for_updates;
+                true
+            }
+            _ => false,
+        };
+        if toggled {
+            let _ = app_state.system_config.save();
+        }
     }
 }
 
@@ -73,6 +141,12 @@ impl Widget for SettingsDialog {
         let area = utils::centered_rect_adaptive(50, 66, 40, 18, area);
         ui_state.active_dialog_area = area;
         self.dialog_area.set(area);
+        self.row_rects.set([Rect::default(); 10]);
+        self.entropy_dec_area.set(Rect::default());
+        self.entropy_inc_area.set(Rect::default());
+        self.theme_dec_area.set(Rect::default());
+        self.theme_inc_area.set(Rect::default());
+        self.popup_area.set(Rect::default());
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
 
@@ -165,6 +239,7 @@ impl Widget for SettingsDialog {
             }
         };
 
+        let mut rects = [Rect::default(); 10];
         for (i, item) in items.into_iter().enumerate() {
             let style = if self.selected_index == i {
                 Style::default()
@@ -176,13 +251,24 @@ impl Widget for SettingsDialog {
 
             let y = inner.y + 1 + i as u16 + group_offset(i);
             let width = inner.width.saturating_sub(4);
-            if y < inner.bottom() && width > 0 {
-                f.render_widget(
-                    Paragraph::new(item).style(style),
-                    Rect::new(inner.x + 2, y, width, 1),
-                );
+            if y < inner.bottom().saturating_sub(1) && width > 0 {
+                let row_rect = Rect::new(inner.x + 2, y, width, 1);
+                if i < rects.len() {
+                    rects[i] = row_rect;
+                }
+                if i == 8 {
+                    let (dec, inc) = widget::angle_bracket_rects(row_rect, &item);
+                    self.entropy_dec_area.set(dec);
+                    self.entropy_inc_area.set(inc);
+                } else if i == 9 {
+                    let (dec, inc) = widget::angle_bracket_rects(row_rect, &item);
+                    self.theme_dec_area.set(dec);
+                    self.theme_inc_area.set(inc);
+                }
+                f.render_widget(Paragraph::new(item).style(style), row_rect);
             }
         }
+        self.row_rects.set(rects);
 
         // Footer hint at bottom of inner area
         if inner.height > 1 && inner.width > 0 {
@@ -198,6 +284,8 @@ impl Widget for SettingsDialog {
         // Theme Selection Popup
         if self.is_selecting_theme {
             let popup_area = utils::centered_rect_adaptive(40, 30, 30, 13, area);
+            self.popup_area.set(popup_area);
+            ui_state.active_dialog_area = popup_area;
             f.render_widget(Clear, popup_area);
             let block = widget::create_dialog_block(" Select Theme ", theme);
 
@@ -229,6 +317,7 @@ impl Widget for SettingsDialog {
                 .block(block)
                 .highlight_style(Style::default().add_modifier(Modifier::BOLD));
             f.render_stateful_widget(list, popup_area, &mut list_state);
+            self.popup_offset.set(list_state.offset());
         }
     }
 
@@ -266,9 +355,7 @@ impl Widget for SettingsDialog {
             }
             KeyCode::Left | KeyCode::Char('h') if key.modifiers.is_empty() => {
                 if !self.is_selecting_theme && self.selected_index == 8 {
-                    app_state.system_config.entropy_threshold =
-                        (app_state.system_config.entropy_threshold - 0.1).max(0.0);
-                    let _ = app_state.system_config.save();
+                    Self::step_entropy(app_state, -0.1);
                 } else if !self.is_selecting_theme && self.selected_index == 9 {
                     Self::cycle_theme(app_state, ui_state, -1);
                 }
@@ -276,9 +363,7 @@ impl Widget for SettingsDialog {
             }
             KeyCode::Right | KeyCode::Char('l') if key.modifiers.is_empty() => {
                 if !self.is_selecting_theme && self.selected_index == 8 {
-                    app_state.system_config.entropy_threshold =
-                        (app_state.system_config.entropy_threshold + 0.1).min(8.0);
-                    let _ = app_state.system_config.save();
+                    Self::step_entropy(app_state, 0.1);
                 } else if !self.is_selecting_theme && self.selected_index == 9 {
                     Self::cycle_theme(app_state, ui_state, 1);
                 }
@@ -294,52 +379,7 @@ impl Widget for SettingsDialog {
                     self.is_selecting_theme = true;
                     return WidgetResult::Handled;
                 }
-                let toggled = match self.selected_index {
-                    0 => {
-                        app_state.system_config.sync_blocks_view =
-                            !app_state.system_config.sync_blocks_view;
-                        true
-                    }
-                    1 => {
-                        app_state.system_config.sync_hex_dump =
-                            !app_state.system_config.sync_hex_dump;
-                        true
-                    }
-                    2 => {
-                        app_state.system_config.sync_sprites_view =
-                            !app_state.system_config.sync_sprites_view;
-                        true
-                    }
-                    3 => {
-                        app_state.system_config.sync_charset_view =
-                            !app_state.system_config.sync_charset_view;
-                        true
-                    }
-                    4 => {
-                        app_state.system_config.sync_bitmap_view =
-                            !app_state.system_config.sync_bitmap_view;
-                        true
-                    }
-                    5 => {
-                        app_state.system_config.open_last_project =
-                            !app_state.system_config.open_last_project;
-                        true
-                    }
-                    6 => {
-                        app_state.system_config.default_is_unexplored =
-                            !app_state.system_config.default_is_unexplored;
-                        true
-                    }
-                    7 => {
-                        app_state.system_config.check_for_updates =
-                            !app_state.system_config.check_for_updates;
-                        true
-                    }
-                    _ => false,
-                };
-                if toggled {
-                    let _ = app_state.system_config.save();
-                }
+                self.toggle_selected_checkbox(app_state);
                 WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
@@ -356,35 +396,98 @@ impl Widget for SettingsDialog {
         if dialog_area.width == 0 || dialog_area.height == 0 {
             return WidgetResult::Handled;
         }
+        if self.is_selecting_theme {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => Self::cycle_theme(app_state, ui_state, -1),
+                MouseEventKind::ScrollDown => Self::cycle_theme(app_state, ui_state, 1),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let popup_area = self.popup_area.get();
+                    if widget::is_close_button_click(popup_area, mouse)
+                        || !widget::rect_contains(popup_area, mouse.column, mouse.row)
+                    {
+                        self.is_selecting_theme = false;
+                    } else if let Some(idx) =
+                        widget::popup_clicked_index(popup_area, self.popup_offset.get(), mouse)
+                        && idx < Theme::all_names().len()
+                    {
+                        Self::select_theme_index(app_state, ui_state, idx);
+                        self.is_selecting_theme = false;
+                    }
+                }
+                _ => {}
+            }
+            return WidgetResult::Handled;
+        }
+
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                if self.is_selecting_theme {
-                    Self::cycle_theme(app_state, ui_state, -1);
-                } else {
-                    self.previous();
-                }
+                self.previous();
                 WidgetResult::Handled
             }
             MouseEventKind::ScrollDown => {
-                if self.is_selecting_theme {
-                    Self::cycle_theme(app_state, ui_state, 1);
-                } else {
-                    self.next();
+                self.next();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                let rects = self.row_rects.get();
+                if let Some(idx) = rects
+                    .iter()
+                    .position(|&rect| widget::rect_contains(rect, mouse.column, mouse.row))
+                {
+                    self.selected_index = idx;
+                    match idx {
+                        0..=7 => self.toggle_selected_checkbox(app_state),
+                        8 => {
+                            if widget::rect_contains(
+                                self.entropy_dec_area.get(),
+                                mouse.column,
+                                mouse.row,
+                            ) {
+                                Self::step_entropy(app_state, -0.1);
+                            } else if widget::rect_contains(
+                                self.entropy_inc_area.get(),
+                                mouse.column,
+                                mouse.row,
+                            ) {
+                                Self::step_entropy(app_state, 0.1);
+                            }
+                        }
+                        9 => {
+                            if widget::rect_contains(
+                                self.theme_dec_area.get(),
+                                mouse.column,
+                                mouse.row,
+                            ) {
+                                Self::cycle_theme(app_state, ui_state, -1);
+                            } else if widget::rect_contains(
+                                self.theme_inc_area.get(),
+                                mouse.column,
+                                mouse.row,
+                            ) {
+                                Self::cycle_theme(app_state, ui_state, 1);
+                            } else {
+                                self.is_selecting_theme = true;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 WidgetResult::Handled
             }
-            MouseEventKind::Down(MouseButton::Left)
-                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) =>
-            {
-                if self.is_selecting_theme {
-                    self.is_selecting_theme = false;
-                    WidgetResult::Handled
-                } else {
-                    ui_state.set_status_message("Ready");
-                    WidgetResult::Close
-                }
-            }
             _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        if self.is_selecting_theme {
+            self.is_selecting_theme = false;
+            WidgetResult::Handled
+        } else {
+            WidgetResult::Close
         }
     }
 }
@@ -525,5 +628,114 @@ mod tests {
             ),
             WidgetResult::Close
         );
+    }
+
+    #[test]
+    fn test_settings_dialog_mouse_clicks_rows_arrows_and_theme_popup() {
+        let mut app_state = AppState::new();
+        app_state.system_config.entropy_threshold = 5.0;
+        let themes = Theme::all_names();
+        app_state.system_config.theme = themes[0].clone();
+        let mut ui_state = UIState::new(Theme::from_name(&themes[0]));
+        let mut dialog = SettingsDialog::new();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("drawing SettingsDialog should succeed");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Click checkbox row 2 (sync_sprites_view).
+        let row2 = dialog.row_rects.get()[2];
+        let before_sprites = app_state.system_config.sync_sprites_view;
+        dialog.handle_mouse(click(row2.x, row2.y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.selected_index, 2);
+        assert_eq!(app_state.system_config.sync_sprites_view, !before_sprites);
+
+        // Click entropy '<' and '>' arrows.
+        let dec = dialog.entropy_dec_area.get();
+        dialog.handle_mouse(click(dec.x, dec.y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.selected_index, 8);
+        assert!((app_state.system_config.entropy_threshold - 4.9).abs() < 0.01);
+
+        let inc = dialog.entropy_inc_area.get();
+        dialog.handle_mouse(click(inc.x, inc.y), &mut app_state, &mut ui_state);
+        assert!((app_state.system_config.entropy_threshold - 5.0).abs() < 0.01);
+
+        // Click theme '>' arrow cycles to next theme.
+        let theme_inc = dialog.theme_inc_area.get();
+        dialog.handle_mouse(
+            click(theme_inc.x, theme_inc.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.selected_index, 9);
+        assert_eq!(app_state.system_config.theme, themes[1]);
+
+        // Click theme '<' arrow cycles back to first theme.
+        let theme_dec = dialog.theme_dec_area.get();
+        dialog.handle_mouse(
+            click(theme_dec.x, theme_dec.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(app_state.system_config.theme, themes[0]);
+
+        // Click on the Theme label (not arrows) opens the theme selection popup.
+        let row9 = dialog.row_rects.get()[9];
+        dialog.handle_mouse(click(row9.x, row9.y), &mut app_state, &mut ui_state);
+        assert!(dialog.is_selecting_theme);
+
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("drawing SettingsDialog with theme popup should succeed");
+
+        // Click outside the popup closes only the popup, not the dialog.
+        let res = dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state);
+        assert_eq!(res, WidgetResult::Handled);
+        assert!(!dialog.is_selecting_theme);
+
+        // Re-open popup and click the 2nd visible theme inside popup.
+        dialog.handle_mouse(click(row9.x, row9.y), &mut app_state, &mut ui_state);
+        assert!(dialog.is_selecting_theme);
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-drawing SettingsDialog with theme popup should succeed");
+        let popup = dialog.popup_area.get();
+        let expected_idx = dialog.popup_offset.get() + 1;
+        let res = dialog.handle_mouse(
+            click(popup.x + 1, popup.y + 2),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(res, WidgetResult::Handled);
+        assert!(!dialog.is_selecting_theme);
+        assert_eq!(app_state.system_config.theme, themes[expected_idx]);
+
+        // Clicking [x] on the Theme popup closes only the popup.
+        dialog.handle_mouse(click(row9.x, row9.y), &mut app_state, &mut ui_state);
+        assert!(dialog.is_selecting_theme);
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw SettingsDialog with theme popup for [x] close");
+        let popup = dialog.popup_area.get();
+        assert_eq!(ui_state.active_dialog_area, popup);
+        assert_eq!(
+            dialog.handle_mouse(
+                click(popup.right() - 2, popup.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert!(!dialog.is_selecting_theme);
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
     }
 }

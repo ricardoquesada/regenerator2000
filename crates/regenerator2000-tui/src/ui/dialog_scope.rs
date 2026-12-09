@@ -3,13 +3,14 @@
 use crate::ui::widget::{self, CursorTarget, DialogButton, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use regenerator2000_core::state::{Addr, AppState, ScopeLabelUpdate};
+use std::cell::Cell;
 
 /// Interactive fields and buttons in [`ScopeDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,13 @@ pub struct ScopeDialog {
     pub active_field: ScopeField,
     /// Inline validation error shown when submission fails.
     pub error_message: Option<String>,
+    dialog_area: Cell<Rect>,
+    label_area: Cell<Rect>,
+    start_area: Cell<Rect>,
+    end_area: Cell<Rect>,
+    save_btn_area: Cell<Rect>,
+    delete_btn_area: Cell<Rect>,
+    cancel_btn_area: Cell<Rect>,
 }
 
 impl ScopeDialog {
@@ -64,6 +72,13 @@ impl ScopeDialog {
             end_address_input: format!("{:04X}", end_addr.0),
             active_field: ScopeField::Label,
             error_message: None,
+            dialog_area: Cell::new(Rect::default()),
+            label_area: Cell::new(Rect::default()),
+            start_area: Cell::new(Rect::default()),
+            end_area: Cell::new(Rect::default()),
+            save_btn_area: Cell::new(Rect::default()),
+            delete_btn_area: Cell::new(Rect::default()),
+            cancel_btn_area: Cell::new(Rect::default()),
         }
     }
 
@@ -189,7 +204,14 @@ impl ScopeDialog {
                 unfocused_fg: theme.dialog_fg,
             },
         ];
-        widget::render_dialog_buttons(f, area, ui_state, &buttons);
+        let rects =
+            widget::render_dialog_buttons(f, area, ui_state, &buttons, Alignment::Center, "   ");
+        self.save_btn_area
+            .set(rects.first().copied().unwrap_or_default());
+        self.delete_btn_area
+            .set(rects.get(1).copied().unwrap_or_default());
+        self.cancel_btn_area
+            .set(rects.get(2).copied().unwrap_or_default());
     }
 }
 
@@ -199,6 +221,7 @@ impl Widget for ScopeDialog {
         let block = widget::create_dialog_block(" Edit Routine (Scope) ", theme);
         let dialog_height = if self.error_message.is_some() { 9 } else { 8 };
         let area = utils::centered_rect_adaptive(56, 62, 0, dialog_height, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
 
         let inner = block.inner(area);
@@ -228,6 +251,10 @@ impl Widget for ScopeDialog {
                 Constraint::Min(0),
             ])
             .split(inner);
+
+        self.label_area.set(layout[0]);
+        self.start_area.set(layout[1]);
+        self.end_area.set(layout[2]);
 
         let mut cursor_target: Option<CursorTarget> = None;
 
@@ -392,6 +419,43 @@ impl Widget for ScopeDialog {
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0
+            || dialog_area.height == 0
+            || !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            return WidgetResult::Handled;
+        }
+        if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        if widget::rect_contains(self.label_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::Label;
+        } else if widget::rect_contains(self.start_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::StartAddress;
+        } else if widget::rect_contains(self.end_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::EndAddress;
+        } else if widget::rect_contains(self.save_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::Save;
+            return self.try_submit(app_state);
+        } else if widget::rect_contains(self.delete_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::Delete;
+            return WidgetResult::Action(AppAction::RemoveScope);
+        } else if widget::rect_contains(self.cancel_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = ScopeField::Cancel;
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        WidgetResult::Handled
     }
 }
 
@@ -645,5 +709,77 @@ mod tests {
             rendered.contains("Tab/Arrows: Navigate | Enter: Apply | Esc: Cancel"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn test_scope_dialog_mouse_focus_buttons_and_outside_close() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x20])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 0x20];
+        app_state
+            .create_add_scope_command(0x04, 0x08)
+            .expect("add scope")
+            .command
+            .apply(&mut app_state);
+
+        let mut h = DialogHarness::new(
+            ScopeDialog::new(0x04, Addr(0x0804), Addr(0x0808), "init_irq"),
+            app_state,
+        );
+        h.render();
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let start_area = h.dialog.start_area.get();
+        assert_eq!(
+            h.mouse(click(start_area.x, start_area.y)),
+            WidgetResult::Handled
+        );
+        assert_eq!(h.dialog.active_field, ScopeField::StartAddress);
+
+        let end_area = h.dialog.end_area.get();
+        assert_eq!(
+            h.mouse(click(end_area.x, end_area.y)),
+            WidgetResult::Handled
+        );
+        assert_eq!(h.dialog.active_field, ScopeField::EndAddress);
+
+        let label_area = h.dialog.label_area.get();
+        assert_eq!(
+            h.mouse(click(label_area.x, label_area.y)),
+            WidgetResult::Handled
+        );
+        assert_eq!(h.dialog.active_field, ScopeField::Label);
+
+        let save_btn = h.dialog.save_btn_area.get();
+        assert_eq!(
+            h.mouse(click(save_btn.x, save_btn.y)),
+            WidgetResult::Action(AppAction::UpdateScope {
+                old_start: 0x04,
+                new_start: 0x04,
+                new_end: 0x08,
+                label_update: ScopeLabelUpdate::Unchanged,
+            })
+        );
+
+        let del_btn = h.dialog.delete_btn_area.get();
+        assert_eq!(
+            h.mouse(click(del_btn.x, del_btn.y)),
+            WidgetResult::Action(AppAction::RemoveScope)
+        );
+
+        let cancel_btn = h.dialog.cancel_btn_area.get();
+        assert_eq!(
+            h.mouse(click(cancel_btn.x, cancel_btn.y)),
+            WidgetResult::Close
+        );
+        assert_eq!(h.mouse(click(0, 0)), WidgetResult::Close);
     }
 }

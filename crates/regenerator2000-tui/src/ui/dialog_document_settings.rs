@@ -979,6 +979,7 @@ impl Widget for DocumentSettingsDialog {
                 .unwrap_or(0);
             let popup_area = utils::centered_rect_adaptive(40, 50, 50, 10, area);
             self.popup_area.set(popup_area);
+            ui_state.active_dialog_area = popup_area;
             let offset = Self::render_selection_popup(
                 f,
                 popup_area,
@@ -999,6 +1000,7 @@ impl Widget for DocumentSettingsDialog {
                 .unwrap_or(0);
             let popup_area = utils::centered_rect_adaptive(40, 30, 30, 8, area);
             self.popup_area.set(popup_area);
+            ui_state.active_dialog_area = popup_area;
             let offset = Self::render_selection_popup(
                 f,
                 popup_area,
@@ -1013,6 +1015,7 @@ impl Widget for DocumentSettingsDialog {
         if let Some(editing) = &self.editing_number {
             let popup_area = utils::centered_rect_adaptive(30, 40, 0, 3, area);
             self.popup_area.set(popup_area);
+            ui_state.active_dialog_area = popup_area;
             f.render_widget(Clear, popup_area);
             let title = format!(" Edit {} ", editing.setting.label());
             let block = widget::create_dialog_block(&title, theme);
@@ -1210,7 +1213,10 @@ impl Widget for DocumentSettingsDialog {
                 } else {
                     dialog_area
                 };
-                if !widget::rect_contains(target_area, mouse.column, mouse.row) {
+                if (self.editing_number.is_some()
+                    && widget::is_close_button_click(target_area, mouse))
+                    || !widget::rect_contains(target_area, mouse.column, mouse.row)
+                {
                     self.editing_number = None;
                     self.is_editing_description = false;
                 }
@@ -1236,26 +1242,20 @@ impl Widget for DocumentSettingsDialog {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let popup_area = self.popup_area.get();
-                    if !widget::rect_contains(popup_area, mouse.column, mouse.row) {
+                    if widget::is_close_button_click(popup_area, mouse)
+                        || !widget::rect_contains(popup_area, mouse.column, mouse.row)
+                    {
                         self.is_selecting_system = false;
                         self.is_selecting_assembler = false;
-                    } else {
-                        let inner = Rect::new(
-                            popup_area.x.saturating_add(1),
-                            popup_area.y.saturating_add(1),
-                            popup_area.width.saturating_sub(2),
-                            popup_area.height.saturating_sub(2),
-                        );
-                        if widget::rect_contains(inner, mouse.column, mouse.row) {
-                            let idx = self.popup_offset.get()
-                                + usize::from(mouse.row.saturating_sub(inner.y));
-                            if self.is_selecting_system {
-                                self.select_system_index(app_state, ui_state, idx);
-                                self.is_selecting_system = false;
-                            } else {
-                                Self::select_assembler_index(app_state, ui_state, idx);
-                                self.is_selecting_assembler = false;
-                            }
+                    } else if let Some(idx) =
+                        widget::popup_clicked_index(popup_area, self.popup_offset.get(), mouse)
+                    {
+                        if self.is_selecting_system {
+                            self.select_system_index(app_state, ui_state, idx);
+                            self.is_selecting_system = false;
+                        } else {
+                            Self::select_assembler_index(app_state, ui_state, idx);
+                            self.is_selecting_assembler = false;
                         }
                     }
                 }
@@ -1301,6 +1301,22 @@ impl Widget for DocumentSettingsDialog {
                 WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        if self.is_editing_description
+            || self.editing_number.is_some()
+            || self.is_selecting_system
+            || self.is_selecting_assembler
+        {
+            self.is_editing_description = false;
+            self.editing_number = None;
+            self.is_selecting_system = false;
+            self.is_selecting_assembler = false;
+            WidgetResult::Handled
+        } else {
+            WidgetResult::Close
         }
     }
 }
@@ -1653,5 +1669,63 @@ mod tests {
             &mut ui_state,
         );
         assert_eq!(close_res, WidgetResult::Close);
+    }
+
+    #[test]
+    fn test_document_settings_popup_close_x_closes_only_popup() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = DocumentSettingsDialog::new();
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).expect("create test terminal");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        dialog.is_selecting_system = true;
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw DocumentSettingsDialog with Select System popup");
+        let sys_popup = dialog.popup_area.get();
+        assert_eq!(ui_state.active_dialog_area, sys_popup);
+        assert_eq!(
+            dialog.handle_mouse(
+                click(sys_popup.right() - 2, sys_popup.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert!(!dialog.is_selecting_system);
+
+        dialog.is_selecting_assembler = true;
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw DocumentSettingsDialog with Select Assembler popup");
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Handled);
+        assert!(!dialog.is_selecting_assembler);
+
+        dialog.editing_number = Some(EditingNumber {
+            setting: NumericSetting::MaxXrefCount,
+            input: "5".to_string(),
+        });
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw DocumentSettingsDialog with numeric popup");
+        let num_popup = dialog.popup_area.get();
+        assert_eq!(ui_state.active_dialog_area, num_popup);
+        assert_eq!(
+            dialog.handle_mouse(
+                click(num_popup.right() - 2, num_popup.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert!(dialog.editing_number.is_none());
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
     }
 }

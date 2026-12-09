@@ -14,7 +14,7 @@ use crate::state::{Addr, AddrSpan, AppState, Location, OffsetSpan};
 use crate::ui::scoped_input::{ScopeLock, ScopedInputEvent, ScopedInputModal};
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::UIState;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
@@ -195,6 +195,25 @@ impl Widget for SymbolicOffsetDialog {
                 WidgetResult::Handled
             }
             ScopedInputEvent::Handled | ScopedInputEvent::Ignored => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        match self.modal.handle_mouse(mouse) {
+            ScopedInputEvent::Cancel => {
+                ui_state.set_status_message("Ready");
+                WidgetResult::Close
+            }
+            ScopedInputEvent::ToggleScope => {
+                self.is_global = !self.is_global;
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
         }
     }
 }
@@ -443,5 +462,79 @@ mod tests {
         h.key(KeyCode::Backspace);
         assert!(h.dialog.modal.error_message.is_none());
         assert!(h.render().contains("Enter expression"));
+    }
+
+    #[test]
+    fn test_symbolic_offset_dialog_mouse_input_checkbox_locked_and_outside_close() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut h = DialogHarness::new(
+            SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
+                site_address: Some(Addr(0x1020)),
+                site_location: None,
+                target_address: Addr(0x00FC),
+                target_location: None,
+                address_range: None,
+                offset_range: None,
+                initial_input: "zp_ptr + 1",
+                is_global: false,
+                lock_global: false,
+                is_zero_page_mode: true,
+            }),
+            AppState::new(),
+        );
+        h.render();
+        let dialog_area = h.ui_state.active_dialog_area;
+
+        // Click checkbox toggles is_global.
+        assert_eq!(
+            h.mouse(click(dialog_area.x + 2, dialog_area.y + 4)),
+            WidgetResult::Handled
+        );
+        assert!(h.dialog.modal.editing_scope);
+        assert!(h.dialog.is_global);
+
+        // Click input focuses text box and positions cursor at column 2.
+        assert_eq!(
+            h.mouse(click(dialog_area.x + 4, dialog_area.y + 2)),
+            WidgetResult::Handled
+        );
+        assert!(!h.dialog.modal.editing_scope);
+        assert_eq!(h.dialog.modal.textarea.cursor().1, 2);
+
+        // Click outside closes dialog.
+        assert_eq!(h.mouse(click(0, 0)), WidgetResult::Close);
+
+        // Locked global checkbox stays true on click.
+        let mut locked = DialogHarness::new(
+            SymbolicOffsetDialog::new(SymbolicOffsetDialogParams {
+                site_address: None,
+                site_location: None,
+                target_address: Addr(0x00FC),
+                target_location: None,
+                address_range: None,
+                offset_range: None,
+                initial_input: "zp_ptr + 1",
+                is_global: true,
+                lock_global: true,
+                is_zero_page_mode: false,
+            }),
+            AppState::new(),
+        );
+        locked.render();
+        let locked_area = locked.ui_state.active_dialog_area;
+        assert_eq!(
+            locked.mouse(click(locked_area.x + 2, locked_area.y + 4)),
+            WidgetResult::Handled
+        );
+        assert!(locked.dialog.modal.editing_scope);
+        assert!(locked.dialog.is_global);
     }
 }

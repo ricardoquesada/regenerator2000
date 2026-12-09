@@ -10,7 +10,7 @@ use crate::state::{Addr, AppState, LabelLocality, Location, RegionId};
 use crate::ui::scoped_input::{ScopeLock, ScopedInputEvent, ScopedInputModal};
 use crate::ui::widget::{Widget, WidgetResult};
 use crate::ui_state::UIState;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use std::borrow::Cow;
@@ -181,6 +181,28 @@ impl Widget for LabelDialog {
                 WidgetResult::Handled
             }
             ScopedInputEvent::Handled | ScopedInputEvent::Ignored => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        match self.modal.handle_mouse(mouse) {
+            ScopedInputEvent::Cancel => {
+                ui_state.set_status_message("Ready");
+                WidgetResult::Close
+            }
+            ScopedInputEvent::ToggleScope => {
+                self.locality = match self.locality {
+                    LabelLocality::Local => LabelLocality::Global,
+                    LabelLocality::Global => LabelLocality::Local,
+                };
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
         }
     }
 }
@@ -602,5 +624,69 @@ mod tests {
                 pre_label: None,
             })
         );
+    }
+
+    #[test]
+    fn test_label_dialog_mouse_input_checkbox_locked_and_outside_close() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut h = DialogHarness::new(
+            LabelDialog::new(
+                Some("abcd"),
+                Addr(0x1000),
+                Location::Offset(0),
+                LabelLocality::Global,
+            ),
+            AppState::new(),
+        );
+        h.render();
+        let dialog_area = h.ui_state.active_dialog_area;
+        // Input box inner is at (dialog_area.x + 2, dialog_area.y + 2); checkbox is at y + 4.
+        let checkbox_row = dialog_area.y + 4;
+        assert_eq!(
+            h.mouse(click(dialog_area.x + 2, checkbox_row)),
+            WidgetResult::Handled
+        );
+        assert!(h.dialog.modal.editing_scope);
+        assert_eq!(h.dialog.locality, LabelLocality::Local);
+
+        // Clicking inside input focuses it back, clears Shift+Left selection, and moves cursor to col 1.
+        assert_eq!(
+            h.mouse(click(dialog_area.x + 4, dialog_area.y + 2)),
+            WidgetResult::Handled
+        );
+        assert!(!h.dialog.modal.editing_scope);
+        h.key_mod(KeyCode::Left, KeyModifiers::SHIFT);
+        assert!(h.dialog.modal.textarea.is_selecting());
+        assert_eq!(
+            h.mouse(click(dialog_area.x + 3, dialog_area.y + 2)),
+            WidgetResult::Handled
+        );
+        assert!(!h.dialog.modal.textarea.is_selecting());
+        assert_eq!(h.dialog.modal.textarea.cursor().1, 1);
+
+        // Clicking outside closes the dialog.
+        assert_eq!(h.mouse(click(0, 0)), WidgetResult::Close);
+
+        // Locked pre-label checkbox focuses without toggling locality.
+        let mut locked = DialogHarness::new(
+            LabelDialog::new_with_region_pre_label(None, RegionId(1), Addr(0x0808)),
+            AppState::new(),
+        );
+        locked.render();
+        let locked_area = locked.ui_state.active_dialog_area;
+        assert_eq!(
+            locked.mouse(click(locked_area.x + 2, locked_area.y + 4)),
+            WidgetResult::Handled
+        );
+        assert!(locked.dialog.modal.editing_scope);
+        assert_eq!(locked.dialog.locality, LabelLocality::Global);
     }
 }

@@ -16,7 +16,7 @@ use crate::ui::view_debugger::DebuggerView;
 use crate::ui::view_disassembly::DisassemblyView;
 use crate::ui::view_hexdump::{HexDumpView, disassembly_line_sync_addr};
 use crate::ui::view_sprites::SpritesView;
-use crate::ui::widget::{Widget, WidgetResult};
+use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::{ActivePane, RightPane, UIState};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -548,23 +548,12 @@ fn handle_mouse_dialog(
     should_render: &mut bool,
 ) -> EventOutcome {
     // Check for Close Button Click (Top-Right [x]) only once the active dialog has rendered bounds.
-    let area = ui_state.active_dialog_area;
-    let is_close_click = if area.width > 0
-        && area.height > 0
-        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-    {
-        mouse.row == area.y
-            && mouse.column >= area.right().saturating_sub(4)
-            && mouse.column < area.right()
-    } else {
-        false
-    };
-
-    if is_close_click {
-        // Dialog close requested via [x] — restore status, drop the dialog, and promote any queued dialog.
-        *should_render = true;
-        ui_state.set_status_message("Ready");
-        ui_state.promote_next_dialog();
+    if widget::is_close_button_click(ui_state.active_dialog_area, mouse) {
+        let result = dialog.handle_close_click();
+        if result == WidgetResult::Close {
+            ui_state.set_status_message("Ready");
+        }
+        apply_dialog_result(dialog, result, core, ui_state, event_tx, should_render);
         return EventOutcome::Continue;
     }
 

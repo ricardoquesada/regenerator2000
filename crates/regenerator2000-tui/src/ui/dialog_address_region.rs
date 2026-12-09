@@ -3,13 +3,14 @@
 use crate::ui::widget::{self, CursorTarget, DialogButton, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use regenerator2000_core::state::{Addr, AddressRegion, AppState, RegionId, RegionKind};
+use std::cell::Cell;
 
 /// Unified isolation state shown by [`AddressRegionDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +123,15 @@ pub struct AddressRegionDialog {
     pub active_field: AddressRegionField,
     /// Inline validation error shown when submission fails.
     pub error_message: Option<String>,
+    dialog_area: Cell<Rect>,
+    runtime_origin_area: Cell<Rect>,
+    start_area: Cell<Rect>,
+    end_area: Cell<Rect>,
+    name_area: Cell<Rect>,
+    isolate_area: Cell<Rect>,
+    confirm_btn_area: Cell<Rect>,
+    delete_btn_area: Cell<Rect>,
+    cancel_btn_area: Cell<Rect>,
 }
 
 impl AddressRegionDialog {
@@ -167,6 +177,15 @@ impl AddressRegionDialog {
                     existing: Some(region),
                     active_field,
                     error_message: None,
+                    dialog_area: Cell::new(Rect::default()),
+                    runtime_origin_area: Cell::new(Rect::default()),
+                    start_area: Cell::new(Rect::default()),
+                    end_area: Cell::new(Rect::default()),
+                    name_area: Cell::new(Rect::default()),
+                    isolate_area: Cell::new(Rect::default()),
+                    confirm_btn_area: Cell::new(Rect::default()),
+                    delete_btn_area: Cell::new(Rect::default()),
+                    cancel_btn_area: Cell::new(Rect::default()),
                 }
             }
             None => Self {
@@ -180,6 +199,15 @@ impl AddressRegionDialog {
                 isolation: RegionIsolation::Off,
                 active_field: AddressRegionField::RuntimeOrigin,
                 error_message: None,
+                dialog_area: Cell::new(Rect::default()),
+                runtime_origin_area: Cell::new(Rect::default()),
+                start_area: Cell::new(Rect::default()),
+                end_area: Cell::new(Rect::default()),
+                name_area: Cell::new(Rect::default()),
+                isolate_area: Cell::new(Rect::default()),
+                confirm_btn_area: Cell::new(Rect::default()),
+                delete_btn_area: Cell::new(Rect::default()),
+                cancel_btn_area: Cell::new(Rect::default()),
             },
         }
     }
@@ -402,7 +430,20 @@ impl AddressRegionDialog {
             focused_fg: theme.highlight_fg,
             unfocused_fg: theme.dialog_fg,
         });
-        widget::render_dialog_buttons(f, area, ui_state, &buttons);
+        let rects =
+            widget::render_dialog_buttons(f, area, ui_state, &buttons, Alignment::Center, "   ");
+        self.confirm_btn_area
+            .set(rects.first().copied().unwrap_or_default());
+        if self.existing.is_some() {
+            self.delete_btn_area
+                .set(rects.get(1).copied().unwrap_or_default());
+            self.cancel_btn_area
+                .set(rects.get(2).copied().unwrap_or_default());
+        } else {
+            self.delete_btn_area.set(Rect::default());
+            self.cancel_btn_area
+                .set(rects.get(1).copied().unwrap_or_default());
+        }
     }
 }
 
@@ -424,6 +465,11 @@ impl Widget for AddressRegionDialog {
             (true, true) => 12,
         };
         let area = utils::centered_rect_adaptive(60, 68, 0, dialog_height, area);
+        self.dialog_area.set(area);
+        self.runtime_origin_area.set(Rect::default());
+        self.start_area.set(Rect::default());
+        self.end_area.set(Rect::default());
+        self.delete_btn_area.set(Rect::default());
         ui_state.active_dialog_area = area;
 
         let inner = block.inner(area);
@@ -476,6 +522,7 @@ impl Widget for AddressRegionDialog {
                 layout[row],
             );
         } else {
+            self.runtime_origin_area.set(layout[row]);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::raw("Runtime Origin:  $"),
@@ -519,6 +566,7 @@ impl Widget for AddressRegionDialog {
             } else {
                 " (inclusive)".to_string()
             };
+            self.start_area.set(layout[row]);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::raw(start_prefix),
@@ -553,6 +601,7 @@ impl Widget for AddressRegionDialog {
                 }
                 _ => " (inclusive)".to_string(),
             };
+            self.end_area.set(layout[row]);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::raw(end_prefix),
@@ -591,6 +640,7 @@ impl Widget for AddressRegionDialog {
             } else {
                 self.name_input.as_str()
             };
+        self.name_area.set(layout[row]);
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw("Name (optional): "),
@@ -607,6 +657,7 @@ impl Widget for AddressRegionDialog {
         }
         row += 1;
 
+        self.isolate_area.set(layout[row]);
         f.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
                 self.isolation.label(),
@@ -750,6 +801,59 @@ impl Widget for AddressRegionDialog {
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0
+            || dialog_area.height == 0
+            || !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            return WidgetResult::Handled;
+        }
+        if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+
+        if !self.is_non_addressable()
+            && widget::rect_contains(self.runtime_origin_area.get(), mouse.column, mouse.row)
+        {
+            self.active_field = AddressRegionField::RuntimeOrigin;
+        } else if self.existing.is_some()
+            && widget::rect_contains(self.start_area.get(), mouse.column, mouse.row)
+        {
+            self.active_field = AddressRegionField::StartAddress;
+        } else if self.existing.is_some()
+            && widget::rect_contains(self.end_area.get(), mouse.column, mouse.row)
+        {
+            self.active_field = AddressRegionField::EndAddress;
+        } else if widget::rect_contains(self.name_area.get(), mouse.column, mouse.row) {
+            self.active_field = AddressRegionField::Name;
+        } else if widget::rect_contains(self.isolate_area.get(), mouse.column, mouse.row) {
+            self.active_field = AddressRegionField::Isolate;
+            self.isolation = self.isolation.toggled();
+            self.error_message = None;
+        } else if widget::rect_contains(self.confirm_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = AddressRegionField::Confirm;
+            return self.try_submit(app_state, ui_state);
+        } else if widget::rect_contains(self.delete_btn_area.get(), mouse.column, mouse.row) {
+            if let Some(ref existing) = self.existing {
+                self.active_field = AddressRegionField::Delete;
+                return WidgetResult::Action(AppAction::RemoveAddressRegion(existing.id));
+            }
+        } else if widget::rect_contains(self.cancel_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = AddressRegionField::Cancel;
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+
+        WidgetResult::Handled
     }
 }
 
@@ -1234,5 +1338,153 @@ mod tests {
                 disallow_outward: false,
             }))
         );
+    }
+
+    #[test]
+    fn test_address_region_dialog_mouse_add_and_edit_modes() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x20])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 0x20];
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Add mode: click Name, toggle Isolate, click Add, click Cancel, click outside.
+        let mut add_h = DialogHarness::new(
+            AddressRegionDialog::new(None, 0x08, 0x10, Addr(0x0800)),
+            app_state,
+        );
+        add_h.dialog.runtime_origin_input = "0334".to_string();
+        add_h.render();
+        assert_eq!(add_h.dialog.delete_btn_area.get(), Rect::default());
+
+        let name_area = add_h.dialog.name_area.get();
+        add_h.mouse(click(name_area.x, name_area.y));
+        assert_eq!(add_h.dialog.active_field, AddressRegionField::Name);
+
+        let isolate_area = add_h.dialog.isolate_area.get();
+        add_h.mouse(click(isolate_area.x, isolate_area.y));
+        assert_eq!(add_h.dialog.active_field, AddressRegionField::Isolate);
+        assert_eq!(add_h.dialog.isolation, RegionIsolation::On);
+
+        let add_btn = add_h.dialog.confirm_btn_area.get();
+        assert!(matches!(
+            add_h.mouse(click(add_btn.x, add_btn.y)),
+            WidgetResult::Action(AppAction::AddAddressRegion(_))
+        ));
+
+        let cancel_btn = add_h.dialog.cancel_btn_area.get();
+        assert_eq!(
+            add_h.mouse(click(cancel_btn.x, cancel_btn.y)),
+            WidgetResult::Close
+        );
+        assert_eq!(add_h.mouse(click(0, 0)), WidgetResult::Close);
+
+        // Edit mode: click Start/End/Origin, Save, Delete Region.
+        let mut edit_app_state = AppState::new();
+        edit_app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x20])
+            .expect("load fixture");
+        edit_app_state.block_types = vec![BlockType::Code; 0x20];
+        let region = AddressRegion {
+            id: RegionId(1),
+            file_start: 0x08,
+            file_end: 0x10,
+            kind: RegionKind::Relocated {
+                runtime_origin: Addr(0x0334),
+            },
+            name: Some("drive".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        edit_app_state
+            .create_add_region_command(region.clone())
+            .expect("add R1")
+            .apply(&mut edit_app_state);
+        let mut edit_h = DialogHarness::new(
+            AddressRegionDialog::new(Some(region), 0x08, 0x10, Addr(0x0800)),
+            edit_app_state,
+        );
+        edit_h.render();
+
+        let start_area = edit_h.dialog.start_area.get();
+        edit_h.mouse(click(start_area.x, start_area.y));
+        assert_eq!(edit_h.dialog.active_field, AddressRegionField::StartAddress);
+
+        let end_area = edit_h.dialog.end_area.get();
+        edit_h.mouse(click(end_area.x, end_area.y));
+        assert_eq!(edit_h.dialog.active_field, AddressRegionField::EndAddress);
+
+        let origin_area = edit_h.dialog.runtime_origin_area.get();
+        edit_h.mouse(click(origin_area.x, origin_area.y));
+        assert_eq!(
+            edit_h.dialog.active_field,
+            AddressRegionField::RuntimeOrigin
+        );
+
+        let save_btn = edit_h.dialog.confirm_btn_area.get();
+        assert!(matches!(
+            edit_h.mouse(click(save_btn.x, save_btn.y)),
+            WidgetResult::Action(AppAction::UpdateAddressRegion(_))
+        ));
+
+        let del_btn = edit_h.dialog.delete_btn_area.get();
+        assert_eq!(
+            edit_h.mouse(click(del_btn.x, del_btn.y)),
+            WidgetResult::Action(AppAction::RemoveAddressRegion(RegionId(1)))
+        );
+    }
+
+    #[test]
+    fn test_address_region_dialog_mouse_non_addressable_mode() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x20])
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 0x20];
+        let na_region = AddressRegion {
+            id: RegionId(2),
+            file_start: 0x08,
+            file_end: 0x10,
+            kind: RegionKind::NonAddressable,
+            name: Some("blob".to_string()),
+            pre_label: None,
+            disallow_inward: false,
+            disallow_outward: false,
+        };
+        app_state
+            .create_add_region_command(na_region.clone())
+            .expect("add NA region")
+            .apply(&mut app_state);
+
+        let mut h = DialogHarness::new(
+            AddressRegionDialog::new(Some(na_region), 0x08, 0x10, Addr(0x0800)),
+            app_state,
+        );
+        h.render();
+        assert_eq!(h.dialog.runtime_origin_area.get(), Rect::default());
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let name_area = h.dialog.name_area.get();
+        h.mouse(click(name_area.x, name_area.y));
+        assert_eq!(h.dialog.active_field, AddressRegionField::Name);
+
+        let save_btn = h.dialog.confirm_btn_area.get();
+        assert!(matches!(
+            h.mouse(click(save_btn.x, save_btn.y)),
+            WidgetResult::Action(AppAction::UpdateAddressRegion(_))
+        ));
     }
 }
