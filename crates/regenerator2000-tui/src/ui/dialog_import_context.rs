@@ -2,7 +2,7 @@
 
 use crate::assets;
 use crate::state::actions::AppAction;
-use crate::state::{Addr, AppState, EntryAnalysisMode, System};
+use crate::state::{Addr, AppState, EntryAnalysisMode, FileInfo, System};
 use crate::theme::Theme;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use regenerator2000_core::navigation;
 use regenerator2000_core::parser::cartridge::{self, ImportProfile};
+use std::sync::OnceLock;
 
 /// Ordered fields when the `< Unpack >` button is visible.
 const FIELDS_WITH_UNPACK: [ImportDialogField; 8] = [
@@ -141,6 +142,8 @@ pub struct ImportContextDialog {
     pub is_selecting_system: bool,
     /// True when opened on `System::C16`, which maps to `"Commodore Plus4"` in the dropdown.
     preserved_c16: bool,
+    /// Cached [`AppState::file_info`] so rendering does not re-scan CRC32/entropy/packers every tick.
+    file_info: OnceLock<FileInfo>,
 }
 
 impl ImportContextDialog {
@@ -202,13 +205,22 @@ impl ImportContextDialog {
             baseline_entry,
             is_selecting_system: false,
             preserved_c16,
+            file_info: OnceLock::new(),
         }
+    }
+
+    /// Returns the cached [`FileInfo`] for `app_state`, computing it at most once per dialog.
+    #[must_use]
+    fn cached_file_info(&self, app_state: &AppState) -> &FileInfo {
+        self.file_info.get_or_init(|| app_state.file_info())
     }
 
     /// Returns `true` when high entropy or a known packer warrants displaying `< Unpack >`.
     #[must_use]
     fn show_unpack(&self, app_state: &AppState) -> bool {
-        self.entropy.is_some() || self.packer_name.is_some() || app_state.file_info().is_packed
+        self.entropy.is_some()
+            || self.packer_name.is_some()
+            || self.cached_file_info(app_state).is_packed
     }
 
     /// Returns whether the `< Unpack >` button is currently visible.
@@ -344,7 +356,7 @@ impl Widget for ImportContextDialog {
         let packer = self
             .packer_name
             .as_deref()
-            .or_else(|| app_state.file_info().packer_name);
+            .or_else(|| self.cached_file_info(app_state).packer_name);
 
         let warn_msg = match (self.entropy, packer) {
             (Some(ent), Some(packer)) => Some(format!(

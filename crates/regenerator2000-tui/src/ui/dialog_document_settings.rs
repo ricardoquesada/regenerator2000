@@ -14,7 +14,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui_textarea::{CursorMove, TextArea};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
+use std::sync::OnceLock;
 
 /// Inclusive bounds for an integer [`DocumentSettings`] value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +366,8 @@ pub struct DocumentSettingsDialog {
     popup_area: Cell<Rect>,
     popup_offset: Cell<usize>,
     row_rects: RefCell<Vec<RowHitRect>>,
+    cached_system_config: RefCell<Option<(String, SystemConfig)>>,
+    available_systems: OnceLock<Vec<String>>,
 }
 
 impl Default for DocumentSettingsDialog {
@@ -388,7 +391,47 @@ impl DocumentSettingsDialog {
             popup_area: Cell::new(Rect::default()),
             popup_offset: Cell::new(0),
             row_rects: RefCell::new(Vec::new()),
+            cached_system_config: RefCell::new(None),
+            available_systems: OnceLock::new(),
         }
+    }
+
+    fn available_systems(&self) -> &[String] {
+        self.available_systems
+            .get_or_init(assets::available_systems)
+    }
+
+    fn ensure_system_config_cached(&self, system_name: &str) {
+        let mut cache = self.cached_system_config.borrow_mut();
+        let needs_load = cache
+            .as_ref()
+            .is_none_or(|(cached_name, _)| cached_name != system_name);
+        if needs_load {
+            *cache = Some((
+                system_name.to_string(),
+                assets::load_system_config(system_name),
+            ));
+        }
+    }
+
+    fn cached_system_config(&self, system_name: &str) -> Ref<'_, SystemConfig> {
+        self.ensure_system_config_cached(system_name);
+        Ref::map(self.cached_system_config.borrow(), |opt| {
+            // `ensure_system_config_cached` guarantees `Some` immediately above.
+            let (_, cfg) = opt
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("system config cache was populated"));
+            cfg
+        })
+    }
+
+    fn with_system_config<R>(&self, system_name: &str, f: impl FnOnce(&SystemConfig) -> R) -> R {
+        self.ensure_system_config_cached(system_name);
+        let cache = self.cached_system_config.borrow();
+        let (_, cfg) = cache
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("system config cache was populated"));
+        f(cfg)
     }
 
     fn active_rows(system_config: &SystemConfig) -> Vec<RowDescriptor> {
@@ -542,18 +585,17 @@ impl DocumentSettingsDialog {
         ui_state: &mut UIState,
         idx: usize,
     ) {
-        let systems = assets::available_systems();
-        let Some(system_name) = systems.get(idx) else {
+        let Some(system_name) = self.available_systems().get(idx).cloned() else {
             return;
         };
-        app_state.settings.system = System::from(system_name.clone());
+        app_state.settings.system = System::from(system_name);
         app_state.settings.enabled_features.clear();
         self.selected_index = SYSTEM_ROW_INDEX;
         Self::sync_disassembly(app_state, ui_state, AssetReload::Reload, Reanalysis::Run);
     }
 
     fn cycle_system(&mut self, app_state: &mut AppState, ui_state: &mut UIState, delta: isize) {
-        let systems = assets::available_systems();
+        let systems = self.available_systems();
         if systems.is_empty() {
             return;
         }
@@ -612,7 +654,6 @@ impl DocumentSettingsDialog {
     fn activate_row(
         &mut self,
         selected_row: Option<RowDescriptor>,
-        system_config: &SystemConfig,
         app_state: &mut AppState,
         ui_state: &mut UIState,
     ) {
@@ -636,17 +677,23 @@ impl DocumentSettingsDialog {
                 self.is_selecting_system = true;
             }
             Some(RowDescriptor::SystemFeature(feat_idx)) => {
-                if let Some(feature) = system_config.features.get(feat_idx) {
+                let feature_info =
+                    self.with_system_config(app_state.settings.system.as_str(), |cfg| {
+                        cfg.features
+                            .get(feat_idx)
+                            .map(|f| (f.id.clone(), f.default))
+                    });
+                if let Some((feature_id, default_val)) = feature_info {
                     let current_val = app_state
                         .settings
                         .enabled_features
-                        .get(&feature.id)
+                        .get(&feature_id)
                         .copied()
-                        .unwrap_or(feature.default);
+                        .unwrap_or(default_val);
                     app_state
                         .settings
                         .enabled_features
-                        .insert(feature.id.clone(), !current_val);
+                        .insert(feature_id, !current_val);
                     Self::sync_disassembly(
                         app_state,
                         ui_state,
@@ -734,7 +781,7 @@ impl Widget for DocumentSettingsDialog {
         let footer_area = chunks[1];
 
         let settings = &app_state.settings;
-        let system_config = assets::load_system_config(settings.system.as_str());
+        let system_config = self.cached_system_config(settings.system.as_str());
         let rows = Self::active_rows(&system_config);
 
         let viewport_h = content_area.height;
@@ -925,7 +972,7 @@ impl Widget for DocumentSettingsDialog {
         );
 
         if self.is_selecting_system {
-            let systems = assets::available_systems();
+            let systems = self.available_systems();
             let selected_idx = systems
                 .iter()
                 .position(|p| settings.system == *p)
@@ -936,7 +983,7 @@ impl Widget for DocumentSettingsDialog {
                 f,
                 popup_area,
                 " Select System ",
-                &systems,
+                systems,
                 selected_idx,
                 theme,
             );
@@ -1092,8 +1139,7 @@ impl Widget for DocumentSettingsDialog {
             return WidgetResult::Handled;
         }
 
-        let system_config = assets::load_system_config(app_state.settings.system.as_str());
-        let rows = Self::active_rows(&system_config);
+        let rows = self.with_system_config(app_state.settings.system.as_str(), Self::active_rows);
         let total_items = rows.len();
         let selected_row = rows.get(self.selected_index).copied();
         let no_ctrl_alt = !key
@@ -1139,7 +1185,7 @@ impl Widget for DocumentSettingsDialog {
                 self.step_horizontal(selected_row, app_state, ui_state, 1);
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
-                self.activate_row(selected_row, &system_config, app_state, ui_state);
+                self.activate_row(selected_row, app_state, ui_state);
             }
             _ => {}
         }
@@ -1218,8 +1264,7 @@ impl Widget for DocumentSettingsDialog {
             return WidgetResult::Handled;
         }
 
-        let system_config = assets::load_system_config(app_state.settings.system.as_str());
-        let rows = Self::active_rows(&system_config);
+        let rows = self.with_system_config(app_state.settings.system.as_str(), Self::active_rows);
         let total_items = rows.len();
 
         match mouse.kind {
@@ -1251,7 +1296,7 @@ impl Widget for DocumentSettingsDialog {
                 if let Some(idx) = clicked_idx {
                     self.selected_index = idx;
                     let selected_row = rows.get(idx).copied();
-                    self.activate_row(selected_row, &system_config, app_state, ui_state);
+                    self.activate_row(selected_row, app_state, ui_state);
                 }
                 WidgetResult::Handled
             }
