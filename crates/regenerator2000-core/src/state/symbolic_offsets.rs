@@ -84,6 +84,7 @@ pub struct SymbolicOffsetSubmission<'app> {
 }
 
 /// Target annotation tier selected for symbolic offset planning.
+#[cfg(feature = "mcp")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SymbolicTargetTier {
     /// Tier 1 (`AddressEntry::operand_offset`) on referencing instruction/table sites.
@@ -1666,6 +1667,7 @@ impl AppState {
 
     /// Resolves whether `scope: "auto"` over an internal byte-offset span targets Tier 1
     /// (`Operand`) or Tier 2 (`Address`).
+    #[cfg(feature = "mcp")]
     #[must_use]
     pub(crate) fn resolve_auto_symbolic_scope_for_offset_span(
         &self,
@@ -1730,6 +1732,7 @@ impl AppState {
 
     /// Returns `true` when clearing a single offset/address in Tier 2 (`scope: "address"`)
     /// targets the site location directly rather than its referenced operand targets.
+    #[cfg(feature = "mcp")]
     #[must_use]
     pub(crate) fn should_clear_direct_address_offset(
         &self,
