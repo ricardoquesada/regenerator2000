@@ -36,8 +36,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Side comment attached to the PETSCII `"CBM80"` signature at `$8004`.
 const CBM80_SIGNATURE_COMMENT: &str = "CBM80 cartridge signature";
@@ -467,7 +465,7 @@ impl AppState {
                 message: format!("{e:#}"),
             })?;
             let suggested_system = match vsf_data.machine_name.as_str() {
-                "C64" => Some(System::C64),
+                "C64" | "C64SC" => Some(System::C64),
                 "C128" => Some(System::C128),
                 "VIC20" => Some(System::Vic20),
                 "PET" => Some(System::Pet40),
@@ -2093,19 +2091,12 @@ impl AppState {
             message: format!("{e:#}"),
         })?;
 
-        let mut new_labels_vec = Vec::new();
+        let mut new_labels_vec: Vec<(Location, Label)> = Vec::new();
         let mut old_labels_map = BTreeMap::new();
+        let mut seen_names: BTreeMap<String, Location> = BTreeMap::new();
         let mut skipped_ambiguous = 0usize;
 
         for entry in parsed {
-            if self
-                .address_map
-                .regions()
-                .iter()
-                .any(|r| r.pre_label.as_deref() == Some(entry.name.as_str()))
-            {
-                continue;
-            }
             let addr = Addr(entry.address);
             let candidates = self
                 .address_map
@@ -2119,8 +2110,21 @@ impl AppState {
                 }
             };
 
+            let Ok(Some(validated_name)) = self.normalize_and_validate_plain_user_label_at(
+                loc,
+                &entry.name,
+                LabelLocality::Global,
+            ) else {
+                continue;
+            };
+
+            if seen_names.contains_key(validated_name) {
+                continue;
+            }
+            seen_names.insert(validated_name.to_string(), loc);
+
             let label = Label {
-                name: entry.name,
+                name: validated_name.to_string(),
                 kind: LabelKind::User,
                 label_type: LabelType::UserDefined,
             };
@@ -2132,15 +2136,16 @@ impl AppState {
         }
 
         let command = Command::ImportLabels {
-            new_labels: new_labels_vec.clone(),
+            new_labels: new_labels_vec,
             old_labels: old_labels_map,
         };
         command.apply(self);
-        self.push_command(command);
-        self.disassemble();
-
         if self.settings.auto_analyze {
-            self.perform_analysis();
+            let outcome = self.perform_analysis();
+            self.push_command(Command::Batch(vec![command, outcome.command]));
+        } else {
+            self.disassemble();
+            self.push_command(command);
         }
 
         if skipped_ambiguous > 0 {
@@ -2210,7 +2215,7 @@ impl AppState {
             }
         }
         let content = vice_lbl::generate_vice_labels(&export_list);
-        fs::write(path, content).with_path(path)?;
+        write_file_atomically(path, content.as_bytes())?;
         Ok(format!("Labels exported to {path:?}"))
     }
 }
@@ -2325,55 +2330,7 @@ fn write_legacy_backup(path: &Path, version: u32, raw_bytes: &[u8]) -> Result<Pa
 
 /// Writes `data` to `path` via a sibling temp file and atomic rename.
 fn write_file_atomically(path: &Path, data: &[u8]) -> Result<()> {
-    static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-    const MAX_TEMP_ATTEMPTS: usize = 64;
-
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("project");
-    let process_id = process::id();
-
-    for _ in 0..MAX_TEMP_ATTEMPTS {
-        let sequence = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(".{file_name}.{process_id}.{sequence}.tmp"));
-        let file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-        {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_path(&temp_path),
-        };
-
-        // Close the file handle before `fs::rename` (required on Windows).
-        let write_result = {
-            let mut writer = file;
-            writer.write_all(data).and_then(|()| writer.flush())
-        };
-        if let Err(e) = write_result {
-            let _ = fs::remove_file(&temp_path);
-            return Err(e).with_path(&temp_path);
-        }
-
-        if let Err(e) = fs::rename(&temp_path, path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(e).with_path(path);
-        }
-
-        return Ok(());
-    }
-
-    Err(io::Error::new(
-        ErrorKind::AlreadyExists,
-        "exhausted temporary filename slots for atomic write",
-    ))
-    .with_path(path)
+    utils::write_file_atomically(path, data).with_path(path)
 }
 
 #[cfg(test)]
@@ -5460,6 +5417,87 @@ mod cartridge_import_tests {
         assert!(
             loaded.is_dirty(),
             "modifying loaded settings must mark project dirty"
+        );
+    }
+
+    #[test]
+    fn load_file_vsf_c64sc_suggests_c64() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let vsf_path = manifest_dir.join("../../tests/6502/c64_frogger.vsf");
+        let mut state = AppState::new();
+        let outcome = state
+            .load_file(vsf_path)
+            .expect("load_file should load c64_frogger.vsf");
+        assert_eq!(outcome.suggested_system, Some(System::C64));
+    }
+
+    #[test]
+    fn import_vice_labels_bundles_undo_and_validates_names() {
+        use std::process;
+
+        let mut state = AppState::new();
+        // $1000: JMP $1003, NOP, RTS
+        state
+            .load_binary(Addr(0x1000), vec![0x4C, 0x03, 0x10, 0xEA, 0x60])
+            .expect("load binary");
+        state.settings.auto_analyze = true;
+        let _ = state.perform_analysis();
+
+        let initial_labels = state.labels.clone();
+        let initial_xrefs = state.cross_refs.clone();
+
+        let lbl_path =
+            env::temp_dir().join(format!("r2000_vice_import_undo_{}.lbl", process::id()));
+        fs::write(
+            &lbl_path,
+            "al C:1000 .valid_start\n\
+             al C:1001 .foo-bar\n\
+             al C:1003 .dup_name\n\
+             al C:1004 .dup_name\n\
+             al C:1000 .valid_start\n",
+        )
+        .expect("write test vice labels");
+
+        state
+            .import_vice_labels(&lbl_path)
+            .expect("import_vice_labels should succeed");
+        let _ = fs::remove_file(&lbl_path);
+
+        assert!(
+            state.labels.get(&Location::Offset(0)).is_some_and(|v| v
+                .iter()
+                .filter(|l| l.name == "valid_start")
+                .count()
+                == 1),
+            "valid_start must be imported exactly once at Offset(0)"
+        );
+        assert!(
+            !state.labels.values().flatten().any(|l| l.name == "foo-bar"),
+            "invalid label name 'foo-bar' must be skipped"
+        );
+        assert!(
+            state
+                .labels
+                .get(&Location::Offset(3))
+                .is_some_and(|v| v.iter().any(|l| l.name == "dup_name")),
+            "first occurrence of dup_name must be imported"
+        );
+        assert!(
+            !state
+                .labels
+                .get(&Location::Offset(4))
+                .is_some_and(|v| v.iter().any(|l| l.name == "dup_name")),
+            "duplicate name at distinct location must be skipped"
+        );
+
+        state.undo_last_command();
+        assert_eq!(
+            state.labels, initial_labels,
+            "undoing import_vice_labels must restore pre-import labels atomically"
+        );
+        assert_eq!(
+            state.cross_refs, initial_xrefs,
+            "undoing import_vice_labels must restore pre-import cross_refs atomically"
         );
     }
 }

@@ -4,6 +4,8 @@ use anyhow::{Result, anyhow};
 
 const VSF_MIN_HEADER_LEN: usize = 37;
 const VSF_MAGIC: &[u8; 19] = b"VICE Snapshot File\x1a";
+const VSF_VERSION_MAGIC: &[u8; 13] = b"VICE Version\x1a";
+const VSF_VERSION_LEN: usize = 21;
 const MODULE_HEADER_LEN: usize = 22;
 const C64_RAM_SIZE: usize = 65_536;
 const CART_ROM_BASE: usize = 0x8000;
@@ -46,6 +48,18 @@ pub fn parse_vsf(data: &[u8]) -> Result<VsfData> {
     let mut pc: Option<u16> = None;
 
     while current_offset < data.len() {
+        if current_offset
+            .checked_add(VSF_VERSION_MAGIC.len())
+            .and_then(|end| data.get(current_offset..end))
+            == Some(VSF_VERSION_MAGIC.as_slice())
+        {
+            if current_offset + VSF_VERSION_LEN > data.len() {
+                return Err(anyhow!("Truncated VICE Version header"));
+            }
+            current_offset += VSF_VERSION_LEN;
+            continue;
+        }
+
         let Some(header_end) = current_offset.checked_add(MODULE_HEADER_LEN) else {
             break;
         };
@@ -55,15 +69,6 @@ pub fn parse_vsf(data: &[u8]) -> Result<VsfData> {
 
         let module_name = String::from_utf8_lossy(&data[current_offset..current_offset + 16]);
         let module_name_trimmed = module_name.trim_matches(char::from(0));
-
-        if module_name.starts_with("VICE Version") {
-            // Extended header record: 16-byte tag + 4-byte version + zero padding.
-            current_offset += 16 + 4;
-            while current_offset < data.len() && data[current_offset] == 0 {
-                current_offset += 1;
-            }
-            continue;
-        }
 
         let size = u32::from_le_bytes([
             data[current_offset + 18],
@@ -196,5 +201,38 @@ mod tests {
         assert_eq!(vsf.memory[0x8000], 0x42);
         assert_eq!(vsf.memory[0x9FFF], 0x42);
         assert_eq!(vsf.memory[0xA000], 0xEA);
+    }
+
+    #[test]
+    fn test_parse_vsf_c64_frogger_snapshot() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let vsf_path = manifest_dir.join("../../tests/6502/c64_frogger.vsf");
+        let data = std::fs::read(&vsf_path).expect("read tests/6502/c64_frogger.vsf");
+        let vsf = parse_vsf(&data).expect("c64_frogger.vsf must parse");
+        assert_eq!(vsf.machine_name, "C64SC");
+        assert_eq!(vsf.memory.len(), C64_RAM_SIZE);
+        assert!(
+            vsf.start_address.is_some(),
+            "c64_frogger.vsf must extract PC from MAINCPU"
+        );
+    }
+
+    #[test]
+    fn test_parse_vsf_vice_version_nonzero_svn_msb() {
+        let mut data = make_vsf_header(b"C64SC");
+        // Extended 21-byte VICE Version record: 13-byte magic + 4-byte version + 4-byte SVN rev (non-zero MSB).
+        data.extend_from_slice(VSF_VERSION_MAGIC);
+        data.extend_from_slice(&[3, 10, 0, 0]);
+        data.extend_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        append_module(&mut data, b"C64MEM", &make_c64mem_payload(0xEA));
+        let mut cpu_data = vec![0u8; 14];
+        cpu_data[12] = 0x00;
+        cpu_data[13] = 0x10;
+        append_module(&mut data, b"MAINCPU", &cpu_data);
+
+        let vsf = parse_vsf(&data).expect("VSF with non-zero SVN revision MSB must parse");
+        assert_eq!(vsf.machine_name, "C64SC");
+        assert_eq!(vsf.memory.len(), C64_RAM_SIZE);
+        assert_eq!(vsf.start_address, Some(0x1000));
     }
 }
