@@ -1,9 +1,9 @@
 //! Modal dialog for creating or editing a project or global enum definition.
 
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, ClickTracker, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui_textarea::TextArea;
 use regenerator2000_core::state::{AppState, EnumDefinition};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::num::ParseIntError;
 
@@ -30,9 +31,15 @@ pub struct EditEnumDialog {
     name_textarea: TextArea<'static>,
     desc_textarea: TextArea<'static>,
     variants: Vec<(String, String)>, // (Key string, Value string)
-    list_state: ListState,
+    list_state: RefCell<ListState>,
     active_focus: usize, // 0 = Name, 1 = Description, 2 = Variants List
     sub_dialog: Option<AddVariantDialog>,
+    dialog_area: Cell<Rect>,
+    name_area: Cell<Rect>,
+    desc_area: Cell<Rect>,
+    vars_area: Cell<Rect>,
+    list_area: Cell<Rect>,
+    last_click: ClickTracker<usize>,
 }
 
 impl EditEnumDialog {
@@ -67,9 +74,45 @@ impl EditEnumDialog {
             name_textarea,
             desc_textarea,
             variants,
-            list_state,
+            list_state: RefCell::new(list_state),
             active_focus: 0,
             sub_dialog: None,
+            dialog_area: Cell::new(Rect::default()),
+            name_area: Cell::new(Rect::default()),
+            desc_area: Cell::new(Rect::default()),
+            vars_area: Cell::new(Rect::default()),
+            list_area: Cell::new(Rect::default()),
+            last_click: ClickTracker::new(),
+        }
+    }
+
+    fn move_variant_up(&mut self) {
+        if !self.variants.is_empty() {
+            let mut list_state = self.list_state.borrow_mut();
+            let selected = list_state.selected().unwrap_or(0);
+            if selected > 0 {
+                list_state.select(Some(selected - 1));
+            }
+        }
+    }
+
+    fn move_variant_down(&mut self) {
+        let len = self.variants.len();
+        if len > 0 {
+            let mut list_state = self.list_state.borrow_mut();
+            let selected = list_state.selected().unwrap_or(0);
+            if selected + 1 < len {
+                list_state.select(Some(selected + 1));
+            }
+        }
+    }
+
+    fn open_selected_variant(&mut self) {
+        if let Some(sel) = self.list_state.borrow().selected()
+            && sel < self.variants.len()
+        {
+            let (k, v) = &self.variants[sel];
+            self.sub_dialog = Some(AddVariantDialog::new(Some(k), Some(v)));
         }
     }
 
@@ -110,8 +153,9 @@ impl Widget for EditEnumDialog {
                     let key_str = format!("0x{key_num:02X}");
                     let is_edit = sub.is_edit;
                     self.sub_dialog = None;
+                    let mut list_state = self.list_state.borrow_mut();
                     if is_edit
-                        && let Some(sel) = self.list_state.selected()
+                        && let Some(sel) = list_state.selected()
                         && sel < self.variants.len()
                     {
                         self.variants[sel] = (key_str, value);
@@ -122,7 +166,7 @@ impl Widget for EditEnumDialog {
                         {
                             self.variants.remove(dup_idx);
                             let new_sel = if dup_idx < sel { sel - 1 } else { sel };
-                            self.list_state.select(Some(new_sel));
+                            list_state.select(Some(new_sel));
                         }
                     } else if let Some(existing_idx) = self
                         .variants
@@ -130,10 +174,10 @@ impl Widget for EditEnumDialog {
                         .position(|(k, _)| parse_variant_key(k) == Ok(key_num))
                     {
                         self.variants[existing_idx] = (key_str, value);
-                        self.list_state.select(Some(existing_idx));
+                        list_state.select(Some(existing_idx));
                     } else {
                         self.variants.push((key_str, value));
-                        self.list_state.select(Some(self.variants.len() - 1));
+                        list_state.select(Some(self.variants.len() - 1));
                     }
                     return WidgetResult::Handled;
                 }
@@ -158,24 +202,13 @@ impl Widget for EditEnumDialog {
             KeyCode::Up | KeyCode::Char('k')
                 if self.active_focus == 2 && key.modifiers == KeyModifiers::empty() =>
             {
-                if !self.variants.is_empty() {
-                    let selected = self.list_state.selected().unwrap_or(0);
-                    if selected > 0 {
-                        self.list_state.select(Some(selected - 1));
-                    }
-                }
+                self.move_variant_up();
                 WidgetResult::Handled
             }
             KeyCode::Down | KeyCode::Char('j')
                 if self.active_focus == 2 && key.modifiers == KeyModifiers::empty() =>
             {
-                let len = self.variants.len();
-                if len > 0 {
-                    let selected = self.list_state.selected().unwrap_or(0);
-                    if selected + 1 < len {
-                        self.list_state.select(Some(selected + 1));
-                    }
-                }
+                self.move_variant_down();
                 WidgetResult::Handled
             }
             // Add Variant row
@@ -185,25 +218,21 @@ impl Widget for EditEnumDialog {
             }
             // Edit Variant row
             KeyCode::Char('e') | KeyCode::Enter if self.active_focus == 2 => {
-                if let Some(sel) = self.list_state.selected()
-                    && sel < self.variants.len()
-                {
-                    let (k, v) = &self.variants[sel];
-                    self.sub_dialog = Some(AddVariantDialog::new(Some(k), Some(v)));
-                }
+                self.open_selected_variant();
                 WidgetResult::Handled
             }
             // Delete Variant row
             KeyCode::Char('d') | KeyCode::Delete if self.active_focus == 2 => {
-                if let Some(sel) = self.list_state.selected()
+                let mut list_state = self.list_state.borrow_mut();
+                if let Some(sel) = list_state.selected()
                     && sel < self.variants.len()
                 {
                     self.variants.remove(sel);
                     let len = self.variants.len();
                     if len > 0 {
-                        self.list_state.select(Some(sel.min(len - 1)));
+                        list_state.select(Some(sel.min(len - 1)));
                     } else {
-                        self.list_state.select(None);
+                        list_state.select(None);
                     }
                 }
                 WidgetResult::Handled
@@ -221,6 +250,91 @@ impl Widget for EditEnumDialog {
                 }
                 WidgetResult::Handled
             }
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        _ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if let Some(sub) = &mut self.sub_dialog {
+            if matches!(sub.handle_mouse(mouse), AddVariantResult::Close) {
+                self.sub_dialog = None;
+            }
+            return WidgetResult::Handled;
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp
+                if self.active_focus == 2
+                    || widget::rect_contains(self.vars_area.get(), mouse.column, mouse.row) =>
+            {
+                self.active_focus = 2;
+                self.last_click.clear();
+                self.move_variant_up();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown
+                if self.active_focus == 2
+                    || widget::rect_contains(self.vars_area.get(), mouse.column, mouse.row) =>
+            {
+                self.active_focus = 2;
+                self.last_click.clear();
+                self.move_variant_down();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    return WidgetResult::Close;
+                }
+                let name_area = self.name_area.get();
+                let desc_area = self.desc_area.get();
+                let vars_area = self.vars_area.get();
+                if widget::rect_contains(name_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    self.active_focus = 0;
+                    widget::jump_textarea_cursor(&mut self.name_textarea, name_area, mouse, true);
+                } else if widget::rect_contains(desc_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    self.active_focus = 1;
+                    widget::jump_textarea_cursor(&mut self.desc_textarea, desc_area, mouse, false);
+                } else if widget::rect_contains(vars_area, mouse.column, mouse.row) {
+                    self.active_focus = 2;
+                    let list_area = self.list_area.get();
+                    if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                        let clicked_idx = self
+                            .list_state
+                            .borrow()
+                            .offset()
+                            .saturating_add(usize::from(mouse.row.saturating_sub(list_area.y)));
+                        if clicked_idx < self.variants.len() {
+                            self.list_state.borrow_mut().select(Some(clicked_idx));
+                            if self.last_click.register(clicked_idx) {
+                                self.open_selected_variant();
+                            }
+                        }
+                    }
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        if self.sub_dialog.is_some() {
+            self.sub_dialog = None;
+            WidgetResult::Handled
+        } else {
+            WidgetResult::Close
         }
     }
 }
@@ -311,6 +425,7 @@ impl EditEnumDialog {
         let block = widget::create_dialog_block(&title, theme);
 
         let area = utils::centered_rect_adaptive(60, 65, 0, 22, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
 
         f.render_widget(Clear, area);
@@ -333,6 +448,9 @@ impl EditEnumDialog {
         let desc_area = layout[1];
         let vars_area = layout[2];
         let helpers_area = layout[3];
+        self.name_area.set(name_area);
+        self.desc_area.set(desc_area);
+        self.vars_area.set(vars_area);
 
         // Render Name Input
         let mut name_ta = self.name_textarea.clone();
@@ -378,9 +496,10 @@ impl EditEnumDialog {
             .title(" Variants ($XX = NAME) ");
 
         let list_inner = list_block.inner(vars_area);
+        self.list_area.set(list_inner);
         f.render_widget(list_block, vars_area);
 
-        let selected_idx = self.list_state.selected().unwrap_or(0);
+        let selected_idx = self.list_state.borrow().selected().unwrap_or(0);
         let list_items: Vec<ListItem> = self
             .variants
             .iter()
@@ -403,7 +522,7 @@ impl EditEnumDialog {
             .collect();
 
         let list = List::new(list_items);
-        let mut list_state_mut = self.list_state;
+        let mut list_state_mut = self.list_state.borrow_mut();
         f.render_stateful_widget(list, list_inner, &mut list_state_mut);
 
         // Render Helpers
@@ -435,6 +554,9 @@ struct AddVariantDialog {
     key_ta: TextArea<'static>,
     val_ta: TextArea<'static>,
     active_focus: usize, // 0 = Key, 1 = Value
+    dialog_area: Cell<Rect>,
+    key_area: Cell<Rect>,
+    val_area: Cell<Rect>,
 }
 
 impl AddVariantDialog {
@@ -457,6 +579,9 @@ impl AddVariantDialog {
             key_ta,
             val_ta,
             active_focus: if is_edit { 1 } else { 0 },
+            dialog_area: Cell::new(Rect::default()),
+            key_area: Cell::new(Rect::default()),
+            val_area: Cell::new(Rect::default()),
         }
     }
 
@@ -470,6 +595,7 @@ impl AddVariantDialog {
         let block = widget::create_dialog_block(title, theme);
 
         let area = utils::centered_rect_adaptive(45, 30, 0, 10, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
 
         f.render_widget(Clear, area);
@@ -485,6 +611,8 @@ impl AddVariantDialog {
                 Constraint::Length(1), // Helper
             ])
             .split(inner);
+        self.key_area.set(layout[0]);
+        self.val_area.set(layout[1]);
 
         let mut key_textarea = self.key_ta.clone();
         let key_border_fg = if self.active_focus == 0 {
@@ -561,6 +689,29 @@ impl AddVariantDialog {
                 AddVariantResult::Handled
             }
         }
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> AddVariantResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0
+            || dialog_area.height == 0
+            || !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            return AddVariantResult::Handled;
+        }
+        if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+            return AddVariantResult::Close;
+        }
+        let key_area = self.key_area.get();
+        let val_area = self.val_area.get();
+        if widget::rect_contains(key_area, mouse.column, mouse.row) {
+            self.active_focus = 0;
+            widget::jump_textarea_cursor(&mut self.key_ta, key_area, mouse, true);
+        } else if widget::rect_contains(val_area, mouse.column, mouse.row) {
+            self.active_focus = 1;
+            widget::jump_textarea_cursor(&mut self.val_ta, val_area, mouse, true);
+        }
+        AddVariantResult::Handled
     }
 }
 
@@ -647,5 +798,205 @@ mod tests {
             }
             other => panic!("expected ApplyGlobalEnumDefinition, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_edit_enum_and_add_variant_mouse_interactions() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut def = EnumDefinition {
+            name: "Colors".to_string(),
+            description: Some("Palette".to_string()),
+            variants: BTreeMap::new(),
+            source_file: None,
+        };
+        def.variants.insert(0, "BLACK".to_string());
+        def.variants.insert(1, "WHITE".to_string());
+
+        let mut dialog = EditEnumDialog::new(Some(def), EnumScope::Project);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw EditEnumDialog");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Click Description and Name fields to switch focus.
+        let desc_area = dialog.desc_area.get();
+        dialog.handle_mouse(
+            click(desc_area.x + 2, desc_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_focus, 1);
+
+        let name_area = dialog.name_area.get();
+        dialog.handle_mouse(
+            click(name_area.x + 2, name_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_focus, 0);
+
+        // Click Variants list focuses it, scroll down selects index 1, double-click opens AddVariantDialog.
+        let list_area = dialog.list_area.get();
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_focus, 2);
+        assert_eq!(dialog.list_state.borrow().selected(), Some(0));
+
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: list_area.x,
+                row: list_area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(1));
+
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(dialog.sub_dialog.is_some());
+
+        // Render AddVariantDialog, click Key and Value boxes, then test handle_close_click ([x]).
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw AddVariantDialog");
+        let (key_rect, val_rect) = {
+            let sub = dialog.sub_dialog.as_ref().expect("sub_dialog open");
+            (sub.key_area.get(), sub.val_area.get())
+        };
+        dialog.handle_mouse(
+            click(key_rect.x + 1, key_rect.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            dialog
+                .sub_dialog
+                .as_ref()
+                .expect("sub_dialog open")
+                .active_focus,
+            0
+        );
+        dialog.handle_mouse(
+            click(val_rect.x + 1, val_rect.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            dialog
+                .sub_dialog
+                .as_ref()
+                .expect("sub_dialog open")
+                .active_focus,
+            1
+        );
+
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Handled);
+        assert!(dialog.sub_dialog.is_none());
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
+
+        // Clicking outside EditEnumDialog closes it.
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
+        );
+    }
+
+    #[test]
+    fn test_edit_enum_scrolled_variants_scroll_focus_and_double_click() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut def = EnumDefinition {
+            name: "BigEnum".to_string(),
+            description: None,
+            variants: BTreeMap::new(),
+            source_file: None,
+        };
+        for i in 0..20u16 {
+            def.variants.insert(i, format!("VAL_{i:02}"));
+        }
+
+        let mut dialog = EditEnumDialog::new(Some(def), EnumScope::Project);
+        dialog.list_state.borrow_mut().select(Some(19));
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 22)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw scrolled EditEnumDialog");
+
+        let vars_area = dialog.vars_area.get();
+        let list_area = dialog.list_area.get();
+        let offset = dialog.list_state.borrow().offset();
+        assert!(offset > 0, "variants list must be scrolled past offset 0");
+
+        // Scrolling over vars_area while active_focus == 0 focuses the variants list.
+        dialog.active_focus = 0;
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: vars_area.x + 1,
+                row: vars_area.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_focus, 2);
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-draw scrolled EditEnumDialog");
+        let offset = dialog.list_state.borrow().offset();
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(offset));
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-draw after first click");
+        assert_eq!(dialog.list_state.borrow().offset(), offset);
+
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        let sub = dialog.sub_dialog.as_ref().expect("AddVariantDialog opened");
+        assert_eq!(sub.val_ta.lines().join(""), format!("VAL_{offset:02}"));
     }
 }

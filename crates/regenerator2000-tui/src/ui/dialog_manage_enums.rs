@@ -2,16 +2,17 @@
 
 use super::dialog_edit_enum::{EditEnumDialog, EnumScope};
 use crate::ui::dialog_confirmation::ConfirmationDialog;
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, ClickTracker, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use regenerator2000_core::state::AppState;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 /// Modal dialog for browsing, creating, editing, copying, and deleting enum definitions.
@@ -21,8 +22,12 @@ pub struct ManageEnumsDialog {
     global_enums: Vec<String>,
     system_enums: Vec<String>,
     usage_counts: BTreeMap<String, usize>,
-    list_state: ListState,
+    list_state: RefCell<ListState>,
     sub_dialog: Option<Box<dyn Widget>>,
+    dialog_area: Cell<Rect>,
+    tab_areas: Cell<[Rect; 3]>,
+    list_area: Cell<Rect>,
+    last_click: ClickTracker<usize>,
 }
 
 impl ManageEnumsDialog {
@@ -35,12 +40,16 @@ impl ManageEnumsDialog {
             global_enums: Vec::new(),
             system_enums: Vec::new(),
             usage_counts: BTreeMap::new(),
-            list_state: ListState::default(),
+            list_state: RefCell::new(ListState::default()),
             sub_dialog: None,
+            dialog_area: Cell::new(Rect::default()),
+            tab_areas: Cell::new([Rect::default(); 3]),
+            list_area: Cell::new(Rect::default()),
+            last_click: ClickTracker::new(),
         };
         dialog.recalculate_lists(app_state);
         if !dialog.project_enums.is_empty() {
-            dialog.list_state.select(Some(0));
+            dialog.list_state.borrow_mut().select(Some(0));
         }
         dialog
     }
@@ -58,16 +67,17 @@ impl ManageEnumsDialog {
         }
 
         let current_len = self.active_list_len();
-        if let Some(selected) = self.list_state.selected() {
+        let mut list_state = self.list_state.borrow_mut();
+        if let Some(selected) = list_state.selected() {
             if selected >= current_len {
-                self.list_state.select(if current_len > 0 {
+                list_state.select(if current_len > 0 {
                     Some(current_len - 1)
                 } else {
                     None
                 });
             }
         } else if current_len > 0 {
-            self.list_state.select(Some(0));
+            list_state.select(Some(0));
         }
     }
 
@@ -81,7 +91,7 @@ impl ManageEnumsDialog {
     }
 
     fn selected_enum_name(&self) -> Option<&str> {
-        let selected = self.list_state.selected()?;
+        let selected = self.list_state.borrow().selected()?;
         match self.active_tab {
             0 => self.project_enums.get(selected).map(String::as_str),
             1 => self.global_enums.get(selected).map(String::as_str),
@@ -93,10 +103,55 @@ impl ManageEnumsDialog {
     fn switch_tab(&mut self, tab_idx: usize) {
         self.active_tab = tab_idx;
         let len = self.active_list_len();
+        let mut list_state = self.list_state.borrow_mut();
+        *list_state.offset_mut() = 0;
         if len > 0 {
-            self.list_state.select(Some(0));
+            list_state.select(Some(0));
         } else {
-            self.list_state.select(None);
+            list_state.select(None);
+        }
+    }
+
+    fn move_up(&mut self) {
+        let len = self.active_list_len();
+        if len > 0 {
+            let mut list_state = self.list_state.borrow_mut();
+            let selected = list_state.selected().unwrap_or(0);
+            if selected > 0 {
+                list_state.select(Some(selected - 1));
+            }
+        }
+    }
+
+    fn move_down(&mut self) {
+        let len = self.active_list_len();
+        if len > 0 {
+            let mut list_state = self.list_state.borrow_mut();
+            let selected = list_state.selected().unwrap_or(0);
+            if selected + 1 < len {
+                list_state.select(Some(selected + 1));
+            }
+        }
+    }
+
+    fn open_edit_selected(&mut self, app_state: &AppState) {
+        if self.active_tab >= 2 {
+            return;
+        }
+        if let Some(name) = self.selected_enum_name() {
+            let enum_def = if self.active_tab == 0 {
+                app_state.enums.get(name).cloned()
+            } else {
+                app_state.user_global_enums.get(name).cloned()
+            };
+            if let Some(def) = enum_def {
+                let scope = if self.active_tab == 1 {
+                    EnumScope::Global
+                } else {
+                    EnumScope::Project
+                };
+                self.sub_dialog = Some(Box::new(EditEnumDialog::new(Some(def), scope)));
+            }
         }
     }
 }
@@ -164,23 +219,11 @@ impl Widget for ManageEnumsDialog {
                 WidgetResult::Handled
             }
             KeyCode::Up | KeyCode::Char('k') if key.modifiers == KeyModifiers::empty() => {
-                let len = self.active_list_len();
-                if len > 0 {
-                    let selected = self.list_state.selected().unwrap_or(0);
-                    if selected > 0 {
-                        self.list_state.select(Some(selected - 1));
-                    }
-                }
+                self.move_up();
                 WidgetResult::Handled
             }
             KeyCode::Down | KeyCode::Char('j') if key.modifiers == KeyModifiers::empty() => {
-                let len = self.active_list_len();
-                if len > 0 {
-                    let selected = self.list_state.selected().unwrap_or(0);
-                    if selected + 1 < len {
-                        self.list_state.select(Some(selected + 1));
-                    }
-                }
+                self.move_down();
                 WidgetResult::Handled
             }
             // Add/Create Enum
@@ -195,21 +238,7 @@ impl Widget for ManageEnumsDialog {
             }
             // Edit Enum
             KeyCode::Char('e') | KeyCode::Enter if self.active_tab < 2 => {
-                if let Some(name) = self.selected_enum_name() {
-                    let enum_def = if self.active_tab == 0 {
-                        app_state.enums.get(name).cloned()
-                    } else {
-                        app_state.user_global_enums.get(name).cloned()
-                    };
-                    if let Some(def) = enum_def {
-                        let scope = if self.active_tab == 1 {
-                            EnumScope::Global
-                        } else {
-                            EnumScope::Project
-                        };
-                        self.sub_dialog = Some(Box::new(EditEnumDialog::new(Some(def), scope)));
-                    }
-                }
+                self.open_edit_selected(app_state);
                 WidgetResult::Handled
             }
             // Copy System/Global to Project
@@ -290,6 +319,81 @@ impl Widget for ManageEnumsDialog {
             _ => WidgetResult::Handled,
         }
     }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        if let Some(sub) = &mut self.sub_dialog {
+            let res = sub.handle_mouse(mouse, app_state, ui_state);
+            match res {
+                WidgetResult::Close => {
+                    self.sub_dialog = None;
+                    self.recalculate_lists(app_state);
+                    return WidgetResult::Handled;
+                }
+                WidgetResult::Action(action) => {
+                    self.sub_dialog = None;
+                    return WidgetResult::Action(action);
+                }
+                WidgetResult::Handled | WidgetResult::Ignored => return WidgetResult::Handled,
+            }
+        }
+
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.last_click.clear();
+                self.move_up();
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_click.clear();
+                self.move_down();
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    self.last_click.clear();
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                for (tab_idx, rect) in self.tab_areas.get().iter().enumerate() {
+                    if widget::rect_contains(*rect, mouse.column, mouse.row) {
+                        self.last_click.clear();
+                        self.switch_tab(tab_idx);
+                        return WidgetResult::Handled;
+                    }
+                }
+                let list_area = self.list_area.get();
+                if widget::rect_contains(list_area, mouse.column, mouse.row) {
+                    let clicked_idx = self
+                        .list_state
+                        .borrow()
+                        .offset()
+                        .saturating_add(usize::from(mouse.row.saturating_sub(list_area.y)));
+                    if clicked_idx < self.active_list_len() {
+                        self.list_state.borrow_mut().select(Some(clicked_idx));
+                        if self.last_click.register(clicked_idx) && self.active_tab < 2 {
+                            self.open_edit_selected(app_state);
+                        }
+                    }
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        widget::handle_sub_dialog_close(&mut self.sub_dialog)
+    }
 }
 
 impl ManageEnumsDialog {
@@ -305,6 +409,7 @@ impl ManageEnumsDialog {
 
         // Center the dialog box nicely
         let area = utils::centered_rect_adaptive(65, 60, 0, 20, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
 
         f.render_widget(Clear, area);
@@ -334,10 +439,20 @@ impl ManageEnumsDialog {
         ];
 
         let mut spans = Vec::new();
+        let mut tab_rects = [Rect::default(); 3];
+        let mut cur_x = tabs_area.x;
+        let tab_h = u16::from(tabs_area.height > 1);
         for (i, title) in tab_titles.into_iter().enumerate() {
             if i > 0 {
                 spans.push(Span::styled("  ", Style::default()));
+                cur_x = cur_x.saturating_add(2);
             }
+            let w = u16::try_from(title.chars().count()).unwrap_or(u16::MAX);
+            let clipped_w = w.min(tabs_area.right().saturating_sub(cur_x));
+            if i < tab_rects.len() && clipped_w > 0 && tab_h > 0 {
+                tab_rects[i] = Rect::new(cur_x, tabs_area.y, clipped_w, tab_h);
+            }
+            cur_x = cur_x.saturating_add(w);
             if i == self.active_tab {
                 spans.push(Span::styled(
                     title,
@@ -350,6 +465,7 @@ impl ManageEnumsDialog {
                 spans.push(Span::styled(title, Style::default().fg(theme.dialog_fg)));
             }
         }
+        self.tab_areas.set(tab_rects);
 
         let tabs_paragraph = Paragraph::new(Line::from(spans)).block(
             Block::default()
@@ -378,7 +494,7 @@ impl ManageEnumsDialog {
             _ => unreachable!(),
         };
 
-        let selected_idx = self.list_state.selected().unwrap_or(0);
+        let selected_idx = self.list_state.borrow().selected().unwrap_or(0);
         let list_items: Vec<ListItem> = active_names
             .iter()
             .enumerate()
@@ -400,8 +516,16 @@ impl ManageEnumsDialog {
                 .border_style(Style::default().fg(theme.border_inactive)),
         );
 
-        let mut list_state_mut = self.list_state;
-        f.render_stateful_widget(list, list_area, &mut list_state_mut);
+        {
+            let mut list_state_mut = self.list_state.borrow_mut();
+            f.render_stateful_widget(list, list_area, &mut list_state_mut);
+        }
+        self.list_area.set(Rect::new(
+            list_area.x,
+            list_area.y,
+            list_area.width.saturating_sub(1),
+            list_area.height,
+        ));
 
         // Render Detail Card
         let selected_name = self.selected_enum_name();
@@ -538,5 +662,170 @@ mod tests {
 
         let dialog = ManageEnumsDialog::new(&app_state);
         assert_eq!(dialog.usage_counts.get("Colors").copied(), Some(2));
+    }
+
+    #[test]
+    fn test_manage_enums_dialog_mouse_tabs_list_subdialog_and_outside_close() {
+        use crate::theme::Theme;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        app_state.enums.insert(
+            "Colors".to_string(),
+            EnumDefinition {
+                name: "Colors".to_string(),
+                description: None,
+                variants: BTreeMap::new(),
+                source_file: None,
+            },
+        );
+        app_state.enums.insert(
+            "Modes".to_string(),
+            EnumDefinition {
+                name: "Modes".to_string(),
+                description: None,
+                variants: BTreeMap::new(),
+                source_file: None,
+            },
+        );
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = ManageEnumsDialog::new(&app_state);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw ManageEnumsDialog");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Click Global and System tabs, then back to Project tab.
+        let tabs = dialog.tab_areas.get();
+        dialog.handle_mouse(click(tabs[1].x, tabs[1].y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.active_tab, 1);
+        dialog.handle_mouse(click(tabs[2].x, tabs[2].y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.active_tab, 2);
+        dialog.handle_mouse(click(tabs[0].x, tabs[0].y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.active_tab, 0);
+
+        // Scroll down selects the second project enum ("Modes"), scroll up returns to 0.
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(1));
+        dialog.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(0));
+
+        // Double-click row 1 opens EditEnumDialog sub-dialog.
+        let list_area = dialog.list_area.get();
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(1));
+        assert!(dialog.sub_dialog.is_none());
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y + 1),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(dialog.sub_dialog.is_some());
+
+        // Render sub-dialog, then test handle_close_click ([x]) dismisses only sub-dialog.
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw ManageEnumsDialog with EditEnumDialog sub-dialog");
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Handled);
+        assert!(dialog.sub_dialog.is_none());
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
+
+        // Clicking outside ManageEnumsDialog closes it.
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
+        );
+    }
+
+    #[test]
+    fn test_manage_enums_dialog_mouse_scrolled_list_double_click() {
+        use crate::theme::Theme;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app_state = AppState::new();
+        for idx in 0..20 {
+            let name = format!("Enum_{idx:02}");
+            app_state.enums.insert(
+                name.clone(),
+                EnumDefinition {
+                    name,
+                    description: None,
+                    variants: BTreeMap::new(),
+                    source_file: None,
+                },
+            );
+        }
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = ManageEnumsDialog::new(&app_state);
+        // Select the last item so Ratatui scrolls the list down.
+        dialog.list_state.borrow_mut().select(Some(19));
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw scrolled ManageEnumsDialog");
+
+        let offset = dialog.list_state.borrow().offset();
+        assert!(offset > 0, "list must be scrolled past offset 0");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let list_area = dialog.list_area.get();
+        // First click on top visible row selects `offset` (NOT item 0); re-render keeps `offset`.
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(offset));
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-draw scrolled ManageEnumsDialog after first click");
+        assert_eq!(dialog.list_state.borrow().offset(), offset);
+
+        // Second click on the same row opens EditEnumDialog for item `offset`.
+        dialog.handle_mouse(
+            click(list_area.x, list_area.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.list_state.borrow().selected(), Some(offset));
+        assert!(dialog.sub_dialog.is_some());
     }
 }
