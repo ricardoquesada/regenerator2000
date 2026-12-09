@@ -223,34 +223,41 @@ impl DisassemblyLine {
             .region_id
             .and_then(|rid| state.address_map.region_by_id(rid))
             .is_some_and(|r| matches!(r.kind, RegionKind::NonAddressable));
+        let base_offset = self.file_offset.unwrap_or(0);
         let max_offset = if self.external_label_address.is_some()
             || self.file_offset.is_none()
             || is_non_addressable
             || !matches!(self.kind, DisassemblyLineKind::Instruction)
+            || self.bytes.len() <= 1
         {
-            0
+            1
         } else {
             self.bytes.len()
         };
-        (1..max_offset).filter_map(move |offset| {
-            let base_offset = self.file_offset?;
-            let mid_offset = base_offset + offset;
-            let mid_addr = state.address_map.offset_to_addr(mid_offset)?;
-            let mid_loc = Location::Offset(mid_offset);
-            // Defense-in-depth when `auto_analyze == false`: never emit `label = * + offset`
-            // for an intermediate byte whose label is suppressed by Tier 2 `address_offset`.
-            if symbols::has_active_address_offset(
-                mid_loc,
-                &state.labels,
-                &state.annotations,
-                &state.address_map,
-            ) {
-                return None;
-            }
-            let label_vec = state.labels.get(&mid_loc)?;
-            let label = symbols::resolve_label(label_vec, mid_addr.0, &state.settings)?;
-            Some((offset, mid_addr, label))
-        })
+        let range_start = Location::Offset(base_offset.saturating_add(1));
+        let range_end = Location::Offset(base_offset.saturating_add(max_offset));
+        state
+            .labels
+            .range(range_start..range_end)
+            .filter_map(move |(loc, label_vec)| {
+                let Location::Offset(mid_offset) = *loc else {
+                    return None;
+                };
+                let offset = mid_offset.checked_sub(base_offset)?;
+                let mid_addr = state.address_map.offset_to_addr(mid_offset)?;
+                // Defense-in-depth when `auto_analyze == false`: never emit `label = * + offset`
+                // for an intermediate byte whose label is suppressed by Tier 2 `address_offset`.
+                if symbols::has_active_address_offset(
+                    *loc,
+                    &state.labels,
+                    &state.annotations,
+                    &state.address_map,
+                ) {
+                    return None;
+                }
+                let label = symbols::resolve_label(label_vec, mid_addr.0, &state.settings)?;
+                Some((offset, mid_addr, label))
+            })
     }
 
     /// Returns `true` if this line is a virtual `{splitter}` marker ([`SPLITTER_MNEMONIC`]).
@@ -1091,5 +1098,51 @@ mod tests {
                 "Long PreLabel must stay Inline for {assembler:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_mid_instruction_labels_on_64kb_line_uses_range_order() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0000), vec![0xEA; 65_536])
+            .expect("load 64 KB binary");
+        state.labels.insert(
+            Location::Offset(0),
+            vec![Label {
+                name: "base_lbl".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(50_000),
+            vec![Label {
+                name: "lbl_high".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+        state.labels.insert(
+            Location::Offset(100),
+            vec![Label {
+                name: "lbl_low".to_string(),
+                kind: LabelKind::User,
+                label_type: LabelType::UserDefined,
+            }],
+        );
+
+        let mut line = make_base_line();
+        line.address = Addr(0x0000);
+        line.bytes = vec![0xEA; 65_536];
+        line.file_offset = Some(0);
+
+        let mids = line.mid_instruction_labels(&state);
+        assert_eq!(mids.len(), 2);
+        assert_eq!(mids[0].offset, 100);
+        assert_eq!(mids[0].address, Addr(100));
+        assert_eq!(mids[0].name, "lbl_low");
+        assert_eq!(mids[1].offset, 50_000);
+        assert_eq!(mids[1].address, Addr(50_000));
+        assert_eq!(mids[1].name, "lbl_high");
     }
 }
