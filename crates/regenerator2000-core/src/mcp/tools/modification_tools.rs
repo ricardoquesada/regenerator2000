@@ -19,11 +19,13 @@ use crate::mcp::tools::common::{
     resolve_mcp_offset_range, validate_region_exists,
 };
 use crate::mcp::types::McpError;
-use crate::state::app_state::SymbolicBaseCache;
+use crate::state::symbolic_offsets::{
+    SymbolicBaseCache, SymbolicOffsetEvalSpec, SymbolicOffsetPlan, SymbolicOffsetPlanError,
+    SymbolicTargetTier, ZeroDisplacementPolicy,
+};
 use crate::state::types::{
     Addr, BlockType, CommentKind, EnumDefinition, ImmediateFormat, LabelKind, LabelLocality,
-    OffsetAddressing, OffsetRadix, OffsetSpan, OperandTargetSite, SymbolicOffset,
-    SymbolicOffsetBase, SymbolicOffsetUpdate,
+    OffsetAddressing, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
 use crate::state::{
     AddressRegion, AppState, ExternalSpace, Location, RegionKind, ResolutionTarget, TargetSpace,
@@ -418,15 +420,6 @@ enum SymbolicScopeArg {
     Address,
 }
 
-/// Resolved target tier for `r2000_set_symbolic_offset`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResolvedSymbolicScope {
-    /// Tier 1 (`AddressEntry::operand_offset`) on referencing instruction/table sites.
-    Operand,
-    /// Tier 2 (`AddressEntry::address_offset`) globally on target memory addresses.
-    Address,
-}
-
 /// Normalized symbolic-offset input parsed from MCP arguments.
 #[derive(Debug, Clone)]
 struct OffsetInputSpec {
@@ -502,34 +495,15 @@ impl OffsetInputSpec {
         }
     }
 
-    /// Evaluates the offset specification for `effective_addr` via
-    /// [`AppState::parse_symbolic_offset_input_at_cached`].
-    fn evaluate(
-        &self,
-        app_state: &AppState,
-        site_loc: Option<Location>,
-        effective_addr: Addr,
-        addressing: OffsetAddressing,
-        current_scope: Option<OffsetSpan>,
-        cache: &mut SymbolicBaseCache,
-    ) -> Result<Option<SymbolicOffset>, McpError> {
-        if self.is_clear && self.input.is_empty() {
-            return Ok(None);
+    /// Borrows this specification as a shared [`SymbolicOffsetEvalSpec`].
+    #[must_use]
+    fn as_eval_spec(&self) -> SymbolicOffsetEvalSpec<'_> {
+        SymbolicOffsetEvalSpec {
+            input: &self.input,
+            override_radix: self.override_radix,
+            is_clear: self.is_clear,
+            zero_displacement: ZeroDisplacementPolicy::SkipOrReject,
         }
-        let mut parsed = app_state
-            .parse_symbolic_offset_input_at_cached(
-                site_loc,
-                &self.input,
-                effective_addr,
-                addressing,
-                current_scope,
-                cache,
-            )
-            .map_err(|msg| make_mcp_error(-32602, msg))?;
-        if let (Some(sym), Some(r)) = (&mut parsed, self.override_radix) {
-            sym.radix = r;
-        }
-        Ok(parsed)
     }
 }
 
@@ -682,22 +656,6 @@ impl SymbolicTargetSpan {
             } => (start_addr, end_addr),
         };
         format!("${:04X}..=${:04X}", start.0, end.0)
-    }
-
-    #[must_use]
-    fn is_single(&self) -> bool {
-        match *self {
-            Self::InternalOffsets {
-                start_offset,
-                end_offset,
-                ..
-            } => start_offset == end_offset,
-            Self::ExternalRange {
-                start_addr,
-                end_addr,
-                ..
-            } => start_addr == end_addr,
-        }
     }
 }
 
@@ -933,20 +891,14 @@ fn range_overlaps_internal_addr(app_state: &AppState, start: Addr, end: Addr) ->
     false
 }
 
-#[must_use]
-fn pinned_target_region_for_site(
-    app_state: &AppState,
-    site: &OperandTargetSite,
-) -> Option<TargetSpace> {
-    app_state
-        .annotations
-        .get(site.site_location)
-        .and_then(|e| e.target_region)
-        .or_else(|| {
-            site.second_pair_location
-                .and_then(|s| app_state.annotations.get(s))
-                .and_then(|e| e.target_region)
-        })
+/// Converts a [`SymbolicOffsetPlanError`] into an MCP JSON-RPC error.
+fn symbolic_plan_error_to_mcp(app_state: &AppState, err: SymbolicOffsetPlanError) -> McpError {
+    match err {
+        SymbolicOffsetPlanError::AmbiguousTarget { addr, spaces } => {
+            make_ambiguous_spaces_error(app_state, addr, &spaces)
+        }
+        SymbolicOffsetPlanError::Message(msg) => make_mcp_error(-32602, msg),
+    }
 }
 
 /// Applies or clears Tier 1 (`operand_offset`) or Tier 2 (`address_offset`) symbolic offsets
@@ -962,6 +914,7 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
     let scope_arg = parse_symbolic_scope_arg(args)?;
     let explicit_radix = parse_optional_radix(args)?;
     let spec = OffsetInputSpec::from_args(args, explicit_radix)?;
+    let eval_spec = spec.as_eval_spec();
 
     let extracted_targets = match target_span {
         SymbolicTargetSpan::InternalOffsets {
@@ -972,96 +925,32 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
         SymbolicTargetSpan::ExternalRange { .. } => Vec::new(),
     };
 
-    let single_loc = match target_span {
-        SymbolicTargetSpan::InternalOffsets {
-            start_offset,
-            end_offset,
-            ..
-        } if start_offset == end_offset => Some(Location::Offset(start_offset)),
-        SymbolicTargetSpan::ExternalRange {
-            start_addr,
-            end_addr,
-            space,
-        } if start_addr == end_addr => Some(Location::External {
-            addr: start_addr,
-            space,
-        }),
-        _ => None,
-    };
-
-    let resolved_scope = match scope_arg {
-        SymbolicScopeArg::Operand => ResolvedSymbolicScope::Operand,
-        SymbolicScopeArg::Address => ResolvedSymbolicScope::Address,
-        SymbolicScopeArg::Auto => {
-            if spec.is_clear
-                && let Some(start_loc) = single_loc
-                && matches!(target_span, SymbolicTargetSpan::InternalOffsets { .. })
-            {
-                let has_tier1 = app_state
-                    .annotations
-                    .get(start_loc)
-                    .and_then(|e| e.operand_offset)
-                    .is_some()
-                    || extracted_targets.first().is_some_and(|t| {
-                        app_state
-                            .annotations
-                            .get(t.site_location)
-                            .and_then(|e| e.operand_offset)
-                            .is_some()
-                            || t.second_pair_location
-                                .and_then(|s| app_state.annotations.get(s))
-                                .and_then(|e| e.operand_offset)
-                                .is_some()
-                    });
-                let has_tier2 = app_state
-                    .annotations
-                    .get(start_loc)
-                    .and_then(|e| e.address_offset)
-                    .is_some()
-                    || extracted_targets.iter().any(|t| {
-                        let pinned = pinned_target_region_for_site(app_state, t);
-                        matches!(
-                            app_state.address_map.resolve_target(
-                                t.site_location.offset(),
-                                t.raw_target,
-                                pinned,
-                                app_state.raw_data.len(),
-                            ),
-                            ResolutionTarget::Location(target_loc)
-                                if symbols::has_active_address_offset(
-                                    target_loc,
-                                    &app_state.labels,
-                                    &app_state.annotations,
-                                    &app_state.address_map,
-                                )
-                        )
-                    });
-                if has_tier1 {
-                    ResolvedSymbolicScope::Operand
-                } else if has_tier2 {
-                    ResolvedSymbolicScope::Address
-                } else if !extracted_targets.is_empty() {
-                    ResolvedSymbolicScope::Operand
-                } else {
-                    ResolvedSymbolicScope::Address
-                }
-            } else if !extracted_targets.is_empty() {
-                ResolvedSymbolicScope::Operand
-            } else {
-                ResolvedSymbolicScope::Address
-            }
-        }
+    let resolved_tier = match scope_arg {
+        SymbolicScopeArg::Operand => SymbolicTargetTier::Operand,
+        SymbolicScopeArg::Address => SymbolicTargetTier::Address,
+        SymbolicScopeArg::Auto => match target_span {
+            SymbolicTargetSpan::InternalOffsets {
+                start_offset,
+                end_offset,
+                ..
+            } => app_state.resolve_auto_symbolic_scope_for_offset_span(
+                start_offset,
+                end_offset,
+                spec.is_clear,
+                &extracted_targets,
+            ),
+            SymbolicTargetSpan::ExternalRange { .. } => SymbolicTargetTier::Address,
+        },
     };
 
     let mut base_cache = SymbolicBaseCache::default();
     let span_desc = target_span.display_range();
 
-    match resolved_scope {
-        ResolvedSymbolicScope::Operand => {
+    let plan = match resolved_tier {
+        SymbolicTargetTier::Operand => {
             let SymbolicTargetSpan::InternalOffsets {
                 start_offset,
                 end_offset,
-                start_addr,
                 ..
             } = target_span
             else {
@@ -1072,302 +961,72 @@ fn set_symbolic_offset_impl(app_state: &mut AppState, args: &Value) -> Result<Va
                     ),
                 ));
             };
-            if extracted_targets.is_empty() {
-                if spec.is_clear
-                    && start_offset == end_offset
-                    && app_state
-                        .annotations
-                        .get(Location::Offset(start_offset))
-                        .and_then(|e| e.operand_offset)
-                        .is_some()
-                {
-                    app_state.apply_operand_offsets_at(&[SymbolicOffsetUpdate {
-                        location: Location::Offset(start_offset),
-                        offset: None,
-                    }]);
-                    return Ok(json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("Cleared operand symbolic offset at ${start_addr:04X}")
-                        }]
-                    }));
-                }
-                let has_word_block = app_state
-                    .block_types
-                    .get(start_offset..=end_offset)
-                    .is_some_and(|s| {
-                        s.iter().any(|b| {
-                            matches!(
-                                b,
-                                BlockType::DataWord | BlockType::LoHiWord | BlockType::HiLoWord
-                            )
-                        })
-                    });
-                let hint = if has_word_block {
-                    " (region contains word block types; for RTS or displaced pointer tables, set data_type to 'address', 'lo_hi_address', or 'hi_lo_address' first)"
-                } else {
-                    ""
-                };
-                return Err(make_mcp_error(
-                    -32602,
-                    format!(
-                        "No instruction operands or address table entries found in {span_desc}{hint}"
-                    ),
-                ));
-            }
-
-            let is_multi_sites = extracted_targets.len() > 1;
-            let mut applied_site_count = 0usize;
-            let mut updates = Vec::with_capacity(extracted_targets.len() * 2);
-            for t in &extracted_targets {
-                let current_scope = t
-                    .site_location
-                    .offset()
-                    .and_then(|off| app_state.enclosing_scope_for_offset(off));
-                let parsed = spec.evaluate(
-                    app_state,
-                    Some(t.site_location),
-                    t.raw_target,
-                    OffsetAddressing::from_zero_page(t.is_zero_page_mode),
-                    current_scope,
-                    &mut base_cache,
-                )?;
-                if !spec.is_clear && parsed.is_none() {
-                    if is_multi_sites {
-                        continue;
-                    }
-                    return Err(make_mcp_error(
-                        -32602,
-                        format!(
-                            "Base matches target address ${:04X} with offset 0. Pass 'offset': 0 or 'expression': '' to clear.",
-                            t.raw_target.0
-                        ),
-                    ));
-                }
-                applied_site_count += 1;
-                updates.push(SymbolicOffsetUpdate {
-                    location: t.site_location,
-                    offset: parsed,
-                });
-                if let Some(second_loc) = t.second_pair_location
-                    && second_loc != t.site_location
-                    && app_state
-                        .annotations
-                        .get(second_loc)
-                        .and_then(|e| e.operand_offset)
-                        .is_some()
-                {
-                    updates.push(SymbolicOffsetUpdate {
-                        location: second_loc,
-                        offset: None,
-                    });
-                }
-            }
-
-            if !spec.is_clear && applied_site_count == 0 {
-                return Err(make_mcp_error(
-                    -32602,
-                    format!("Base matches every target in {span_desc} with offset 0."),
-                ));
-            }
-
-            app_state.apply_operand_offsets_at(&updates);
-            let action = if spec.is_clear { "Cleared" } else { "Set" };
-            let msg = format!(
-                "{action} operand symbolic offset on {applied_site_count} site(s) in {span_desc}"
-            );
-            Ok(json!({ "content": [{ "type": "text", "text": msg }] }))
+            app_state.plan_operand_offset_range(
+                start_offset,
+                end_offset,
+                &extracted_targets,
+                &eval_spec,
+                &span_desc,
+                &mut base_cache,
+            )
         }
-        ResolvedSymbolicScope::Address => {
-            struct SymbolicTargetItem {
-                loc: Location,
-                addr: Addr,
-                current_scope: Option<OffsetSpan>,
-                is_zp: bool,
-            }
-            struct TargetOffsetRequest {
-                addr: Addr,
-                site_off: Option<usize>,
-                is_zp: bool,
-            }
-
-            let clear_direct_start = spec.is_clear
-                && target_span.is_single()
-                && single_loc.is_some_and(|loc| {
-                    app_state
-                        .annotations
-                        .get(loc)
-                        .and_then(|e| e.address_offset)
-                        .is_some()
-                })
-                && extracted_targets.iter().all(|t| {
-                    let pinned = pinned_target_region_for_site(app_state, t);
-                    match app_state.address_map.resolve_target(
-                        t.site_location.offset(),
-                        t.raw_target,
-                        pinned,
-                        app_state.raw_data.len(),
-                    ) {
-                        ResolutionTarget::Location(target_loc) => app_state
-                            .annotations
-                            .get(target_loc)
-                            .and_then(|e| e.address_offset)
-                            .is_none(),
-                        _ => true,
-                    }
-                });
-
-            let (items, site_locs): (Vec<SymbolicTargetItem>, Vec<Location>) = if !extracted_targets
-                .is_empty()
-                && !clear_direct_start
-            {
-                let mut target_reqs: BTreeMap<Location, TargetOffsetRequest> = BTreeMap::new();
-                let mut sites = Vec::with_capacity(extracted_targets.len() * 2);
-                for t in &extracted_targets {
-                    let pinned = pinned_target_region_for_site(app_state, t);
-                    let target_loc = match app_state.address_map.resolve_target(
-                        t.site_location.offset(),
-                        t.raw_target,
-                        pinned,
-                        app_state.raw_data.len(),
-                    ) {
-                        ResolutionTarget::Location(Location::PreLabel(rid)) => {
-                            return Err(make_mcp_error(
-                                -32602,
-                                format!(
-                                    "Target ${:04X} resolves to PreLabel of R{}; use scope 'operand' instead of 'address'",
-                                    t.raw_target.0, rid.0
-                                ),
-                            ));
-                        }
-                        ResolutionTarget::Location(loc) => loc,
-                        ResolutionTarget::Ambiguous(spaces) => {
-                            return Err(make_ambiguous_spaces_error(
-                                app_state,
-                                t.raw_target,
-                                &spaces,
-                            ));
-                        }
-                    };
-                    let zp = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
-                    target_reqs
-                        .entry(target_loc)
-                        .and_modify(|req| req.is_zp |= zp)
-                        .or_insert(TargetOffsetRequest {
-                            addr: t.raw_target,
-                            site_off: t.site_location.offset(),
-                            is_zp: zp,
-                        });
-                    sites.push(t.site_location);
-                    if let Some(second_loc) = t.second_pair_location {
-                        sites.push(second_loc);
-                    }
-                }
-                let reqs = target_reqs
-                    .into_iter()
-                    .map(|(target_loc, req)| {
-                        let current_scope = req
-                            .site_off
-                            .and_then(|o| app_state.enclosing_scope_for_offset(o))
-                            .or_else(|| {
-                                target_loc
-                                    .offset()
-                                    .and_then(|o| app_state.enclosing_scope_for_offset(o))
-                            });
-                        SymbolicTargetItem {
-                            loc: target_loc,
-                            addr: req.addr,
-                            current_scope,
-                            is_zp: req.is_zp,
-                        }
-                    })
-                    .collect();
-                (reqs, sites)
-            } else {
-                match target_span {
-                    SymbolicTargetSpan::InternalOffsets {
+        SymbolicTargetTier::Address => match target_span {
+            SymbolicTargetSpan::InternalOffsets {
+                start_offset,
+                end_offset,
+                ..
+            } => {
+                let clear_direct_start = spec.is_clear
+                    && start_offset == end_offset
+                    && app_state.should_clear_direct_address_offset(
+                        Location::Offset(start_offset),
+                        &extracted_targets,
+                    );
+                if !extracted_targets.is_empty() && !clear_direct_start {
+                    app_state.plan_global_target_updates(
+                        &extracted_targets,
+                        &eval_spec,
+                        &span_desc,
+                        &mut base_cache,
+                    )
+                } else {
+                    app_state.plan_direct_offset_range_address_updates(
                         start_offset,
                         end_offset,
-                        ..
-                    } => {
-                        let mut reqs = Vec::with_capacity(end_offset - start_offset + 1);
-                        for off in start_offset..=end_offset {
-                            if let Some(addr) = app_state.address_map.offset_to_addr(off) {
-                                reqs.push(SymbolicTargetItem {
-                                    loc: Location::Offset(off),
-                                    addr,
-                                    current_scope: app_state.enclosing_scope_for_offset(off),
-                                    is_zp: addr.0 <= 0x00FF,
-                                });
-                            }
-                        }
-                        (reqs, Vec::new())
-                    }
-                    SymbolicTargetSpan::ExternalRange {
-                        start_addr,
-                        end_addr,
-                        space,
-                    } => {
-                        let reqs = (start_addr.0..=end_addr.0)
-                            .map(|addr_u16| {
-                                let addr = Addr(addr_u16);
-                                SymbolicTargetItem {
-                                    loc: Location::External { addr, space },
-                                    addr,
-                                    current_scope: None,
-                                    is_zp: addr.0 <= 0x00FF,
-                                }
-                            })
-                            .collect();
-                        (reqs, Vec::new())
-                    }
+                        &eval_spec,
+                        &span_desc,
+                        &mut base_cache,
+                    )
                 }
-            };
-
-            let is_multi = items.len() > 1;
-            let mut updates = Vec::with_capacity(items.len());
-            for item in items {
-                let parsed = spec.evaluate(
-                    app_state,
-                    Some(item.loc),
-                    item.addr,
-                    OffsetAddressing::from_zero_page(item.is_zp),
-                    item.current_scope,
-                    &mut base_cache,
-                )?;
-                if !spec.is_clear && parsed.is_none() {
-                    if is_multi {
-                        continue;
-                    }
-                    return Err(make_mcp_error(
-                        -32602,
-                        format!(
-                            "Base matches target address ${:04X} with offset 0. Pass 'offset': 0 or 'expression': '' to clear.",
-                            item.addr.0
-                        ),
-                    ));
-                }
-                updates.push(SymbolicOffsetUpdate {
-                    location: item.loc,
-                    offset: parsed,
-                });
             }
-
-            if !spec.is_clear && updates.is_empty() {
-                return Err(make_mcp_error(
-                    -32602,
-                    format!("Base matches every address in {span_desc} with offset 0."),
-                ));
-            }
-
-            let count = updates.len();
-            app_state.apply_address_offsets_for_sites_at(&updates, &site_locs);
-            let action = if spec.is_clear { "Cleared" } else { "Set" };
-            let msg =
-                format!("{action} global symbolic offset on {count} address(es) in {span_desc}");
-            Ok(json!({ "content": [{ "type": "text", "text": msg }] }))
-        }
+            SymbolicTargetSpan::ExternalRange {
+                start_addr,
+                end_addr,
+                space,
+            } => app_state.plan_external_range_address_updates(
+                start_addr,
+                end_addr,
+                space,
+                &eval_spec,
+                &span_desc,
+                &mut base_cache,
+            ),
+        },
     }
+    .map_err(|err| symbolic_plan_error_to_mcp(app_state, err))?;
+
+    plan.apply(app_state);
+    let action = if spec.is_clear { "Cleared" } else { "Set" };
+    let msg = match &plan {
+        SymbolicOffsetPlan::Operand { site_count, .. } => {
+            format!("{action} operand symbolic offset on {site_count} site(s) in {span_desc}")
+        }
+        SymbolicOffsetPlan::Address { updates, .. } => {
+            let count = updates.len();
+            format!("{action} global symbolic offset on {count} address(es) in {span_desc}")
+        }
+    };
+    Ok(json!({ "content": [{ "type": "text", "text": msg }] }))
 }
 
 /// Sets or deletes a user line or side comment at `args["address"]` or `args["offset"]`.

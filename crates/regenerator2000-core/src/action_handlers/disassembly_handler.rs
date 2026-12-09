@@ -12,7 +12,9 @@ use crate::navigation::{
     active_pane_byte_offset_range, line_byte_offset_range, slice_byte_offset_range,
 };
 use crate::state::actions::AppAction;
-use crate::state::app_state::SymbolicBaseCache;
+#[cfg(test)]
+use crate::state::symbolic_offsets::SymbolicOffsetEvalSpec;
+use crate::state::symbolic_offsets::SymbolicOffsetPlan;
 use crate::state::types::CommentKind;
 use crate::state::{
     AddScopeCommand, Addr, AddressMapError, AddressRegion, AppState, BlockItem, BlockType,
@@ -21,6 +23,7 @@ use crate::state::{
     ResolutionTarget, ScopeLabelUpdate, SymbolicOffset, SymbolicOffsetBase, SymbolicOffsetUpdate,
     TargetSpace, UpdateScopeCommand,
 };
+pub use crate::state::{SymbolicOffsetSubmission, validate_symbolic_offset_submission};
 use crate::view_state::ActivePane;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -721,552 +724,6 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
     }
 }
 
-/// Submission payload checked by [`validate_symbolic_offset_submission`] and applied by
-/// [`AppAction::ApplySymbolicOffset`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SymbolicOffsetSubmission<'app> {
-    /// Referencing instruction or table entry [`Addr`], when editing an operand site.
-    pub site_address: Option<Addr>,
-    /// Canonical referencing site [`Location`], when editing an operand site.
-    pub site_location: Option<Location>,
-    /// Primary effective target [`Addr`].
-    pub target_address: Addr,
-    /// Canonical effective target [`Location`], when unambiguous.
-    pub target_location: Option<Location>,
-    /// Optional inclusive `(start, end)` [`Addr`] range when applying across a visual selection.
-    pub address_range: Option<(Addr, Addr)>,
-    /// Optional inclusive [`OffsetSpan`] byte range when applying across an in-binary selection.
-    pub offset_range: Option<OffsetSpan>,
-    /// Raw user-entered expression (empty or `"0"` clears the offset).
-    pub input: &'app str,
-    /// `true` to apply Tier 2 (`address_offset`) globally, or `false` to apply Tier 1 (`operand_offset`).
-    pub is_global: bool,
-    /// `true` when checking a 2-byte zero-page instruction operand (`base <= $00FF`).
-    pub is_zero_page_mode: bool,
-}
-
-/// Checked symbolic offset mutation plan ready for execution on [`AppState`](AppState).
-enum SymbolicOffsetPlan {
-    Operand {
-        updates: Vec<SymbolicOffsetUpdate>,
-        site_count: usize,
-        is_clear: bool,
-    },
-    Address {
-        updates: Vec<SymbolicOffsetUpdate>,
-        site_locations: Vec<Location>,
-        is_clear: bool,
-    },
-}
-
-/// Resolves the canonical site [`Location`] for `req` when given explicitly or via `site_address`.
-#[must_use]
-fn submission_site_location(
-    state: &AppState,
-    req: &SymbolicOffsetSubmission<'_>,
-) -> Option<Location> {
-    req.site_location.or_else(|| {
-        req.site_address
-            .map(|sa| state.addr_to_location_fallback(sa))
-    })
-}
-
-/// Resolves `target_addr` relative to an optional `site_loc`, distinguishing normal locations,
-/// region pre-labels, and unpinned ambiguous overlays.
-#[must_use]
-fn resolve_site_resolution_target(
-    state: &AppState,
-    site_loc: Option<Location>,
-    target_addr: Addr,
-) -> ResolutionTarget {
-    if let Some(site) = site_loc {
-        if let Location::External {
-            space: ExternalSpace::Isolated(rid),
-            ..
-        } = site
-        {
-            let loc = state
-                .address_map
-                .region_by_id(rid)
-                .and_then(|r| r.addr_to_offset(target_addr))
-                .map_or_else(
-                    || Location::external_isolated(target_addr, rid),
-                    Location::Offset,
-                );
-            return ResolutionTarget::Location(loc);
-        }
-        let target_pin = state.annotations.get(site).and_then(|e| e.target_region);
-        return state.address_map.resolve_target(
-            site.offset(),
-            target_addr,
-            target_pin,
-            state.raw_data.len(),
-        );
-    }
-    let candidates = state
-        .address_map
-        .candidates_for_addr(target_addr, state.raw_data.len());
-    match candidates.as_slice() {
-        [] => ResolutionTarget::Location(Location::external_base(target_addr)),
-        &[candidate] => ResolutionTarget::Location(Location::Offset(candidate.offset)),
-        _ => ResolutionTarget::Ambiguous(candidates.iter().map(|c| c.space).collect()),
-    }
-}
-
-/// Resolves `target_addr` from `site_loc` for Tier 2 global address-offset targets, rejecting
-/// region pre-labels and unpinned ambiguous overlay targets.
-fn resolve_site_target_location(
-    state: &AppState,
-    site_loc: Location,
-    target_addr: Addr,
-) -> Result<Location, String> {
-    match resolve_site_resolution_target(state, Some(site_loc), target_addr) {
-        ResolutionTarget::Location(Location::PreLabel(_)) => Err(
-            "Global address offset cannot target a region pre-label; use an operand offset instead"
-                .to_string(),
-        ),
-        ResolutionTarget::Location(loc) => Ok(loc),
-        ResolutionTarget::Ambiguous(_) => Err(format!(
-            "Target address ${:04X} is ambiguous across multiple regions",
-            target_addr.0
-        )),
-    }
-}
-
-/// Resolves the canonical target [`Location`] for `req`.
-fn submission_target_location(
-    state: &AppState,
-    req: &SymbolicOffsetSubmission<'_>,
-    site_loc: Option<Location>,
-) -> Result<Location, String> {
-    if let Some(loc) = req.target_location {
-        return Ok(loc);
-    }
-    if let Some(site) = site_loc {
-        return resolve_site_target_location(state, site, req.target_address);
-    }
-    Ok(state.base_location_for_addr(req.target_address))
-}
-
-/// Checks `req` against `state` and produces the exact Tier 1 or Tier 2 update plan.
-fn plan_symbolic_offset_submission(
-    state: &AppState,
-    req: &SymbolicOffsetSubmission<'_>,
-) -> Result<SymbolicOffsetPlan, String> {
-    let is_clear = AppState::is_symbolic_clear_input(req.input);
-
-    match (req.offset_range, req.address_range) {
-        (None, None) => {
-            let site_loc = submission_site_location(state, req);
-            if !req.is_global {
-                let Some(site) = site_loc else {
-                    return Err(
-                        "Operand-only symbolic offset requires an instruction or table site"
-                            .to_string(),
-                    );
-                };
-                let scope = site
-                    .offset()
-                    .and_then(|off| state.enclosing_scope_for_offset(off));
-                let parsed = state.parse_symbolic_offset_input_at(
-                    Some(site),
-                    req.input,
-                    req.target_address,
-                    OffsetAddressing::from_zero_page(req.is_zero_page_mode),
-                    scope,
-                )?;
-                let mut updates = Vec::with_capacity(2);
-                if let Some(pc) = site.offset()
-                    && let Some(pair) = state.split_table_pair_at_offset(pc)
-                {
-                    let first_loc = Location::Offset(pair.first_off);
-                    let second_loc = Location::Offset(pair.second_off);
-                    updates.push(SymbolicOffsetUpdate {
-                        location: first_loc,
-                        offset: parsed,
-                    });
-                    if second_loc != first_loc
-                        && state
-                            .annotations
-                            .get(second_loc)
-                            .and_then(|e| e.operand_offset)
-                            .is_some()
-                    {
-                        updates.push(SymbolicOffsetUpdate {
-                            location: second_loc,
-                            offset: None,
-                        });
-                    }
-                } else {
-                    updates.push(SymbolicOffsetUpdate {
-                        location: site,
-                        offset: parsed,
-                    });
-                }
-                return Ok(SymbolicOffsetPlan::Operand {
-                    updates,
-                    site_count: 1,
-                    is_clear: parsed.is_none(),
-                });
-            }
-
-            let target_loc = submission_target_location(state, req, site_loc)?;
-            let scope = site_loc
-                .and_then(Location::offset)
-                .and_then(|off| state.enclosing_scope_for_offset(off))
-                .or_else(|| {
-                    target_loc
-                        .offset()
-                        .and_then(|off| state.enclosing_scope_for_offset(off))
-                });
-            let parsed = state.parse_symbolic_offset_input_at(
-                site_loc.or(Some(target_loc)),
-                req.input,
-                req.target_address,
-                OffsetAddressing::from_zero_page(
-                    req.is_zero_page_mode || req.target_address.0 <= 0x00FF,
-                ),
-                scope,
-            )?;
-            Ok(SymbolicOffsetPlan::Address {
-                updates: vec![SymbolicOffsetUpdate {
-                    location: target_loc,
-                    offset: parsed,
-                }],
-                site_locations: site_loc.into_iter().collect(),
-                is_clear: parsed.is_none(),
-            })
-        }
-        (Some(span), _) => {
-            let (start_off, end_off) = (span.start, span.end);
-            if start_off > end_off || end_off >= state.raw_data.len() {
-                return Err(format!(
-                    "Invalid symbolic offset byte range +${start_off:04X}..=+${end_off:04X}"
-                ));
-            }
-
-            let mut base_cache = SymbolicBaseCache::default();
-            if !req.is_global {
-                let targets = state.effective_targets_with_pair_in_offset_range(start_off, end_off);
-                if targets.is_empty() {
-                    return Err(format!(
-                        "No instruction operands or address table entries found in +${start_off:04X}..=+${end_off:04X}"
-                    ));
-                }
-                return plan_operand_target_updates(
-                    state,
-                    &targets,
-                    req.input,
-                    is_clear,
-                    &mut base_cache,
-                );
-            }
-
-            if req.site_location.is_some() || req.site_address.is_some() {
-                let targets = state.effective_targets_with_pair_in_offset_range(start_off, end_off);
-                if !targets.is_empty() {
-                    return plan_global_target_updates(
-                        state,
-                        &targets,
-                        req.input,
-                        is_clear,
-                        &mut base_cache,
-                    );
-                }
-            }
-
-            let is_multi_range = start_off < end_off;
-            let mut updates = Vec::with_capacity(end_off - start_off + 1);
-            for off in start_off..=end_off {
-                let Some(addr) = state.address_map.offset_to_addr(off) else {
-                    continue;
-                };
-                let loc = Location::Offset(off);
-                let scope = state.enclosing_scope_for_offset(off);
-                let parsed = state.parse_symbolic_offset_input_at_cached(
-                    Some(loc),
-                    req.input,
-                    addr,
-                    OffsetAddressing::for_address(addr),
-                    scope,
-                    &mut base_cache,
-                )?;
-                if is_multi_range && !is_clear && parsed.is_none() {
-                    continue;
-                }
-                updates.push(SymbolicOffsetUpdate {
-                    location: loc,
-                    offset: parsed,
-                });
-            }
-            Ok(SymbolicOffsetPlan::Address {
-                updates,
-                site_locations: Vec::new(),
-                is_clear,
-            })
-        }
-        (None, Some((start_addr, end_addr))) => {
-            if start_addr > end_addr {
-                return Err(format!(
-                    "Invalid symbolic offset range ${start_addr:04X}..=${end_addr:04X}"
-                ));
-            }
-
-            let mut base_cache = SymbolicBaseCache::default();
-            if !req.is_global {
-                if state.is_external(start_addr) || state.is_external(end_addr) {
-                    return Err(format!(
-                        "Operand scope requires addresses inside loaded binary range, got ${start_addr:04X}..=${end_addr:04X}"
-                    ));
-                }
-                let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
-                if targets.is_empty() {
-                    return Err(format!(
-                        "No instruction operands or address table entries found in ${start_addr:04X}..=${end_addr:04X}"
-                    ));
-                }
-                return plan_operand_target_updates(
-                    state,
-                    &targets,
-                    req.input,
-                    is_clear,
-                    &mut base_cache,
-                );
-            }
-
-            if req.site_address.is_some()
-                && !state.is_external(start_addr)
-                && !state.is_external(end_addr)
-            {
-                let targets = state.effective_targets_with_pair_in_range(start_addr, end_addr);
-                if !targets.is_empty() {
-                    return plan_global_target_updates(
-                        state,
-                        &targets,
-                        req.input,
-                        is_clear,
-                        &mut base_cache,
-                    );
-                }
-            }
-
-            let isolated_rid = match req.target_location {
-                Some(Location::External {
-                    space: ExternalSpace::Isolated(rid),
-                    ..
-                }) => Some(rid),
-                _ => None,
-            };
-            let is_multi_range = start_addr < end_addr;
-            let mut updates = Vec::with_capacity(usize::from(end_addr.0 - start_addr.0) + 1);
-            for addr_u16 in start_addr.0..=end_addr.0 {
-                let addr = Addr(addr_u16);
-                let loc = if let Some(rid) = isolated_rid {
-                    state
-                        .address_map
-                        .region_by_id(rid)
-                        .and_then(|r| r.addr_to_offset(addr))
-                        .map_or_else(|| Location::external_isolated(addr, rid), Location::Offset)
-                } else {
-                    state.addr_to_location_fallback(addr)
-                };
-                let scope = loc
-                    .offset()
-                    .and_then(|off| state.enclosing_scope_for_offset(off));
-                let parsed = state.parse_symbolic_offset_input_at_cached(
-                    Some(loc),
-                    req.input,
-                    addr,
-                    OffsetAddressing::for_address(addr),
-                    scope,
-                    &mut base_cache,
-                )?;
-                if is_multi_range && !is_clear && parsed.is_none() {
-                    continue;
-                }
-                updates.push(SymbolicOffsetUpdate {
-                    location: loc,
-                    offset: parsed,
-                });
-            }
-
-            Ok(SymbolicOffsetPlan::Address {
-                updates,
-                site_locations: Vec::new(),
-                is_clear,
-            })
-        }
-    }
-}
-
-/// Plans Tier 1 `operand_offset` updates across a list of `OperandTargetSite`s.
-fn plan_operand_target_updates(
-    state: &AppState,
-    targets: &[OperandTargetSite],
-    input: &str,
-    is_clear: bool,
-    base_cache: &mut SymbolicBaseCache,
-) -> Result<SymbolicOffsetPlan, String> {
-    let mut updates = Vec::with_capacity(targets.len() * 2);
-    for t in targets {
-        let scope = t
-            .site_location
-            .offset()
-            .and_then(|off| state.enclosing_scope_for_offset(off));
-        let parsed = state.parse_symbolic_offset_input_at_cached(
-            Some(t.site_location),
-            input,
-            t.raw_target,
-            OffsetAddressing::from_zero_page(t.is_zero_page_mode),
-            scope,
-            base_cache,
-        )?;
-        updates.push(SymbolicOffsetUpdate {
-            location: t.site_location,
-            offset: parsed,
-        });
-        if let Some(second_loc) = t.second_pair_location
-            && second_loc != t.site_location
-            && state
-                .annotations
-                .get(second_loc)
-                .and_then(|e| e.operand_offset)
-                .is_some()
-        {
-            updates.push(SymbolicOffsetUpdate {
-                location: second_loc,
-                offset: None,
-            });
-        }
-    }
-    Ok(SymbolicOffsetPlan::Operand {
-        updates,
-        site_count: targets.len(),
-        is_clear,
-    })
-}
-
-/// Plans deduplicated Tier 2 `address_offset` updates across a list of `OperandTargetSite`s.
-fn plan_global_target_updates(
-    state: &AppState,
-    targets: &[OperandTargetSite],
-    input: &str,
-    is_clear: bool,
-    base_cache: &mut SymbolicBaseCache,
-) -> Result<SymbolicOffsetPlan, String> {
-    struct GlobalTargetRequest {
-        raw_target: Addr,
-        site_loc: Location,
-        is_zero_page: bool,
-    }
-
-    let mut target_reqs: BTreeMap<Location, GlobalTargetRequest> = BTreeMap::new();
-    let mut site_locations = Vec::with_capacity(targets.len() * 2);
-    for t in targets {
-        let target_loc = resolve_site_target_location(state, t.site_location, t.raw_target)?;
-        let is_zero_page = t.is_zero_page_mode || t.raw_target.0 <= 0x00FF;
-        target_reqs
-            .entry(target_loc)
-            .and_modify(|existing| existing.is_zero_page |= is_zero_page)
-            .or_insert(GlobalTargetRequest {
-                raw_target: t.raw_target,
-                site_loc: t.site_location,
-                is_zero_page,
-            });
-        site_locations.push(t.site_location);
-        if let Some(second_loc) = t.second_pair_location {
-            site_locations.push(second_loc);
-        }
-    }
-    let is_multi_targets = target_reqs.len() > 1;
-    let mut updates = Vec::with_capacity(target_reqs.len());
-    for (target_loc, target_req) in target_reqs {
-        let scope = target_req
-            .site_loc
-            .offset()
-            .and_then(|off| state.enclosing_scope_for_offset(off))
-            .or_else(|| {
-                target_loc
-                    .offset()
-                    .and_then(|off| state.enclosing_scope_for_offset(off))
-            });
-        let parsed = state.parse_symbolic_offset_input_at_cached(
-            Some(target_req.site_loc),
-            input,
-            target_req.raw_target,
-            OffsetAddressing::from_zero_page(target_req.is_zero_page),
-            scope,
-            base_cache,
-        )?;
-        if is_multi_targets && !is_clear && parsed.is_none() {
-            continue;
-        }
-        updates.push(SymbolicOffsetUpdate {
-            location: target_loc,
-            offset: parsed,
-        });
-    }
-    Ok(SymbolicOffsetPlan::Address {
-        updates,
-        site_locations,
-        is_clear,
-    })
-}
-
-/// Checks a symbolic offset dialog submission without mutating [`AppState`].
-///
-/// Frontends call this before emitting [`AppAction::ApplySymbolicOffset`]. Invalid expressions
-/// show an inline error and keep the dialog open with user text intact.
-///
-/// # Errors
-///
-/// Returns an error message when `req` fails expression parsing, 16-bit non-wrapping bounds,
-/// or 2-byte zero-page base rules.
-///
-/// # Examples
-///
-/// ```
-/// use regenerator2000_core::action_handlers::disassembly_handler::{
-///     SymbolicOffsetSubmission, validate_symbolic_offset_submission,
-/// };
-/// use regenerator2000_core::state::{Addr, AppState, Label, LabelKind, LabelType, Location};
-///
-/// let mut state = AppState::new();
-/// state.labels.insert(
-///     Location::external_base(Addr(0x00FB)),
-///     vec![Label {
-///         name: "zp_ptr".to_string(),
-///         kind: LabelKind::User,
-///         label_type: LabelType::ZeroPagePointer,
-///     }],
-/// );
-///
-/// let valid = SymbolicOffsetSubmission {
-///     site_address: Some(Addr(0x1000)),
-///     site_location: None,
-///     target_address: Addr(0x00FC),
-///     target_location: None,
-///     address_range: None,
-///     offset_range: None,
-///     input: "zp_ptr + 1",
-///     is_global: true,
-///     is_zero_page_mode: true,
-/// };
-/// assert!(validate_symbolic_offset_submission(&state, &valid).is_ok());
-///
-/// let mismatch = SymbolicOffsetSubmission {
-///     input: "zp_ptr + 2",
-///     ..valid
-/// };
-/// assert!(validate_symbolic_offset_submission(&state, &mismatch).is_err());
-/// ```
-pub fn validate_symbolic_offset_submission(
-    state: &AppState,
-    req: &SymbolicOffsetSubmission<'_>,
-) -> Result<(), String> {
-    plan_symbolic_offset_submission(state, req).map(|_| ())
-}
-
 /// Suggests an initial expression for a multi-target operand range (such as an `RTS` dispatch table).
 #[must_use]
 fn suggest_multi_operand_expression(state: &AppState, targets: &[OperandTargetSite]) -> String {
@@ -1728,26 +1185,31 @@ fn handle_symbolic_offset_dialog(ctx: &mut ActionContext<'_>) {
 /// Applies or clears Tier 1 (`operand_offset`) or Tier 2 (`address_offset`) symbolic offsets
 /// from [`AppAction::ApplySymbolicOffset`].
 fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffsetSubmission<'_>) {
-    let plan = match plan_symbolic_offset_submission(ctx.state, req) {
+    let plan = match ctx.state.plan_symbolic_offset_submission(req) {
         Ok(plan) => plan,
         Err(err) => {
-            ctx.events.push(CoreEvent::StatusMessage(err));
+            ctx.events.push(CoreEvent::StatusMessage(err.to_string()));
             return;
         }
     };
 
-    let site_loc_hint = submission_site_location(ctx.state, req);
-    let status_msg = match plan {
+    let site_loc_hint = req.site_location.or_else(|| {
+        req.site_address
+            .map(|sa| ctx.state.addr_to_location_fallback(sa))
+    });
+    let status_msg = match &plan {
         SymbolicOffsetPlan::Operand {
             updates,
             site_count,
             is_clear,
         } => {
+            let site_count = *site_count;
+            let is_clear = *is_clear;
             let single_formatted = (site_count == 1)
                 .then(|| updates.first().and_then(|u| u.offset))
                 .flatten();
             ctx.preserve_cursor(|c| {
-                c.state.apply_operand_offsets_at(&updates);
+                plan.apply(c.state);
                 c.view.clear_all_selections();
             });
             if is_clear {
@@ -1776,6 +1238,7 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
             is_clear,
         } => {
             let count = updates.len();
+            let is_clear = *is_clear;
             let first_site = site_locations.first().copied();
             let single_formatted = (count == 1)
                 .then(|| {
@@ -1792,8 +1255,7 @@ fn handle_apply_symbolic_offset(ctx: &mut ActionContext<'_>, req: &SymbolicOffse
                 })
                 .flatten();
             ctx.preserve_cursor(|c| {
-                c.state
-                    .apply_address_offsets_for_sites_at(&updates, &site_locations);
+                plan.apply(c.state);
                 c.view.clear_all_selections();
             });
             if is_clear {
@@ -1860,7 +1322,7 @@ fn compute_nudged_symbolic_offset(
         ));
     }
 
-    let base = match resolve_site_resolution_target(state, site_loc, base_addr) {
+    let base = match state.resolve_site_resolution_target(site_loc, None, base_addr) {
         ResolutionTarget::Location(loc) => SymbolicOffsetBase::from_location(loc),
         ResolutionTarget::Ambiguous(_) => {
             return Err(format!(
@@ -6045,26 +5507,27 @@ mod tests {
             is_zero_page_mode: false,
         };
         assert!(
-            plan_symbolic_offset_submission(&state, &req_pre)
-                .is_err_and(|e| e.contains("pre-label")),
+            state
+                .plan_symbolic_offset_submission(&req_pre)
+                .is_err_and(|e| e.to_string().contains("pre-label")),
             "Tier 2 targeting PreLabel must return Err"
         );
         assert!(
-            plan_global_target_updates(
-                &state,
-                &[OperandTargetSite {
-                    site_location: Location::Offset(0),
-                    site_addr: Addr(0x0800),
-                    second_pair_location: None,
-                    second_pair_addr: None,
-                    raw_target: Addr(0x0334),
-                    is_zero_page_mode: false,
-                }],
-                "lbl",
-                false,
-                &mut SymbolicBaseCache::default(),
-            )
-            .is_err_and(|e| e.contains("ambiguous")),
+            state
+                .plan_global_target_updates(
+                    &[OperandTargetSite {
+                        site_location: Location::Offset(0),
+                        site_addr: Addr(0x0800),
+                        second_pair_location: None,
+                        second_pair_addr: None,
+                        raw_target: Addr(0x0334),
+                        is_zero_page_mode: false,
+                    }],
+                    &SymbolicOffsetEvalSpec::from_tui_input("lbl"),
+                    "",
+                    &mut crate::state::SymbolicBaseCache::default(),
+                )
+                .is_err_and(|e| e.to_string().contains("ambiguous")),
             "Tier 2 targeting ambiguous overlay must return Err"
         );
     }

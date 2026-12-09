@@ -711,7 +711,8 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::super::address_map::Location;
-    use super::super::app_state::{AppState, SplitTablePair};
+    use super::super::app_state::AppState;
+    use super::super::symbolic_offsets::SplitTablePair;
     use super::super::types::{
         Addr, AddrSpan, Assembler, BlockType, EnumDefinition, ExternalXRefs, LabelKind, LabelType,
         OffsetSpan, XRef, XRefKind,
