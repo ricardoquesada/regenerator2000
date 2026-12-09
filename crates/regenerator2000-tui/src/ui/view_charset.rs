@@ -271,7 +271,7 @@ impl Widget for CharsetView {
         let inner_area = block.inner(area);
         f.render_widget(block, area);
 
-        if app_state.raw_data.is_empty() {
+        if inner_area.is_empty() || app_state.raw_data.is_empty() {
             return;
         }
 
@@ -307,18 +307,22 @@ impl Widget for CharsetView {
                 // There can only be at most 8 charsets per VIC-II bank (16K per bank)
                 let charset_num = charset_address / 2048 % 8;
 
-                f.render_widget(
-                    Paragraph::new(format!(
-                        "Charset  {charset_num} / (${charset_num:02X}) @ ${charset_address:04X}"
-                    ))
-                    .style(Style::default().fg(ui_state.theme.comment)),
-                    Rect::new(
-                        inner_area.x,
-                        inner_area.y + y_offset as u16,
-                        inner_area.width,
-                        1,
-                    ),
-                );
+                let header_rect = Rect::new(
+                    inner_area.x,
+                    inner_area.y + y_offset as u16,
+                    inner_area.width,
+                    1,
+                )
+                .intersection(inner_area);
+                if !header_rect.is_empty() {
+                    f.render_widget(
+                        Paragraph::new(format!(
+                            "Charset  {charset_num} / (${charset_num:02X}) @ ${charset_address:04X}"
+                        ))
+                        .style(Style::default().fg(ui_state.theme.comment)),
+                        header_rect,
+                    );
+                }
                 y_offset += 1;
                 if y_offset >= visible_rows {
                     break;
@@ -396,10 +400,11 @@ impl Widget for CharsetView {
                             // Double wide pixel
                             spans.push(Span::styled("▀▀", style));
                         }
-                        f.render_widget(
-                            Paragraph::new(Line::from(spans)),
-                            Rect::new(x_pos, y_pos + line as u16, 8, 1),
-                        );
+                        let glyph_rect =
+                            Rect::new(x_pos, y_pos + line as u16, 8, 1).intersection(inner_area);
+                        if !glyph_rect.is_empty() {
+                            f.render_widget(Paragraph::new(Line::from(spans)), glyph_rect);
+                        }
                     } else {
                         let mut line_str = String::with_capacity(8);
                         for bit in (0..8).rev() {
@@ -424,10 +429,11 @@ impl Widget for CharsetView {
                             Style::default().fg(ui_state.theme.foreground)
                         };
 
-                        f.render_widget(
-                            Paragraph::new(line_str).style(fg_style),
-                            Rect::new(x_pos, y_pos + line as u16, 8, 1),
-                        );
+                        let glyph_rect =
+                            Rect::new(x_pos, y_pos + line as u16, 8, 1).intersection(inner_area);
+                        if !glyph_rect.is_empty() {
+                            f.render_widget(Paragraph::new(line_str).style(fg_style), glyph_rect);
+                        }
                     }
                 }
 
@@ -439,31 +445,45 @@ impl Widget for CharsetView {
                         .fg(ui_state.theme.selection_bg);
                     // Draw top border only when a gap row exists above this cell.
                     if !charset_address.is_multiple_of(2048) && y_pos > inner_area.y {
-                        f.render_widget(
-                            Paragraph::new(" ".repeat(10)).style(gap_style),
-                            Rect::new(x_pos - 1, y_pos - 1, 10, 1),
-                        );
+                        let top_rect =
+                            Rect::new(x_pos - 1, y_pos - 1, 10, 1).intersection(inner_area);
+                        if !top_rect.is_empty() {
+                            f.render_widget(
+                                Paragraph::new(" ".repeat(10)).style(gap_style),
+                                top_rect,
+                            );
+                        }
                     }
                     // Draw bottom border only when it fits inside the inner viewport.
                     if y_pos + 4 < inner_area.bottom() {
-                        f.render_widget(
-                            Paragraph::new(" ".repeat(10)).style(gap_style),
-                            Rect::new(x_pos - 1, y_pos + 4, 10, 1),
-                        );
+                        let bot_rect =
+                            Rect::new(x_pos - 1, y_pos + 4, 10, 1).intersection(inner_area);
+                        if !bot_rect.is_empty() {
+                            f.render_widget(
+                                Paragraph::new(" ".repeat(10)).style(gap_style),
+                                bot_rect,
+                            );
+                        }
                     }
                     // Clamp left and right border height to the inner viewport.
                     let h = 4.min(inner_area.bottom().saturating_sub(y_pos));
                     if h > 0 {
                         let side_lines: Vec<Line> =
                             (0..usize::from(h)).map(|_| Line::from(" ")).collect();
-                        f.render_widget(
-                            Paragraph::new(side_lines.clone()).style(gap_style),
-                            Rect::new(x_pos - 1, y_pos, 1, h),
-                        );
-                        f.render_widget(
-                            Paragraph::new(side_lines).style(gap_style),
-                            Rect::new(x_pos + 8, y_pos, 1, h),
-                        );
+                        let left_rect = Rect::new(x_pos - 1, y_pos, 1, h).intersection(inner_area);
+                        if !left_rect.is_empty() {
+                            f.render_widget(
+                                Paragraph::new(side_lines.clone()).style(gap_style),
+                                left_rect,
+                            );
+                        }
+                        let right_rect = Rect::new(x_pos + 8, y_pos, 1, h).intersection(inner_area);
+                        if !right_rect.is_empty() {
+                            f.render_widget(
+                                Paragraph::new(side_lines).style(gap_style),
+                                right_rect,
+                            );
+                        }
                     }
                 }
             }

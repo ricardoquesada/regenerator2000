@@ -110,6 +110,9 @@ fn render_single_sprite(
         x_offset,
     } = slot;
     let visible_rows = inner_area.height as usize;
+    if inner_area.is_empty() || x_offset >= inner_area.width {
+        return 0;
+    }
     let sprite_addr_start = grid.item_addr(sprite_index);
 
     if sprite_addr_start >= grid.end_address {
@@ -144,15 +147,16 @@ fn render_single_sprite(
         let header_width = header
             .len()
             .min(inner_area.width.saturating_sub(x_offset) as usize);
-        f.render_widget(
-            Paragraph::new(header).style(style),
-            Rect::new(
-                inner_area.x + x_offset,
-                inner_area.y + (y_offset + rows_used) as u16,
-                header_width as u16,
-                1,
-            ),
-        );
+        let header_rect = Rect::new(
+            inner_area.x + x_offset,
+            inner_area.y + (y_offset + rows_used) as u16,
+            header_width as u16,
+            1,
+        )
+        .intersection(inner_area);
+        if !header_rect.is_empty() {
+            f.render_widget(Paragraph::new(header).style(style), header_rect);
+        }
         rows_used += 1;
     }
 
@@ -171,53 +175,47 @@ fn render_single_sprite(
 
         let render_y = inner_area.y + (y_offset + rows_used) as u16;
         let render_x = inner_area.x + x_offset + 2;
+        let row_rect = Rect::new(render_x, render_y, 24, 1).intersection(inner_area);
 
-        if row_addr_start < grid.end_address {
-            if ui_state.sprite_multicolor_mode {
-                let mut spans = Vec::with_capacity(12);
-                for b in &bytes {
-                    for pair in (0..4).rev() {
-                        let bits = (b >> (pair * 2)) & 0b11;
-                        let (char_str, fg_color) = match bits {
-                            0b00 => ("..", ui_state.theme.foreground),
-                            0b01 => ("██", ui_state.theme.foreground),
-                            0b10 => ("██", ui_state.theme.sprite_multicolor_1),
-                            0b11 => ("██", ui_state.theme.sprite_multicolor_2),
-                            _ => unreachable!(),
-                        };
-                        let pixel_style = if bits == 0b00 {
-                            Style::default().fg(Color::DarkGray)
-                        } else {
-                            Style::default().fg(fg_color)
-                        };
-                        spans.push(Span::styled(char_str, pixel_style));
-                    }
-                }
-                f.render_widget(
-                    Paragraph::new(Line::from(spans)),
-                    Rect::new(render_x, render_y, 24, 1),
-                );
-            } else {
-                let mut line_str = String::with_capacity(24);
-                for b in &bytes {
-                    for bit in (0..8).rev() {
-                        if (b >> bit) & 1 == 1 {
-                            line_str.push('█');
-                        } else {
-                            line_str.push('.');
+        if !row_rect.is_empty() {
+            if row_addr_start < grid.end_address {
+                if ui_state.sprite_multicolor_mode {
+                    let mut spans = Vec::with_capacity(12);
+                    for b in &bytes {
+                        for pair in (0..4).rev() {
+                            let bits = (b >> (pair * 2)) & 0b11;
+                            let (char_str, fg_color) = match bits {
+                                0b00 => ("..", ui_state.theme.foreground),
+                                0b01 => ("██", ui_state.theme.foreground),
+                                0b10 => ("██", ui_state.theme.sprite_multicolor_1),
+                                0b11 => ("██", ui_state.theme.sprite_multicolor_2),
+                                _ => unreachable!(),
+                            };
+                            let pixel_style = if bits == 0b00 {
+                                Style::default().fg(Color::DarkGray)
+                            } else {
+                                Style::default().fg(fg_color)
+                            };
+                            spans.push(Span::styled(char_str, pixel_style));
                         }
                     }
+                    f.render_widget(Paragraph::new(Line::from(spans)), row_rect);
+                } else {
+                    let mut line_str = String::with_capacity(24);
+                    for b in &bytes {
+                        for bit in (0..8).rev() {
+                            if (b >> bit) & 1 == 1 {
+                                line_str.push('█');
+                            } else {
+                                line_str.push('.');
+                            }
+                        }
+                    }
+                    f.render_widget(Paragraph::new(line_str), row_rect);
                 }
-                f.render_widget(
-                    Paragraph::new(line_str),
-                    Rect::new(render_x, render_y, 24, 1),
-                );
+            } else {
+                f.render_widget(Paragraph::new("                        "), row_rect);
             }
-        } else {
-            f.render_widget(
-                Paragraph::new("                        "),
-                Rect::new(render_x, render_y, 24, 1),
-            );
         }
 
         rows_used += 1;
@@ -235,20 +233,24 @@ fn render_single_sprite(
         let sprite_x = inner_area.x + x_offset;
 
         // Left gutter — fill the 2-char indent with selection color
-        let left_lines: Vec<Line> = (0..visible_height).map(|_| Line::from("  ")).collect();
-        f.render_widget(
-            Paragraph::new(left_lines).style(gap_style),
-            Rect::new(sprite_x, sprite_y, 2, visible_height as u16),
-        );
+        let left_rect =
+            Rect::new(sprite_x, sprite_y, 2, visible_height as u16).intersection(inner_area);
+        if !left_rect.is_empty() {
+            let left_lines: Vec<Line> = (0..usize::from(left_rect.height))
+                .map(|_| Line::from("  "))
+                .collect();
+            f.render_widget(Paragraph::new(left_lines).style(gap_style), left_rect);
+        }
 
         // Right edge — 1-char column after the 24-char pixel area
         let right_x = sprite_x + 26;
-        if right_x < inner_area.x + inner_area.width {
-            let right_lines: Vec<Line> = (0..visible_height).map(|_| Line::from(" ")).collect();
-            f.render_widget(
-                Paragraph::new(right_lines).style(gap_style),
-                Rect::new(right_x, sprite_y, 1, visible_height as u16),
-            );
+        let right_rect =
+            Rect::new(right_x, sprite_y, 1, visible_height as u16).intersection(inner_area);
+        if !right_rect.is_empty() {
+            let right_lines: Vec<Line> = (0..usize::from(right_rect.height))
+                .map(|_| Line::from(" "))
+                .collect();
+            f.render_widget(Paragraph::new(right_lines).style(gap_style), right_rect);
         }
     }
 
@@ -377,7 +379,7 @@ impl Widget for SpritesView {
         let inner_area = block.inner(area);
         f.render_widget(block, area);
 
-        if app_state.raw_data.is_empty() {
+        if inner_area.is_empty() || app_state.raw_data.is_empty() {
             return;
         }
 

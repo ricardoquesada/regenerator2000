@@ -101,12 +101,23 @@ impl Widget for SearchDialog {
         self.dialog_area.set(dialog_area);
         ui_state.active_dialog_area = dialog_area;
 
+        if dialog_area.is_empty() {
+            self.input_area.set(Rect::default());
+            self.filter_area.set(Rect::default());
+            return;
+        }
+
         f.render_widget(Clear, dialog_area);
 
         let block = widget::create_dialog_block(" Search ", theme);
         f.render_widget(block.clone(), dialog_area);
 
         let inner = block.inner(dialog_area);
+        if inner.is_empty() {
+            self.input_area.set(Rect::default());
+            self.filter_area.set(Rect::default());
+            return;
+        }
 
         let filter_rows = FILTER_COUNT as u16;
         let layout = Layout::default()
@@ -120,18 +131,19 @@ impl Widget for SearchDialog {
             ])
             .split(inner);
 
-        let input_area = layout[0];
-        let label_area = layout[1];
+        let input_area = layout[0].intersection(inner);
+        let label_area = layout[1].intersection(inner);
         let filter_area = Rect::new(
-            inner.x + 2,
+            inner.x.saturating_add(2),
             layout[2].y,
             inner.width.saturating_sub(4),
-            filter_rows,
-        );
+            layout[2].height.min(filter_rows),
+        )
+        .intersection(inner);
         self.input_area.set(input_area);
         self.filter_area.set(filter_area);
-        let error_area = layout[3];
-        let help_area = layout[4];
+        let error_area = layout[3].intersection(inner);
+        let help_area = layout[4].intersection(inner);
 
         // Search input using TextArea with a bordered sub-block
         let is_input_focused = !self.editing_filters;
@@ -166,27 +178,42 @@ impl Widget for SearchDialog {
         }
         textarea.set_cursor_line_style(Style::default());
 
-        f.render_widget(&textarea, input_area);
+        if input_area.width >= 3 && input_area.height >= 3 {
+            f.render_widget(&textarea, input_area);
+        }
 
         // Filters section label with separator
-        let label_style = Style::default()
-            .fg(theme.dialog_fg)
-            .add_modifier(Modifier::DIM);
-        let separator_width = inner.width.saturating_sub(11) as usize; // " Filters " + padding
-        let label_line = Line::from(vec![
-            Span::styled(" Filters ", label_style),
-            Span::styled(
-                "─".repeat(separator_width),
-                Style::default()
-                    .fg(theme.dialog_border)
-                    .add_modifier(Modifier::DIM),
-            ),
-        ]);
-        f.render_widget(Paragraph::new(label_line), label_area);
+        if !label_area.is_empty() {
+            let label_style = Style::default()
+                .fg(theme.dialog_fg)
+                .add_modifier(Modifier::DIM);
+            let separator_width = inner.width.saturating_sub(11) as usize; // " Filters " + padding
+            let label_line = Line::from(vec![
+                Span::styled(" Filters ", label_style),
+                Span::styled(
+                    "─".repeat(separator_width),
+                    Style::default()
+                        .fg(theme.dialog_border)
+                        .add_modifier(Modifier::DIM),
+                ),
+            ]);
+            f.render_widget(Paragraph::new(label_line), label_area);
+        }
 
         // Render filter checkboxes vertically
         let filter_values = self.filters.as_array();
         for (i, (label, shortcut_char, shortcut_pos)) in FILTER_INFO.iter().enumerate() {
+            let row_rect = Rect::new(
+                filter_area.x,
+                filter_area.y.saturating_add(i as u16),
+                filter_area.width,
+                1,
+            )
+            .intersection(filter_area);
+            if row_rect.is_empty() {
+                break;
+            }
+
             let check = if filter_values[i] { "[X]" } else { "[ ]" };
             let is_selected = self.editing_filters && self.selected_filter == i;
 
@@ -211,24 +238,21 @@ impl Widget for SearchDialog {
                 Span::styled(sc.clone(), shortcut_style),
                 Span::styled(after.to_string(), base_style),
             ]);
-            f.render_widget(
-                Paragraph::new(line),
-                Rect::new(
-                    filter_area.x,
-                    filter_area.y + i as u16,
-                    filter_area.width,
-                    1,
-                ),
-            );
+            f.render_widget(Paragraph::new(line), row_rect);
         }
 
-        let help =
-            Paragraph::new(" Tab: filters │ Space/Alt+Key: toggle │ Enter/Shift+Enter: next/prev")
-                .style(Style::default().fg(theme.comment));
-        f.render_widget(help, help_area);
+        if !help_area.is_empty() {
+            let help = Paragraph::new(
+                " Tab: filters │ Space/Alt+Key: toggle │ Enter/Shift+Enter: next/prev",
+            )
+            .style(Style::default().fg(theme.comment));
+            f.render_widget(help, help_area);
+        }
 
         // Regex error hint (shown when use_regex is on and pattern is invalid)
-        if let Some(err) = &self.regex_error {
+        if !error_area.is_empty()
+            && let Some(err) = &self.regex_error
+        {
             let truncated = if err.chars().count() > 60 {
                 let prefix: String = err.chars().take(57).collect();
                 format!(" [!] {prefix}…")

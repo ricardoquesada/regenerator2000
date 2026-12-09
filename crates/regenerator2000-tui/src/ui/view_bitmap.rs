@@ -222,7 +222,7 @@ impl Widget for BitmapView {
         let inner_area = block.inner(area);
         f.render_widget(block, area);
 
-        if app_state.raw_data.is_empty() {
+        if inner_area.is_empty() || app_state.raw_data.is_empty() {
             return;
         }
 
@@ -261,10 +261,14 @@ impl Widget for BitmapView {
             )
         };
 
-        f.render_widget(
-            Paragraph::new(sub_header).style(Style::default().fg(ui_state.theme.comment)),
-            Rect::new(inner_area.x, inner_area.y, inner_area.width, 1),
-        );
+        let sub_header_rect =
+            Rect::new(inner_area.x, inner_area.y, inner_area.width, 1).intersection(inner_area);
+        if !sub_header_rect.is_empty() {
+            f.render_widget(
+                Paragraph::new(sub_header).style(Style::default().fg(ui_state.theme.comment)),
+                sub_header_rect,
+            );
+        }
 
         let image_height = inner_area.height.saturating_sub(5);
         let available_image_area = Rect::new(
@@ -272,7 +276,8 @@ impl Widget for BitmapView {
             inner_area.y.saturating_add(2),
             inner_area.width,
             image_height,
-        );
+        )
+        .intersection(inner_area);
 
         // Screen RAM selector
         let vic_bank = (bitmap_addr / 0x4000) * 0x4000;
@@ -288,26 +293,39 @@ impl Widget for BitmapView {
             }
         };
 
-        f.render_widget(
-            Paragraph::new(selector_text).style(Style::default().fg(ui_state.theme.foreground)),
-            Rect::new(
+        if inner_area.height >= 3 {
+            let selector_rect = Rect::new(
                 inner_area.x,
                 inner_area.bottom().saturating_sub(2),
                 inner_area.width,
                 1,
-            ),
-        );
+            )
+            .intersection(inner_area);
+            if !selector_rect.is_empty() {
+                f.render_widget(
+                    Paragraph::new(selector_text)
+                        .style(Style::default().fg(ui_state.theme.foreground)),
+                    selector_rect,
+                );
+            }
+        }
 
-        f.render_widget(
-            Paragraph::new("[s] next • [S] prev • [x] after bitmap")
-                .style(Style::default().fg(ui_state.theme.comment)),
-            Rect::new(
+        if inner_area.height >= 2 {
+            let footer_rect = Rect::new(
                 inner_area.x,
                 inner_area.bottom().saturating_sub(1),
                 inner_area.width,
                 1,
-            ),
-        );
+            )
+            .intersection(inner_area);
+            if !footer_rect.is_empty() {
+                f.render_widget(
+                    Paragraph::new("[s] next • [S] prev • [x] after bitmap")
+                        .style(Style::default().fg(ui_state.theme.comment)),
+                    footer_rect,
+                );
+            }
+        }
 
         // --- ratatui-image integration with lazy caching & zero-leak ID reuse ---
         let multicolor_mode = ui_state.bitmap_multicolor_mode;
@@ -352,21 +370,24 @@ impl Widget for BitmapView {
 
             // Skip image rendering on tiny terminals (`inner_area.height <= 5`) so footer rows
             // stay intact.
-            if available_image_area.width > 0
-                && available_image_area.height > 0
+            if !available_image_area.is_empty()
                 && let Some(cached) = ui_state.bitmap_protocol.as_ref()
             {
                 let render_area = centered_image_rect(
                     &cached.protocol,
                     &Self::BITMAP_RESIZE,
                     available_image_area,
-                );
+                )
+                .intersection(available_image_area);
                 // Keep `Halfblocks` active under overlays because Ratatui layers regular cells
                 // cleanly. Suppress `Kitty`, `Iterm2`, and `Sixel` so raw escapes cannot bleed
                 // over overlays or lose Kitty's one-shot `(0, 0)` transmission string.
                 let suppress_for_overlay = picker.protocol_type() != ProtocolType::Halfblocks
                     && is_occluded_by_overlay(ui_state, f.area(), render_area);
-                if !suppress_for_overlay && let Some(cached) = &mut ui_state.bitmap_protocol {
+                if !render_area.is_empty()
+                    && !suppress_for_overlay
+                    && let Some(cached) = &mut ui_state.bitmap_protocol
+                {
                     f.render_stateful_widget(
                         StatefulImage::new().resize(Self::BITMAP_RESIZE),
                         render_area,
@@ -374,7 +395,7 @@ impl Widget for BitmapView {
                     );
                 }
             }
-        } else {
+        } else if !available_image_area.is_empty() {
             f.render_widget(
                 Paragraph::new("Image rendering not supported or no picker available"),
                 available_image_area,

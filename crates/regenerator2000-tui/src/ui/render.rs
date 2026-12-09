@@ -247,4 +247,97 @@ mod tests {
         assert_eq!(ui_state.disassembly_area.width, 30);
         assert_eq!(ui_state.right_pane_area.width, 30);
     }
+
+    #[test]
+    fn ui_render_sweep_small_terminals_no_panics_and_intact_borders() {
+        use crate::ui::dialog_search::{SearchDialog, SearchFilters};
+
+        let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x0800));
+        app_state.raw_data = vec![0xEA; 256];
+        app_state.block_types = vec![BlockType::Code; 256];
+        app_state.disassemble();
+
+        let sizes = [(0u16, 0u16), (1, 1), (10, 4), (80, 6), (80, 10), (80, 24)];
+        let right_panes = [
+            RightPane::None,
+            RightPane::HexDump16,
+            RightPane::HexDump8,
+            RightPane::Sprites2Col,
+            RightPane::Sprites1Col,
+            RightPane::Charset8Col,
+            RightPane::Charset4Col,
+            RightPane::Bitmap,
+            RightPane::Blocks,
+            RightPane::Debugger,
+        ];
+
+        for &(width, height) in &sizes {
+            for &pane in &right_panes {
+                let mut ui_state = UIState::new(Theme::default());
+                ui_state.dismiss_logo = true;
+                ui_state.right_pane = pane;
+                ui_state.sprites_selection_start = Some(0);
+                ui_state.charset_selection_start = Some(0);
+                ui_state.set_status_message("StatusOK");
+
+                let backend = TestBackend::new(width, height);
+                let mut terminal = Terminal::new(backend).expect("create test terminal");
+                terminal
+                    .draw(|f| ui(f, &app_state, &mut ui_state))
+                    .expect("draw ui without panic");
+
+                if (width, height) == (80, 24) || (width, height) == (80, 6) {
+                    let buf = terminal.backend().buffer();
+                    let status_row: String =
+                        (0..width).map(|x| buf[(x, height - 1)].symbol()).collect();
+                    assert!(
+                        status_row.contains("StatusOK"),
+                        "StatusBar damaged for {pane:?} at ({width}, {height}): {status_row:?}"
+                    );
+                    if pane != RightPane::None {
+                        let right_x = ui_state.right_pane_area.x;
+                        let right_top_y = ui_state.right_pane_area.y;
+                        let right_bot_y = ui_state.right_pane_area.bottom() - 1;
+                        assert_eq!(
+                            buf[(right_x, right_top_y)].symbol(),
+                            "┌",
+                            "top-left border damaged for {pane:?} at ({width}, {height})"
+                        );
+                        assert_eq!(
+                            buf[(right_x, right_bot_y)].symbol(),
+                            "└",
+                            "bottom-left border damaged for {pane:?} at ({width}, {height})"
+                        );
+                    }
+                }
+            }
+
+            // Also sweep with SearchDialog active on top.
+            let mut ui_state = UIState::new(Theme::default());
+            ui_state.dismiss_logo = true;
+            ui_state.right_pane = RightPane::Bitmap;
+            ui_state.set_status_message("StatusOK");
+            ui_state.push_dialog(Box::new(SearchDialog::new("nop", SearchFilters::default())));
+
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal
+                .draw(|f| ui(f, &app_state, &mut ui_state))
+                .expect("draw ui with SearchDialog without panic");
+
+            if (width, height) == (80, 24) {
+                let buf = terminal.backend().buffer();
+                let status_row: String =
+                    (0..width).map(|x| buf[(x, height - 1)].symbol()).collect();
+                assert!(
+                    status_row.contains("StatusOK"),
+                    "StatusBar damaged with SearchDialog at (80, 24): {status_row:?}"
+                );
+                let dlg = ui_state.active_dialog_area;
+                assert_eq!(buf[(dlg.x, dlg.y)].symbol(), "┌");
+                assert_eq!(buf[(dlg.x, dlg.bottom() - 1)].symbol(), "└");
+            }
+        }
+    }
 }
