@@ -4,10 +4,10 @@ use crate::assets;
 use crate::state::actions::AppAction;
 use crate::state::{Addr, AppState, EntryAnalysisMode, FileInfo, System};
 use crate::theme::Theme;
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, DialogButton, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use regenerator2000_core::navigation;
 use regenerator2000_core::parser::cartridge::{self, ImportProfile};
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 /// Ordered fields when the `< Unpack >` button is visible.
@@ -144,6 +145,20 @@ pub struct ImportContextDialog {
     preserved_c16: bool,
     /// Cached [`AppState::file_info`] so rendering does not re-scan CRC32/entropy/packers every tick.
     file_info: OnceLock<FileInfo>,
+    dialog_area: Cell<Rect>,
+    popup_area: Cell<Rect>,
+    popup_offset: Cell<usize>,
+    system_area: Cell<Rect>,
+    system_dec_area: Cell<Rect>,
+    system_inc_area: Cell<Rect>,
+    format_area: Cell<Rect>,
+    format_dec_area: Cell<Rect>,
+    origin_area: Cell<Rect>,
+    entry_area: Cell<Rect>,
+    checkbox_area: Cell<Rect>,
+    confirm_btn_area: Cell<Rect>,
+    unpack_btn_area: Cell<Rect>,
+    cancel_btn_area: Cell<Rect>,
 }
 
 impl ImportContextDialog {
@@ -206,6 +221,20 @@ impl ImportContextDialog {
             is_selecting_system: false,
             preserved_c16,
             file_info: OnceLock::new(),
+            dialog_area: Cell::new(Rect::default()),
+            popup_area: Cell::new(Rect::default()),
+            popup_offset: Cell::new(0),
+            system_area: Cell::new(Rect::default()),
+            system_dec_area: Cell::new(Rect::default()),
+            system_inc_area: Cell::new(Rect::default()),
+            format_area: Cell::new(Rect::default()),
+            format_dec_area: Cell::new(Rect::default()),
+            origin_area: Cell::new(Rect::default()),
+            entry_area: Cell::new(Rect::default()),
+            checkbox_area: Cell::new(Rect::default()),
+            confirm_btn_area: Cell::new(Rect::default()),
+            unpack_btn_area: Cell::new(Rect::default()),
+            cancel_btn_area: Cell::new(Rect::default()),
         }
     }
 
@@ -334,6 +363,71 @@ impl ImportContextDialog {
         };
         self.active_field = fields[next_idx];
     }
+
+    fn step_system_idx(&mut self, direction: StepDirection) {
+        if self.systems.is_empty() {
+            return;
+        }
+        self.selected_system_idx = match direction {
+            StepDirection::Forward => (self.selected_system_idx + 1) % self.systems.len(),
+            StepDirection::Backward if self.selected_system_idx == 0 => self.systems.len() - 1,
+            StepDirection::Backward => self.selected_system_idx - 1,
+        };
+    }
+
+    fn toggle_entry_mode(&mut self) {
+        self.entry_mode = match self.entry_mode {
+            EntryAnalysisMode::AnalyzeAndLabel => EntryAnalysisMode::SkipEntryAnalysis,
+            EntryAnalysisMode::SkipEntryAnalysis => EntryAnalysisMode::AnalyzeAndLabel,
+        };
+    }
+
+    fn execute_unpack(&self, app_state: &mut AppState, ui_state: &mut UIState) -> WidgetResult {
+        if let Some(sys) = self.selected_system() {
+            app_state.settings.system = sys;
+        }
+        if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
+            app_state.set_origin(Addr(new_origin));
+        }
+        if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
+            app_state.entry_point = Some(Addr(new_start));
+        }
+        ui_state.pending_unpack_entry_mode = Some(self.entry_mode);
+        ui_state.set_status_message("Unpacking...");
+        WidgetResult::Action(AppAction::UnpackBinary)
+    }
+
+    fn execute_confirm(&self, app_state: &mut AppState, ui_state: &mut UIState) -> WidgetResult {
+        let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) else {
+            ui_state.set_status_message("Invalid Origin Address");
+            return WidgetResult::Handled;
+        };
+        if (new_origin as usize) + app_state.raw_data.len() > 0x10000 {
+            ui_state.set_status_message("Origin out of range: binary exceeds $FFFF");
+            return WidgetResult::Handled;
+        }
+        let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) else {
+            ui_state.set_status_message("Invalid Start Address");
+            return WidgetResult::Handled;
+        };
+
+        let system = self.selected_system().unwrap_or_default();
+        let origin = Addr(new_origin);
+        let entry_addr = Addr(new_start);
+
+        app_state.apply_import_context_with_profile(
+            system,
+            origin,
+            entry_addr,
+            self.entry_mode,
+            self.import_profile,
+        );
+        navigation::perform_jump_to_address_no_history(app_state, &mut ui_state.core, entry_addr);
+        ui_state.sync_core_to_tui();
+        ui_state.set_status_message("Context applied");
+
+        WidgetResult::Close
+    }
 }
 
 /// Returns the text [`Style`] for a dialog field depending on focus state.
@@ -375,6 +469,9 @@ impl Widget for ImportContextDialog {
         // Dialog fits content: 11 inner rows + 2 borders (+1 when footer warning/hint is shown).
         let min_height = if has_footer { 14 } else { 13 };
         let area = utils::centered_rect_adaptive(60, 56, 0, min_height, area);
+        self.dialog_area.set(area);
+        self.popup_area.set(Rect::default());
+        self.unpack_btn_area.set(Rect::default());
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
@@ -404,27 +501,33 @@ impl Widget for ImportContextDialog {
             .systems
             .get(self.selected_system_idx)
             .map_or("", String::as_str);
+        let system_value = format!("< {system_name} >");
+        let (sys_dec, sys_inc) =
+            widget::angle_bracket_rects(layout[1], &format!("System: {system_value}"));
+        self.system_area.set(layout[1]);
+        self.system_dec_area.set(sys_dec);
+        self.system_inc_area.set(sys_inc);
         let system_text = Line::from(vec![
             Span::raw("System: "),
-            Span::styled(
-                format!("< {system_name} >"),
-                field_style(system_selected, theme),
-            ),
+            Span::styled(system_value, field_style(system_selected, theme)),
         ]);
         f.render_widget(Paragraph::new(system_text), layout[1]);
 
         // --- 2. Format ---
         let format_selected = self.active_field == ImportDialogField::Format;
+        let format_value = format!("< {} >", self.import_profile.label());
+        let (fmt_dec, _) =
+            widget::angle_bracket_rects(layout[2], &format!("Format: {format_value}"));
+        self.format_area.set(layout[2]);
+        self.format_dec_area.set(fmt_dec);
         let format_text = Line::from(vec![
             Span::raw("Format: "),
-            Span::styled(
-                format!("< {} >", self.import_profile.label()),
-                field_style(format_selected, theme),
-            ),
+            Span::styled(format_value, field_style(format_selected, theme)),
         ]);
         f.render_widget(Paragraph::new(format_text), layout[2]);
 
         // --- 3. Origin ---
+        self.origin_area.set(layout[4]);
         let origin_selected = self.active_field == ImportDialogField::Origin;
         let origin_text = Line::from(vec![
             Span::raw("Origin Address: "),
@@ -436,6 +539,7 @@ impl Widget for ImportContextDialog {
         f.render_widget(Paragraph::new(origin_text), layout[4]);
 
         // --- 4. Entry Point Address ---
+        self.entry_area.set(layout[5]);
         let start_selected = self.active_field == ImportDialogField::EntryPoint;
         let start_text = Line::from(vec![
             Span::raw("Entry Point Address: "),
@@ -447,6 +551,7 @@ impl Widget for ImportContextDialog {
         f.render_widget(Paragraph::new(start_text), layout[5]);
 
         // --- 5. Checkbox ---
+        self.checkbox_area.set(layout[7]);
         let checkbox_selected = self.active_field == ImportDialogField::DisassembleCheckbox;
         let checkbox_text = Line::from(vec![
             Span::styled(
@@ -462,36 +567,54 @@ impl Widget for ImportContextDialog {
         f.render_widget(Paragraph::new(checkbox_text), layout[7]);
 
         // --- Buttons ---
-        let confirm_selected = self.active_field == ImportDialogField::Confirm;
-        let unpack_selected = show_unpack && self.active_field == ImportDialogField::Unpack;
-        let cancel_selected = self.active_field == ImportDialogField::Cancel;
-
-        let confirm_style = field_style(confirm_selected, theme);
-        let unpack_style = field_style(unpack_selected, theme);
-        let cancel_style = field_style(cancel_selected, theme);
-
         let confirm_label = if show_unpack {
             " < Disassemble > "
         } else {
             "  < Confirm >  "
         };
-
-        let buttons_text = if show_unpack {
-            Line::from(vec![
-                Span::styled(confirm_label, confirm_style),
-                Span::raw("  "),
-                Span::styled(" < Unpack > ", unpack_style),
-                Span::raw("  "),
-                Span::styled(" < Cancel > ", cancel_style),
-            ])
+        let mut buttons = vec![DialogButton {
+            label: confirm_label,
+            active: self.active_field == ImportDialogField::Confirm,
+            focused_fg: theme.highlight_fg,
+            unfocused_fg: theme.dialog_fg,
+        }];
+        let gap = if show_unpack {
+            buttons.push(DialogButton {
+                label: " < Unpack > ",
+                active: self.active_field == ImportDialogField::Unpack,
+                focused_fg: theme.highlight_fg,
+                unfocused_fg: theme.dialog_fg,
+            });
+            buttons.push(DialogButton {
+                label: " < Cancel > ",
+                active: self.active_field == ImportDialogField::Cancel,
+                focused_fg: theme.highlight_fg,
+                unfocused_fg: theme.dialog_fg,
+            });
+            "  "
         } else {
-            Line::from(vec![
-                Span::styled(confirm_label, confirm_style),
-                Span::raw("    "),
-                Span::styled("  < Cancel >  ", cancel_style),
-            ])
+            buttons.push(DialogButton {
+                label: "  < Cancel >  ",
+                active: self.active_field == ImportDialogField::Cancel,
+                focused_fg: theme.highlight_fg,
+                unfocused_fg: theme.dialog_fg,
+            });
+            "    "
         };
-        f.render_widget(Paragraph::new(buttons_text), layout[9]);
+        let rects =
+            widget::render_dialog_buttons(f, layout[9], ui_state, &buttons, Alignment::Left, gap);
+        self.confirm_btn_area
+            .set(rects.first().copied().unwrap_or_default());
+        if show_unpack {
+            self.unpack_btn_area
+                .set(rects.get(1).copied().unwrap_or_default());
+            self.cancel_btn_area
+                .set(rects.get(2).copied().unwrap_or_default());
+        } else {
+            self.unpack_btn_area.set(Rect::default());
+            self.cancel_btn_area
+                .set(rects.get(1).copied().unwrap_or_default());
+        }
 
         // --- Footer: High Entropy / Packer Warning (takes precedence) or Cartridge Hint ---
         let footer = if let Some(msg) = warn_msg {
@@ -526,6 +649,8 @@ impl Widget for ImportContextDialog {
         // System Popup
         if self.is_selecting_system {
             let popup_area = utils::centered_rect_adaptive(40, 50, 50, 10, area);
+            self.popup_area.set(popup_area);
+            ui_state.active_dialog_area = popup_area;
             f.render_widget(Clear, popup_area);
             let block = widget::create_dialog_block(" Select System ", theme);
 
@@ -553,6 +678,7 @@ impl Widget for ImportContextDialog {
                 .block(block)
                 .highlight_style(Style::default().add_modifier(Modifier::BOLD));
             f.render_stateful_widget(list, popup_area, &mut list_state);
+            self.popup_offset.set(list_state.offset());
         }
 
         // Offset by label + '$' prefix widths (`"Origin Address: $"` = 17, `"Entry Point Address: $"` = 22).
@@ -581,20 +707,11 @@ impl Widget for ImportContextDialog {
                     return WidgetResult::Handled;
                 }
                 KeyCode::Up => {
-                    if !self.systems.is_empty() {
-                        if self.selected_system_idx == 0 {
-                            self.selected_system_idx = self.systems.len() - 1;
-                        } else {
-                            self.selected_system_idx -= 1;
-                        }
-                    }
+                    self.step_system_idx(StepDirection::Backward);
                     return WidgetResult::Handled;
                 }
                 KeyCode::Down => {
-                    if !self.systems.is_empty() {
-                        self.selected_system_idx =
-                            (self.selected_system_idx + 1) % self.systems.len();
-                    }
+                    self.step_system_idx(StepDirection::Forward);
                     return WidgetResult::Handled;
                 }
                 _ => return WidgetResult::Handled,
@@ -620,11 +737,7 @@ impl Widget for ImportContextDialog {
             KeyCode::Left => {
                 match self.active_field {
                     ImportDialogField::System if !self.systems.is_empty() => {
-                        if self.selected_system_idx == 0 {
-                            self.selected_system_idx = self.systems.len() - 1;
-                        } else {
-                            self.selected_system_idx -= 1;
-                        }
+                        self.step_system_idx(StepDirection::Backward);
                         self.sync_profile_with_selected_system();
                     }
                     ImportDialogField::Format => {
@@ -647,8 +760,7 @@ impl Widget for ImportContextDialog {
             KeyCode::Right => {
                 match self.active_field {
                     ImportDialogField::System if !self.systems.is_empty() => {
-                        self.selected_system_idx =
-                            (self.selected_system_idx + 1) % self.systems.len();
+                        self.step_system_idx(StepDirection::Forward);
                         self.sync_profile_with_selected_system();
                     }
                     ImportDialogField::Format => {
@@ -692,14 +804,7 @@ impl Widget for ImportContextDialog {
 
                 match self.active_field {
                     ImportDialogField::DisassembleCheckbox => {
-                        self.entry_mode = match self.entry_mode {
-                            EntryAnalysisMode::AnalyzeAndLabel => {
-                                EntryAnalysisMode::SkipEntryAnalysis
-                            }
-                            EntryAnalysisMode::SkipEntryAnalysis => {
-                                EntryAnalysisMode::AnalyzeAndLabel
-                            }
-                        };
+                        self.toggle_entry_mode();
                         WidgetResult::Handled
                     }
                     ImportDialogField::System => {
@@ -711,59 +816,13 @@ impl Widget for ImportContextDialog {
                         WidgetResult::Handled
                     }
                     ImportDialogField::Unpack if show_unpack => {
-                        if let Some(sys) = self.selected_system() {
-                            app_state.settings.system = sys;
-                        }
-                        if let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) {
-                            app_state.set_origin(Addr(new_origin));
-                        }
-                        if let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) {
-                            app_state.entry_point = Some(Addr(new_start));
-                        }
-                        ui_state.pending_unpack_entry_mode = Some(self.entry_mode);
-                        ui_state.set_status_message("Unpacking...");
-                        WidgetResult::Action(AppAction::UnpackBinary)
+                        self.execute_unpack(app_state, ui_state)
                     }
                     ImportDialogField::Cancel => WidgetResult::Close,
                     ImportDialogField::Origin
                     | ImportDialogField::EntryPoint
                     | ImportDialogField::Confirm
-                    | ImportDialogField::Unpack => {
-                        let Ok(new_origin) = u16::from_str_radix(&self.origin_input, 16) else {
-                            ui_state.set_status_message("Invalid Origin Address");
-                            return WidgetResult::Handled;
-                        };
-                        if (new_origin as usize) + app_state.raw_data.len() > 0x10000 {
-                            ui_state
-                                .set_status_message("Origin out of range: binary exceeds $FFFF");
-                            return WidgetResult::Handled;
-                        }
-                        let Ok(new_start) = u16::from_str_radix(&self.start_input, 16) else {
-                            ui_state.set_status_message("Invalid Start Address");
-                            return WidgetResult::Handled;
-                        };
-
-                        let system = self.selected_system().unwrap_or_default();
-                        let origin = Addr(new_origin);
-                        let entry_addr = Addr(new_start);
-
-                        app_state.apply_import_context_with_profile(
-                            system,
-                            origin,
-                            entry_addr,
-                            self.entry_mode,
-                            self.import_profile,
-                        );
-                        navigation::perform_jump_to_address_no_history(
-                            app_state,
-                            &mut ui_state.core,
-                            entry_addr,
-                        );
-                        ui_state.sync_core_to_tui();
-                        ui_state.set_status_message("Context applied");
-
-                        WidgetResult::Close
-                    }
+                    | ImportDialogField::Unpack => self.execute_confirm(app_state, ui_state),
                 }
             }
             KeyCode::Char(c) => {
@@ -780,6 +839,119 @@ impl Widget for ImportContextDialog {
                 WidgetResult::Handled
             }
             _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0 || dialog_area.height == 0 {
+            return WidgetResult::Handled;
+        }
+
+        if self.is_selecting_system {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => self.step_system_idx(StepDirection::Backward),
+                MouseEventKind::ScrollDown => self.step_system_idx(StepDirection::Forward),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let popup_area = self.popup_area.get();
+                    if widget::is_close_button_click(popup_area, mouse)
+                        || !widget::rect_contains(popup_area, mouse.column, mouse.row)
+                    {
+                        self.is_selecting_system = false;
+                        self.sync_profile_with_selected_system();
+                    } else if let Some(idx) =
+                        widget::popup_clicked_index(popup_area, self.popup_offset.get(), mouse)
+                        && idx < self.systems.len()
+                    {
+                        self.selected_system_idx = idx;
+                        self.is_selecting_system = false;
+                        self.sync_profile_with_selected_system();
+                    }
+                }
+                _ => {}
+            }
+            return WidgetResult::Handled;
+        }
+
+        let unpack_visibility = self.unpack_visibility(app_state);
+        let show_unpack = unpack_visibility == UnpackButtonVisibility::Shown;
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.step_field(unpack_visibility, StepDirection::Backward);
+                WidgetResult::Handled
+            }
+            MouseEventKind::ScrollDown => {
+                self.step_field(unpack_visibility, StepDirection::Forward);
+                WidgetResult::Handled
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                if widget::rect_contains(self.system_dec_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::System;
+                    self.step_system_idx(StepDirection::Backward);
+                    self.sync_profile_with_selected_system();
+                } else if widget::rect_contains(self.system_inc_area.get(), mouse.column, mouse.row)
+                {
+                    self.active_field = ImportDialogField::System;
+                    self.step_system_idx(StepDirection::Forward);
+                    self.sync_profile_with_selected_system();
+                } else if widget::rect_contains(self.system_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::System;
+                    self.is_selecting_system = true;
+                } else if widget::rect_contains(self.format_dec_area.get(), mouse.column, mouse.row)
+                {
+                    self.active_field = ImportDialogField::Format;
+                    self.cycle_import_profile(&app_state.raw_data, StepDirection::Backward);
+                } else if widget::rect_contains(self.format_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::Format;
+                    self.cycle_import_profile(&app_state.raw_data, StepDirection::Forward);
+                } else if widget::rect_contains(self.origin_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::Origin;
+                } else if widget::rect_contains(self.entry_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::EntryPoint;
+                } else if widget::rect_contains(self.checkbox_area.get(), mouse.column, mouse.row) {
+                    self.active_field = ImportDialogField::DisassembleCheckbox;
+                    self.toggle_entry_mode();
+                } else if widget::rect_contains(
+                    self.confirm_btn_area.get(),
+                    mouse.column,
+                    mouse.row,
+                ) {
+                    self.active_field = ImportDialogField::Confirm;
+                    return self.execute_confirm(app_state, ui_state);
+                } else if show_unpack
+                    && widget::rect_contains(self.unpack_btn_area.get(), mouse.column, mouse.row)
+                {
+                    self.active_field = ImportDialogField::Unpack;
+                    return self.execute_unpack(app_state, ui_state);
+                } else if widget::rect_contains(self.cancel_btn_area.get(), mouse.column, mouse.row)
+                {
+                    self.active_field = ImportDialogField::Cancel;
+                    ui_state.set_status_message("Ready");
+                    return WidgetResult::Close;
+                }
+                WidgetResult::Handled
+            }
+            _ => WidgetResult::Handled,
+        }
+    }
+
+    fn handle_close_click(&mut self) -> WidgetResult {
+        if self.is_selecting_system {
+            self.is_selecting_system = false;
+            self.sync_profile_with_selected_system();
+            WidgetResult::Handled
+        } else {
+            WidgetResult::Close
         }
     }
 }
@@ -1945,5 +2117,193 @@ mod tests {
             &mut ui_state,
         );
         assert_eq!(switched_dialog.selected_system(), Some(System::Plus4));
+    }
+
+    #[test]
+    fn test_import_context_dialog_mouse_interactions() {
+        use crossterm::event::KeyModifiers;
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0801), vec![0xEA; 16])
+            .expect("load fixture");
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut dialog = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: Some(7.80),
+            packer_name: Some("Exomizer 3.x"),
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw ImportContextDialog");
+
+        // System '>' cycles forward and '<' cycles back.
+        let initial_sys = dialog.selected_system_idx;
+        let sys_inc = dialog.system_inc_area.get();
+        dialog.handle_mouse(click(sys_inc.x, sys_inc.y), &mut app_state, &mut ui_state);
+        assert_ne!(dialog.selected_system_idx, initial_sys);
+        let sys_dec = dialog.system_dec_area.get();
+        dialog.handle_mouse(click(sys_dec.x, sys_dec.y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.selected_system_idx, initial_sys);
+
+        // Clicking System row opens popup; clicking outside popup closes popup only.
+        let sys_row = dialog.system_area.get();
+        dialog.handle_mouse(click(sys_row.x, sys_row.y), &mut app_state, &mut ui_state);
+        assert!(dialog.is_selecting_system);
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw system popup");
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert!(!dialog.is_selecting_system);
+
+        // Re-open popup and click the 2nd visible system.
+        dialog.handle_mouse(click(sys_row.x, sys_row.y), &mut app_state, &mut ui_state);
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-draw system popup");
+        let popup = dialog.popup_area.get();
+        let expected_sys = dialog.popup_offset.get() + 1;
+        dialog.handle_mouse(
+            click(popup.x + 1, popup.y + 2),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert!(!dialog.is_selecting_system);
+        assert_eq!(dialog.selected_system_idx, expected_sys);
+
+        // Reset back to C64 and test Format, Origin, Entry, Checkbox, Unpack, Confirm, Cancel.
+        dialog.selected_system_idx = initial_sys;
+        dialog.sync_profile_with_selected_system();
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("re-draw C64 ImportContextDialog");
+
+        let fmt_row = dialog.format_area.get();
+        dialog.handle_mouse(click(fmt_row.x, fmt_row.y), &mut app_state, &mut ui_state);
+        assert_ne!(dialog.import_profile, ImportProfile::Standard);
+        let fmt_dec = dialog.format_dec_area.get();
+        dialog.handle_mouse(click(fmt_dec.x, fmt_dec.y), &mut app_state, &mut ui_state);
+        assert_eq!(dialog.import_profile, ImportProfile::Standard);
+
+        let origin_row = dialog.origin_area.get();
+        dialog.handle_mouse(
+            click(origin_row.x, origin_row.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_field, ImportDialogField::Origin);
+
+        let entry_row = dialog.entry_area.get();
+        dialog.handle_mouse(
+            click(entry_row.x, entry_row.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.active_field, ImportDialogField::EntryPoint);
+
+        let checkbox_row = dialog.checkbox_area.get();
+        dialog.handle_mouse(
+            click(checkbox_row.x, checkbox_row.y),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.entry_mode, EntryAnalysisMode::SkipEntryAnalysis);
+
+        let unpack_btn = dialog.unpack_btn_area.get();
+        assert_eq!(
+            dialog.handle_mouse(
+                click(unpack_btn.x, unpack_btn.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Action(AppAction::UnpackBinary)
+        );
+
+        let cancel_btn = dialog.cancel_btn_area.get();
+        assert_eq!(
+            dialog.handle_mouse(
+                click(cancel_btn.x, cancel_btn.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Close
+        );
+
+        let confirm_btn = dialog.confirm_btn_area.get();
+        assert_eq!(
+            dialog.handle_mouse(
+                click(confirm_btn.x, confirm_btn.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Close
+        );
+
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
+        );
+
+        // Clicking [x] on the System popup closes only the popup.
+        dialog.handle_mouse(click(sys_row.x, sys_row.y), &mut app_state, &mut ui_state);
+        assert!(dialog.is_selecting_system);
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw system popup for [x] close");
+        let popup = dialog.popup_area.get();
+        assert_eq!(ui_state.active_dialog_area, popup);
+        assert_eq!(
+            dialog.handle_mouse(
+                click(popup.right() - 2, popup.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert!(!dialog.is_selecting_system);
+        assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
+
+        // When show_unpack == false, unpack_btn_area is empty and Confirm/Cancel work.
+        let mut no_unpack = ImportContextDialog::new(ImportContextDialogParams {
+            current_system: System::C64_NAME,
+            current_origin: Addr(0x0801),
+            suggested_entry: Some(Addr(0x0801)),
+            suggested_system: None,
+            entropy: None,
+            packer_name: None,
+            suggested_import_profile: ImportProfile::Standard,
+            cartridge_hint: None,
+        });
+        terminal
+            .draw(|f| no_unpack.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw non-packed ImportContextDialog");
+        assert_eq!(no_unpack.unpack_btn_area.get(), Rect::default());
+        let cancel_no_unpack = no_unpack.cancel_btn_area.get();
+        assert_eq!(
+            no_unpack.handle_mouse(
+                click(cancel_no_unpack.x, cancel_no_unpack.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Close
+        );
     }
 }

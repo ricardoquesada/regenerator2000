@@ -1,17 +1,18 @@
 //! Modal dialog for configuring parameters before running the 6502 binary unpacker.
 
 use crate::state::AppState;
-use crate::ui::widget::{self, Widget, WidgetResult};
+use crate::ui::widget::{self, DialogButton, Widget, WidgetResult};
 use crate::ui_state::{AppAction, UIState};
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use regenerator2000_core::state::FileInfo;
 use regenerator2000_unpacker::UnpackConfig;
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 /// Modal dialog allowing the user to override entry, return, depacker, and step limit settings
@@ -28,6 +29,10 @@ pub struct UnpackDialog {
     /// Active form field index (0..=3 text fields, 4 = Unpack, 5 = Cancel).
     pub active_field: usize,
     cached_file_info: OnceLock<FileInfo>,
+    dialog_area: Cell<Rect>,
+    field_areas: Cell<[Rect; 4]>,
+    unpack_btn_area: Cell<Rect>,
+    cancel_btn_area: Cell<Rect>,
 }
 
 impl Default for UnpackDialog {
@@ -47,6 +52,24 @@ impl UnpackDialog {
             max_inst_input: "50000000".to_string(),
             active_field: 0,
             cached_file_info: OnceLock::new(),
+            dialog_area: Cell::new(Rect::default()),
+            field_areas: Cell::new([Rect::default(); 4]),
+            unpack_btn_area: Cell::new(Rect::default()),
+            cancel_btn_area: Cell::new(Rect::default()),
+        }
+    }
+
+    fn submit_unpack(&self, ui_state: &mut UIState) -> WidgetResult {
+        match self.build_config() {
+            Ok(config) => {
+                ui_state.pending_unpack_entry_mode = None;
+                ui_state.set_status_message("Unpacking with custom parameters...");
+                WidgetResult::Action(AppAction::UnpackBinaryWithConfig(config))
+            }
+            Err(err) => {
+                ui_state.set_status_message(err);
+                WidgetResult::Handled
+            }
         }
     }
 
@@ -97,6 +120,7 @@ impl Widget for UnpackDialog {
         let block = widget::create_dialog_block(" Unpack Binary Options ", theme);
 
         let area = utils::centered_rect_adaptive(55, 50, 0, 14, area);
+        self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
@@ -117,6 +141,8 @@ impl Widget for UnpackDialog {
                 Constraint::Min(1),    // Help text
             ])
             .split(inner);
+        self.field_areas
+            .set([layout[0], layout[1], layout[2], layout[3]]);
 
         // --- 0. Entry Point ---
         let entry_selected = self.active_field == 0;
@@ -197,30 +223,32 @@ impl Widget for UnpackDialog {
         f.render_widget(Paragraph::new(max_text), layout[3]);
 
         // --- Buttons ---
-        let unpack_selected = self.active_field == 4;
-        let cancel_selected = self.active_field == 5;
-
-        let unpack_style = if unpack_selected {
-            Style::default()
-                .fg(theme.highlight_fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.dialog_fg)
-        };
-        let cancel_style = if cancel_selected {
-            Style::default()
-                .fg(theme.highlight_fg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.dialog_fg)
-        };
-
-        let buttons_text = Line::from(vec![
-            Span::styled("  < Unpack >  ", unpack_style),
-            Span::raw("    "),
-            Span::styled("  < Cancel >  ", cancel_style),
-        ]);
-        f.render_widget(Paragraph::new(buttons_text), layout[5]);
+        let buttons = [
+            DialogButton {
+                label: "  < Unpack >  ",
+                active: self.active_field == 4,
+                focused_fg: theme.highlight_fg,
+                unfocused_fg: theme.dialog_fg,
+            },
+            DialogButton {
+                label: "  < Cancel >  ",
+                active: self.active_field == 5,
+                focused_fg: theme.highlight_fg,
+                unfocused_fg: theme.dialog_fg,
+            },
+        ];
+        let rects = widget::render_dialog_buttons(
+            f,
+            layout[5],
+            ui_state,
+            &buttons,
+            Alignment::Left,
+            "    ",
+        );
+        self.unpack_btn_area
+            .set(rects.first().copied().unwrap_or_default());
+        self.cancel_btn_area
+            .set(rects.get(1).copied().unwrap_or_default());
 
         // --- Entropy & Packer Info (Bottom) ---
         let file_info = self.cached_file_info.get_or_init(|| app_state.file_info());
@@ -347,17 +375,7 @@ impl Widget for UnpackDialog {
                 if self.active_field == 5 {
                     WidgetResult::Close
                 } else {
-                    match self.build_config() {
-                        Ok(config) => {
-                            ui_state.pending_unpack_entry_mode = None;
-                            ui_state.set_status_message("Unpacking with custom parameters...");
-                            WidgetResult::Action(AppAction::UnpackBinaryWithConfig(config))
-                        }
-                        Err(err) => {
-                            ui_state.set_status_message(err);
-                            WidgetResult::Handled
-                        }
-                    }
+                    self.submit_unpack(ui_state)
                 }
             }
             KeyCode::Char(c)
@@ -384,6 +402,41 @@ impl Widget for UnpackDialog {
             }
             _ => WidgetResult::Handled,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        _app_state: &mut AppState,
+        ui_state: &mut UIState,
+    ) -> WidgetResult {
+        let dialog_area = self.dialog_area.get();
+        if dialog_area.width == 0
+            || dialog_area.height == 0
+            || !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            return WidgetResult::Handled;
+        }
+        if !widget::rect_contains(dialog_area, mouse.column, mouse.row) {
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        for (idx, rect) in self.field_areas.get().iter().enumerate() {
+            if widget::rect_contains(*rect, mouse.column, mouse.row) {
+                self.active_field = idx;
+                return WidgetResult::Handled;
+            }
+        }
+        if widget::rect_contains(self.unpack_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = 4;
+            return self.submit_unpack(ui_state);
+        }
+        if widget::rect_contains(self.cancel_btn_area.get(), mouse.column, mouse.row) {
+            self.active_field = 5;
+            ui_state.set_status_message("Ready");
+            return WidgetResult::Close;
+        }
+        WidgetResult::Handled
     }
 }
 
@@ -501,5 +554,61 @@ mod tests {
             .map(Cell::symbol)
             .collect();
         assert!(rendered.contains("(blank for $1C00)"));
+    }
+
+    #[test]
+    fn test_unpack_dialog_mouse_fields_buttons_and_outside_close() {
+        let mut dialog = UnpackDialog::new();
+        dialog.entry_input = "0810".to_string();
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw UnpackDialog");
+
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        for (idx, rect) in dialog.field_areas.get().iter().enumerate() {
+            assert_eq!(
+                dialog.handle_mouse(click(rect.x, rect.y), &mut app_state, &mut ui_state),
+                WidgetResult::Handled
+            );
+            assert_eq!(dialog.active_field, idx);
+        }
+
+        let unpack_btn = dialog.unpack_btn_area.get();
+        let expected = UnpackConfig {
+            forced_entry: Some(0x0810),
+            ..Default::default()
+        };
+        assert_eq!(
+            dialog.handle_mouse(
+                click(unpack_btn.x, unpack_btn.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Action(AppAction::UnpackBinaryWithConfig(expected))
+        );
+
+        let cancel_btn = dialog.cancel_btn_area.get();
+        assert_eq!(
+            dialog.handle_mouse(
+                click(cancel_btn.x, cancel_btn.y),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Close
+        );
+        assert_eq!(
+            dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
+            WidgetResult::Close
+        );
     }
 }
