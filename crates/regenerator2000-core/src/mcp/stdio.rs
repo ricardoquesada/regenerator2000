@@ -4,13 +4,11 @@
 //! to the MCP handler, and writes JSON-RPC 2.0 responses to `stdout`.
 
 use crate::mcp::handler::handle_method;
-use crate::mcp::types::{McpRequest, McpResponse};
+use crate::mcp::types::McpResponse;
 use crate::state::AppState;
 use crate::view_state::CoreViewState;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
-use tokio::sync::mpsc::Sender;
-use tokio::sync::oneshot;
 
 /// Parsed fields of a JSON-RPC 2.0 message line.
 struct ParsedRpcMessage {
@@ -59,32 +57,6 @@ fn write_rpc_response(id: &Value, response: McpResponse) {
     let json_resp = format_rpc_response(id, response);
     println!("{json_resp}");
     let _ = io::stdout().flush();
-}
-
-/// Runs the asynchronous MCP stdio loop and forwards requests over `sender` to the main thread.
-pub async fn run_stdio_loop(sender: Sender<McpRequest>) {
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
-    let mut line = String::new();
-
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-        if let Some(msg) = parse_rpc_line(&line) {
-            let (tx, rx) = oneshot::channel();
-            let request = McpRequest {
-                method: msg.method,
-                params: msg.params,
-                response_sender: tx,
-            };
-
-            if sender.send(request).await.is_ok()
-                && let Ok(response) = rx.await
-                && let Some(ref id) = msg.id
-            {
-                write_rpc_response(id, response);
-            }
-        }
-        line.clear();
-    }
 }
 
 /// Runs the synchronous headless MCP stdio loop directly against `app_state` and `view_state`.
