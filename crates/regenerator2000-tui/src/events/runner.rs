@@ -35,7 +35,21 @@ use regenerator2000_core::state::{AppState, EntryAnalysisMode};
 use regenerator2000_unpacker::{UnpackError, UnpackResult};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
 use tokio::sync::oneshot;
+
+/// Spawns a short-lived timer thread driving the ~1s debugger stop-flash countdown.
+fn spawn_flash_tick_timer(tx: Sender<AppEvent>) {
+    thread::spawn(move || {
+        for _ in 0..8 {
+            thread::sleep(Duration::from_millis(125));
+            if tx.send(AppEvent::Tick).is_err() {
+                break;
+            }
+        }
+    });
+}
 
 /// Tells the main loop how to proceed after an event handler runs.
 enum EventOutcome {
@@ -153,17 +167,22 @@ pub fn run_app<B: Backend>(
                 connection_id,
                 event,
             } => {
+                let prev_flash = ui_state.debugger_flash_remaining;
                 handle_vice_event(connection_id, event, &mut core.state, &mut ui_state);
+                if prev_flash == 0 && ui_state.debugger_flash_remaining > 0 {
+                    spawn_flash_tick_timer(event_tx.clone());
+                }
                 should_render = true;
             }
             AppEvent::Tick => {
                 // Drive time-based animations (e.g. easter egg typing effect and debugger stop flash).
                 if ui_state.debugger_flash_remaining > 0 {
                     ui_state.debugger_flash_remaining -= 1;
+                    should_render = true;
                 }
-                should_render = true;
                 // Give the active dialog a chance to auto-close on a timer.
                 if let Some(mut dialog) = ui_state.active_dialog.take() {
+                    should_render = true;
                     let result = dialog.handle_tick(&mut core.state, &mut ui_state);
                     if matches!(result, WidgetResult::Close) {
                         // Dialog requested close — leave active_dialog as None and promote next queued dialog.
