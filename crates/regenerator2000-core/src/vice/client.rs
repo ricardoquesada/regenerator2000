@@ -2,11 +2,14 @@
 
 use super::protocol::{ViceCommand, ViceCpuOp, ViceMessage};
 use crate::error::ViceError;
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::Duration;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -46,9 +49,29 @@ impl ViceClient {
     /// Returns [`ViceError::ConnectionFailed`] if the TCP connection fails, or
     /// [`ViceError::Io`] if socket configuration or stream cloning fails.
     pub fn connect(addr: &str, app_tx: Sender<ViceEvent>) -> Result<Self, ViceError> {
-        let stream = TcpStream::connect(addr).map_err(|source| ViceError::ConnectionFailed {
+        let addrs: Vec<_> = addr
+            .to_socket_addrs()
+            .map_err(|source| ViceError::ConnectionFailed {
+                address: addr.to_string(),
+                source,
+            })?
+            .collect();
+        let mut last_err = None;
+        let mut connected = None;
+        for sock_addr in addrs {
+            match TcpStream::connect_timeout(&sock_addr, CONNECT_TIMEOUT) {
+                Ok(stream) => {
+                    connected = Some(stream);
+                    break;
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+        let stream = connected.ok_or_else(|| ViceError::ConnectionFailed {
             address: addr.to_string(),
-            source,
+            source: last_err.unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "no resolved socket addresses")
+            }),
         })?;
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
@@ -371,6 +394,18 @@ mod tests {
             "expected second connection ID ({:?}) to exceed first ({:?})",
             client2.connection_id(),
             client1.connection_id()
+        );
+    }
+
+    #[test]
+    fn connect_fails_cleanly_on_invalid_address() {
+        let (tx, _rx) = mpsc::channel();
+        let Err(err) = ViceClient::connect("invalid address with spaces:999999", tx) else {
+            panic!("invalid address must fail to connect");
+        };
+        assert!(
+            matches!(err, ViceError::ConnectionFailed { .. }),
+            "expected ViceError::ConnectionFailed, got {err:?}"
         );
     }
 }
