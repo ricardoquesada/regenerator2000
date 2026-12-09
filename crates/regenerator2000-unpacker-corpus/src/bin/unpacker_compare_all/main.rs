@@ -29,7 +29,6 @@ mod tests;
 
 use std::env;
 use std::fmt::{self, Display};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
@@ -201,7 +200,7 @@ fn observe(
 /// Writes `corpus` to `path` in canonical TOML format.
 fn write_manifest(path: &Path, corpus: &Corpus) -> Result<(), ToolError> {
     let text = corpus.to_toml_string()?;
-    fs::write(path, text).map_err(|error| ToolError::Write {
+    corpus::write_file_atomically(path, text.as_bytes()).map_err(|error| ToolError::Write {
         path: path.to_path_buf(),
         message: error.to_string(),
     })

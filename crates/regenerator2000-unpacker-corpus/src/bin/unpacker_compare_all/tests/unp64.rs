@@ -357,6 +357,26 @@ fn unp64_command_line_uses_dash_o() {
     );
 }
 
+#[test]
+fn unp64_args_prefixes_relative_leading_dash() {
+    assert_eq!(
+        unp64_args(Path::new("-leading_dash.prg"), Path::new("/tmp/out.prg")),
+        vec![
+            OsString::from("./-leading_dash.prg"),
+            OsString::from("-o"),
+            OsString::from("/tmp/out.prg")
+        ]
+    );
+    assert_eq!(
+        unp64_args(Path::new("normal.prg"), Path::new("/tmp/out.prg")),
+        vec![
+            OsString::from("normal.prg"),
+            OsString::from("-o"),
+            OsString::from("/tmp/out.prg")
+        ]
+    );
+}
+
 /// A non-zero exit with a banner is a normal probe result, whereas a missing
 /// banner or a spawn error is a tool failure.
 #[test]

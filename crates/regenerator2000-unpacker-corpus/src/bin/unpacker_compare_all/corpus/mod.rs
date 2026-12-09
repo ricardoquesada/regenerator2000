@@ -56,6 +56,7 @@ mod constants;
 mod error;
 mod filter;
 mod fixtures;
+mod io;
 mod kinds;
 mod manifest;
 mod oracle;
@@ -89,6 +90,8 @@ pub use self::error::CorpusError;
 pub use self::filter::CorpusFilter;
 #[allow(unused_imports)]
 pub use self::fixtures::{DirFixtures, FixtureResolver};
+#[allow(unused_imports)]
+pub use self::io::write_file_atomically;
 #[allow(unused_imports)]
 pub use self::kinds::{DivergenceKind, ExpectedFailReason, Field, FieldSet};
 #[allow(unused_imports)]

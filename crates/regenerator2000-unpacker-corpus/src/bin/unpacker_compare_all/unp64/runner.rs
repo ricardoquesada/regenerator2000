@@ -1,12 +1,18 @@
 //! `unp64` process discovery, version probing, and isolated execution helpers.
 
+use std::collections::hash_map::RandomState;
+use std::env;
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Display};
 use std::fs;
-use std::io;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{self, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::parse::{ParseError, Unp64Outcome, interpret_run, parse_console, parse_version_banner};
 
@@ -29,6 +35,9 @@ const TMP_PREFIX: &str = "unpacker_compare_all";
 
 /// Prefix of the usage banner line used in error formatting.
 const BANNER_PREFIX: &str = "UNP64 v";
+
+/// Maximum execution time allowed for `unp64` runs and version probes.
+const UNP64_TIMEOUT: Duration = Duration::from_secs(30);
 
 // =============================================================================
 // Errors
@@ -143,10 +152,18 @@ pub fn binary_candidates(unp64_env: Option<OsString>, home: Option<OsString>) ->
 }
 
 /// Returns the command-line arguments for one run: `<input> -o <output>`.
+///
+/// Prefixes relative input paths starting with `-` with `./` so `unp64` does
+/// not interpret the filename as a command-line option.
 #[must_use]
 pub fn unp64_args(input: &Path, output: &Path) -> Vec<OsString> {
+    let safe_input = if input.is_relative() && input.to_string_lossy().starts_with('-') {
+        Path::new(".").join(input).into_os_string()
+    } else {
+        input.as_os_str().to_owned()
+    };
     vec![
-        input.as_os_str().to_owned(),
+        safe_input,
         OsString::from(OUTPUT_FLAG),
         output.as_os_str().to_owned(),
     ]
@@ -245,33 +262,44 @@ impl Unp64 {
         &self.version
     }
 
-    /// Runs `unp64` on `input`, writes to `output`, and interprets the result.
-    ///
-    /// This method deletes `output` before and after the run on every exit
-    /// path.
+    /// Runs `unp64` on `input`, writes to an exclusive private temporary directory,
+    /// and interprets the result.
     ///
     /// # Errors
     ///
-    /// Returns [`Unp64Error::Spawn`] if `unp64` fails to start,
-    /// [`Unp64Error::Io`] if the output file cannot be read or deleted, or
-    /// [`Unp64Error::Output`] if the result is inconsistent.
+    /// Returns [`Unp64Error::Spawn`] if `unp64` fails to start or times out,
+    /// [`Unp64Error::Io`] if the temporary directory or output file cannot be
+    /// created or read, or [`Unp64Error::Output`] if the result is inconsistent.
     pub fn run(&self, input: &Path, output: &Path) -> Result<Unp64Outcome, Unp64Error> {
-        let _cleanup = TempOutput::claim(output)?;
-        let process = Command::new(&self.program)
-            .args(unp64_args(input, output))
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| Unp64Error::Spawn {
+        let base_dir = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(env::temp_dir);
+        let temp_dir = TempOutputDir::create(&base_dir).map_err(|error| Unp64Error::Io {
+            path: base_dir.clone(),
+            message: error.to_string(),
+        })?;
+        let file_name = output
+            .file_name()
+            .unwrap_or_else(|| OsStr::new("unp64_out.prg"));
+        let safe_output = temp_dir.path().join(file_name);
+
+        let mut cmd = Command::new(&self.program);
+        cmd.args(unp64_args(input, &safe_output));
+        let process = run_command_with_timeout(&mut cmd, UNP64_TIMEOUT).map_err(|error| {
+            Unp64Error::Spawn {
                 program: self.program.clone(),
                 message: error.to_string(),
-            })?;
+            }
+        })?;
         let console = parse_console(&combined_text(&process.stdout, &process.stderr));
-        let file = match fs::read(output) {
+        let file = match fs::read(&safe_output) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(Unp64Error::Io {
-                    path: output.to_path_buf(),
+                    path: safe_output,
                     message: error.to_string(),
                 });
             }
@@ -285,10 +313,75 @@ impl Unp64 {
 
 /// Runs the no-argument version probe on `program`.
 fn probe(program: &Path) -> io::Result<ProbeOutput> {
-    let output = Command::new(program).stdin(Stdio::null()).output()?;
+    let mut cmd = Command::new(program);
+    let output = run_command_with_timeout(&mut cmd, UNP64_TIMEOUT)?;
     Ok(ProbeOutput {
         exit_code: output.status.code(),
         text: combined_text(&output.stdout, &output.stderr),
+    })
+}
+
+/// Runs `cmd` with piped `stdout`/`stderr`, enforcing `timeout` via background pipe draining
+/// and `try_wait()` polling, killing the child process if `timeout` elapses.
+fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stdout_handle {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.join();
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("process timed out after {}ms", timeout.as_millis()),
+                    ));
+                }
+                thread::sleep(
+                    Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
+                );
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
     })
 }
 
@@ -301,39 +394,47 @@ fn combined_text(stdout: &[u8], stderr: &[u8]) -> String {
     )
 }
 
-/// Guard for a temporary output path that deletes any existing file on
-/// creation and deletes the output file on drop.
-struct TempOutput<'path> {
-    path: &'path Path,
+/// Exclusive temporary directory guard that deletes its directory tree on [`Drop`].
+struct TempOutputDir {
+    path: PathBuf,
 }
 
-impl<'path> TempOutput<'path> {
-    /// Deletes any stale file at `path` and claims the path.
-    fn claim(path: &'path Path) -> Result<Self, Unp64Error> {
-        remove_if_present(path).map_err(|error| Unp64Error::Io {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        })?;
-        Ok(Self { path })
+impl TempOutputDir {
+    /// Creates a unique private subdirectory under `base_dir` via `fs::create_dir`.
+    fn create(base_dir: &Path) -> io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        const MAX_ATTEMPTS: usize = 64;
+        let pid = process::id();
+
+        for _ in 0..MAX_ATTEMPTS {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let entropy = RandomState::new().build_hasher().finish();
+            let candidate = base_dir.join(format!("{TMP_PREFIX}_{pid}_{seq}_{entropy:016x}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted temporary directory name attempts",
+        ))
+    }
+
+    #[must_use]
+    fn path(&self) -> &Path {
+        &self.path
     }
 }
 
-impl Drop for TempOutput<'_> {
+impl Drop for TempOutputDir {
     fn drop(&mut self) {
-        // Print a warning if the temporary file cannot be deleted on drop.
-        if let Err(error) = remove_if_present(self.path) {
+        if let Err(error) = fs::remove_dir_all(&self.path) {
             eprintln!(
-                "warning: cannot remove temporary file {}: {error}",
+                "warning: cannot remove temporary directory {}: {error}",
                 self.path.display()
             );
         }
-    }
-}
-
-/// Deletes `path` if the file exists.
-fn remove_if_present(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
     }
 }

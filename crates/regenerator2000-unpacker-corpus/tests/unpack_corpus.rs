@@ -459,11 +459,12 @@ fn unpack_corpus_matches_oracles_and_baseline() {
 
     let baseline_diffs: Vec<String> = match mode {
         BaselineMode::Update => {
-            fs::write(
+            corpus::write_file_atomically(
                 &baseline_path,
                 current
                     .to_toml_string()
-                    .expect("baseline should serialize to TOML"),
+                    .expect("baseline should serialize to TOML")
+                    .as_bytes(),
             )
             .expect("baseline file should be writable");
             Vec::new()
