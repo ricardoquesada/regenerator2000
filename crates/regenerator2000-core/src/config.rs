@@ -1,5 +1,6 @@
 //! User preferences and application-wide configuration persistence.
 
+use crate::utils;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -9,8 +10,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemConfig {
     /// Reopens the most recently saved project on startup when `true`.
+    #[serde(default = "default_true")]
     pub open_last_project: bool,
     /// Path to the most recently saved project file.
+    #[serde(default)]
     pub last_project_path: Option<PathBuf>,
     /// Name of the active UI color theme.
     #[serde(default = "default_theme")]
@@ -123,23 +126,38 @@ impl SystemConfig {
         let Some(proj_dirs) = ProjectDirs::from("", "", "regenerator2000") else {
             return Self::default();
         };
-        let config_dir = proj_dirs.config_dir();
+        Self::load_from_dir(proj_dirs.config_dir())
+    }
 
+    /// Loads the user configuration from `config_dir`, migrating legacy `config.json` if present,
+    /// or returns [`SystemConfig::default`] when no valid file exists.
+    #[must_use]
+    pub(crate) fn load_from_dir(config_dir: &Path) -> Self {
         // Read config.toml first.
         let toml_path = config_dir.join("config.toml");
-        if toml_path.exists()
-            && let Ok(data) = fs::read_to_string(&toml_path)
-        {
-            match toml::from_str::<Self>(&data) {
-                Ok(mut config) => {
-                    config.clean_recent_projects();
-                    return config;
-                }
+        if toml_path.exists() {
+            match fs::read_to_string(&toml_path) {
+                Ok(data) => match toml::from_str::<Self>(&data) {
+                    Ok(mut config) => {
+                        config.clean_recent_projects();
+                        return config;
+                    }
+                    Err(e) => {
+                        let backup_path = toml_path.with_extension("toml.bak");
+                        let _ = fs::copy(&toml_path, &backup_path);
+                        log::error!(
+                            "Failed to parse config file: {}. Backed up to {:?}. Error: {}",
+                            toml_path.display(),
+                            backup_path,
+                            e
+                        );
+                    }
+                },
                 Err(e) => {
                     let backup_path = toml_path.with_extension("toml.bak");
                     let _ = fs::copy(&toml_path, &backup_path);
                     log::error!(
-                        "Failed to parse config file: {}. Backed up to {:?}. Error: {}",
+                        "Failed to read config file: {}. Backed up to {:?}. Error: {}",
                         toml_path.display(),
                         backup_path,
                         e
@@ -150,27 +168,37 @@ impl SystemConfig {
 
         // Fall back to legacy config.json and migrate it to config.toml.
         let json_path = config_dir.join("config.json");
-        if json_path.exists()
-            && let Ok(data) = fs::read_to_string(&json_path)
-        {
-            match serde_json::from_str::<Self>(&data) {
-                Ok(mut config) => {
-                    config.clean_recent_projects();
-                    if config.save().is_ok() {
-                        let _ = fs::remove_file(&json_path);
-                        log::info!(
-                            "Migrated config from {} to {}",
+        if json_path.exists() {
+            match fs::read_to_string(&json_path) {
+                Ok(data) => match serde_json::from_str::<Self>(&data) {
+                    Ok(mut config) => {
+                        config.clean_recent_projects();
+                        if config.save_to_path(&toml_path).is_ok() {
+                            let _ = fs::remove_file(&json_path);
+                            log::info!(
+                                "Migrated config from {} to {}",
+                                json_path.display(),
+                                toml_path.display()
+                            );
+                        }
+                        return config;
+                    }
+                    Err(e) => {
+                        let backup_path = json_path.with_extension("json.bak");
+                        let _ = fs::copy(&json_path, &backup_path);
+                        log::error!(
+                            "Failed to parse legacy config file: {}. Backed up to {:?}. Error: {}",
                             json_path.display(),
-                            toml_path.display()
+                            backup_path,
+                            e
                         );
                     }
-                    return config;
-                }
+                },
                 Err(e) => {
                     let backup_path = json_path.with_extension("json.bak");
                     let _ = fs::copy(&json_path, &backup_path);
                     log::error!(
-                        "Failed to parse legacy config file: {}. Backed up to {:?}. Error: {}",
+                        "Failed to read legacy config file: {}. Backed up to {:?}. Error: {}",
                         json_path.display(),
                         backup_path,
                         e
@@ -186,24 +214,28 @@ impl SystemConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if TOML serialization fails, the parent directory cannot be created,
-    /// or the configuration file cannot be written.
+    /// Returns an error if no target configuration directory can be resolved, TOML serialization fails,
+    /// the parent directory cannot be created, or the configuration file cannot be written.
     pub fn save(&self) -> anyhow::Result<()> {
         let target_path = if let Some(path) = &self.config_path_override {
             path.clone()
         } else if let Some(proj_dirs) = ProjectDirs::from("", "", "regenerator2000") {
             proj_dirs.config_dir().join("config.toml")
         } else {
-            return Ok(());
+            anyhow::bail!("Could not determine user config directory");
         };
+        self.save_to_path(&target_path)
+    }
 
+    /// Atomically writes this configuration as TOML to `target_path`.
+    fn save_to_path(&self, target_path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = target_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
         let data = toml::to_string_pretty(self)?;
-        fs::write(target_path, data)?;
+        utils::write_file_atomically(target_path, data.as_bytes())?;
         Ok(())
     }
 }
@@ -272,5 +304,99 @@ mod tests {
         assert_eq!(loaded.last_vice_address.as_deref(), Some("127.0.0.1:6510"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    fn make_temp_dir(name: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("r2000_cfg_{name}_{}_{id}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp config test dir");
+        dir
+    }
+
+    #[test]
+    fn test_minimal_toml_parses_with_open_last_project_default_true() {
+        let dir = make_temp_dir("minimal");
+        fs::write(dir.join("config.toml"), "theme = \"Nord\"\n")
+            .expect("write minimal config.toml");
+
+        let loaded = SystemConfig::load_from_dir(&dir);
+        assert_eq!(loaded.theme, "Nord");
+        assert!(loaded.open_last_project);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_corrupt_toml_backs_up_and_returns_defaults() {
+        let dir = make_temp_dir("corrupt");
+        fs::write(dir.join("config.toml"), "theme = [unclosed\n").expect("write corrupt toml");
+
+        let loaded = SystemConfig::load_from_dir(&dir);
+        assert_eq!(loaded.theme, "Dracula");
+        assert!(loaded.open_last_project);
+        assert!(dir.join("config.toml.bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_non_utf8_toml_backs_up_and_returns_defaults() {
+        let dir = make_temp_dir("non_utf8");
+        fs::write(dir.join("config.toml"), [0xFFu8, 0xFEu8]).expect("write non-utf8 toml");
+
+        let loaded = SystemConfig::load_from_dir(&dir);
+        assert_eq!(loaded.theme, "Dracula");
+        assert!(loaded.open_last_project);
+        assert!(dir.join("config.toml.bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_legacy_json_migrates_to_toml_and_removes_json() {
+        let dir = make_temp_dir("migrate");
+        let legacy = SystemConfig {
+            theme: "Monokai".to_string(),
+            open_last_project: false,
+            ..SystemConfig::default()
+        };
+        let json = serde_json::to_string_pretty(&legacy).expect("serialize legacy json");
+        fs::write(dir.join("config.json"), json).expect("write config.json");
+
+        let loaded = SystemConfig::load_from_dir(&dir);
+        assert_eq!(loaded.theme, "Monokai");
+        assert!(!loaded.open_last_project);
+        assert!(dir.join("config.toml").exists());
+        assert!(!dir.join("config.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_writes_atomically_with_no_leftover_tmp_files() {
+        let dir = make_temp_dir("atomic_save");
+        let target = dir.join("config.toml");
+        let config = SystemConfig {
+            config_path_override: Some(target.clone()),
+            theme: "Gruvbox".to_string(),
+            ..SystemConfig::default()
+        };
+
+        config.save().expect("save config atomically");
+        assert!(target.exists());
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read config test dir")
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "leftover .tmp files found after save: {entries:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

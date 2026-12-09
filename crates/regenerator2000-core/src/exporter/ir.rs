@@ -19,10 +19,10 @@ use crate::state::{
     Addr, AppState, Assembler, BlockType, DocumentSettings, ExternalSpace, ExternalXRefs,
     LabelType, Location, RegionId, RegionKind, ResolutionTarget, XRef,
 };
+use crate::utils;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt::{self, Display};
-use std::fs;
 use std::hash::BuildHasher;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -155,15 +155,19 @@ impl ExportBundle {
     /// Returns [`CoreError::Export`] with [`ExportError::Io`] if any disk write fails.
     pub fn write_to_disk(&self) -> Result<(), CoreError> {
         for sidecar in &self.sidecars {
-            fs::write(&sidecar.path, &sidecar.bytes).map_err(|source| ExportError::Io {
-                path: sidecar.path.clone(),
-                source,
+            utils::write_file_atomically(&sidecar.path, &sidecar.bytes).map_err(|source| {
+                ExportError::Io {
+                    path: sidecar.path.clone(),
+                    source,
+                }
             })?;
         }
-        fs::write(&self.primary_path, &self.primary_content).map_err(|source| ExportError::Io {
-            path: self.primary_path.clone(),
-            source,
-        })?;
+        utils::write_file_atomically(&self.primary_path, self.primary_content.as_bytes()).map_err(
+            |source| ExportError::Io {
+                path: self.primary_path.clone(),
+                source,
+            },
+        )?;
         Ok(())
     }
 }
@@ -1418,6 +1422,7 @@ mod tests {
     use crate::state::{EnumDefinition, Label, LabelKind, Location, SymbolicOffsetBase, XRefKind};
     use std::collections::BTreeMap;
     use std::env;
+    use std::fs;
     use std::process;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
