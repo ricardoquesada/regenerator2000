@@ -463,17 +463,16 @@ fn handle_jump_unexplored(ctx: &mut ActionContext<'_>, forward: bool) {
     } else {
         let mut i = current_offset - 1;
 
-        if block_types[i] == BlockType::Undefined {
-            while i > 0 && block_types[i - 1] == BlockType::Undefined {
+        if block_types.get(current_offset) == Some(&BlockType::Undefined) {
+            while block_types[i] == BlockType::Undefined {
+                if i == 0 {
+                    ctx.events.push(CoreEvent::StatusMessage(
+                        "No previous unexplored block".to_string(),
+                    ));
+                    return;
+                }
                 i -= 1;
             }
-            if i == 0 {
-                ctx.events.push(CoreEvent::StatusMessage(
-                    "No previous unexplored block".to_string(),
-                ));
-                return;
-            }
-            i -= 1;
         }
 
         loop {
@@ -3357,6 +3356,52 @@ mod tests {
                 "Found 'nop' (3/3, wrapped)".to_string()
             )),
             "expected Found 'nop' (3/3, wrapped), got: {events:?}"
+        );
+    }
+
+    #[test]
+    fn test_jump_prev_unexplored_from_code_immediately_after_undefined() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        // Bytes 0..4 are Undefined, bytes 4..8 are Code.
+        state.block_types = vec![
+            BlockType::Undefined,
+            BlockType::Undefined,
+            BlockType::Undefined,
+            BlockType::Undefined,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+            BlockType::Code,
+        ];
+        state.disassemble();
+
+        let code_idx = state
+            .disassembly
+            .iter()
+            .position(|l| l.file_offset == Some(4))
+            .expect("line at offset 4 should exist");
+
+        let handler = NavigationActionHandler::new();
+        let mut view = CoreViewState::new();
+        view.active_pane = ActivePane::Disassembly;
+        view.cursor_index = code_idx;
+        let mut events = Vec::new();
+        let mut ctx = ActionContext {
+            state: &mut state,
+            view: &mut view,
+            events: &mut events,
+        };
+
+        handler
+            .handle_action(&AppAction::JumpPrevUnexplored, &mut ctx)
+            .expect("JumpPrevUnexplored succeeds");
+        assert_eq!(
+            ctx.state.disassembly[ctx.view.cursor_index].file_offset,
+            Some(0),
+            "JumpPrevUnexplored from Code immediately after Undefined block must jump to start of Undefined block"
         );
     }
 }
