@@ -9,13 +9,123 @@
 use super::asm::render_asm_with_options;
 use super::ir::ExportOptions;
 use crate::state::{Addr, AppState, Assembler};
+use std::collections::hash_map::RandomState;
 use std::env;
 use std::fmt::{self, Display, Write as _};
 use std::fs;
-use std::io::ErrorKind;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ASSEMBLER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Exclusive temporary directory guard that deletes its directory tree on [`Drop`].
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        const MAX_ATTEMPTS: usize = 64;
+        let base = env::temp_dir();
+        let pid = process::id();
+
+        for _ in 0..MAX_ATTEMPTS {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let entropy = RandomState::new().build_hasher().finish();
+            let candidate = base.join(format!("{prefix}_{pid}_{seq}_{entropy:016x}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            ErrorKind::AlreadyExists,
+            "exhausted temporary directory name attempts",
+        ))
+    }
+
+    #[must_use]
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Runs `cmd` with piped `stdout`/`stderr`, enforcing `timeout` via background pipe draining
+/// and `try_wait()` polling, killing the child process if `timeout` elapses.
+fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stdout_handle {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.join();
+                    }
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        format!("process timed out after {}ms", timeout.as_millis()),
+                    ));
+                }
+                thread::sleep(
+                    Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
+                );
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 /// Result of a roundtrip verification for one cross-assembler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,36 +171,28 @@ impl Display for VerifyResult {
 /// 5. Deletes the temporary directory.
 #[must_use]
 pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult {
-    // Create a unique subdirectory per call to prevent parallel test collisions.
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique_id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!(
-        "regenerator2000_verify_{}_{}",
-        process::id(),
-        unique_id
-    ));
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return VerifyResult {
-            assembler,
-            success: false,
-            message: format!("Failed to create temp dir: {e}"),
-            diff_count: 0,
-            total_bytes: state.raw_data.len(),
-        };
-    }
+    // Create an exclusive temporary directory per call to prevent parallel test collisions.
+    let temp_dir = match TempDirGuard::create("regenerator2000_verify") {
+        Ok(dir) => dir,
+        Err(e) => {
+            return VerifyResult {
+                assembler,
+                success: false,
+                message: format!("Failed to create temp dir: {e}"),
+                diff_count: 0,
+                total_bytes: state.raw_data.len(),
+            };
+        }
+    };
+    let dir = temp_dir.path();
 
     let asm_stem = format!("verify_{}", assembler_file_suffix(assembler));
     let asm_file = dir.join(format!("{asm_stem}.asm"));
     let prg_file = dir.join(format!("{asm_stem}.prg"));
 
-    // Remove stale files from prior runs if present.
-    let _ = fs::remove_file(&asm_file);
-    let _ = fs::remove_file(&prg_file);
-
     // 1. Export ASM using ExportOptions::for_assembler without cloning AppState.
     let options = ExportOptions::for_assembler(state, &asm_file, assembler);
     if let Err(e) = render_asm_with_options(state, &asm_file, &options).write_to_disk() {
-        let _ = fs::remove_dir_all(&dir);
         return VerifyResult {
             assembler,
             success: false,
@@ -105,12 +207,11 @@ pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult 
         assembler,
         &asm_file,
         &prg_file,
-        &dir,
+        dir,
         state.settings.use_illegal_opcodes,
     );
     match assemble_result {
         Err(e) => {
-            let _ = fs::remove_dir_all(&dir);
             return VerifyResult {
                 assembler,
                 success: false,
@@ -127,7 +228,7 @@ pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult 
     }
 
     // 3. Compare the assembled PRG output against `state.origin` and `state.raw_data`.
-    let result = match fs::read(&prg_file) {
+    match fs::read(&prg_file) {
         Ok(assembled_bytes) => {
             compare_assembled_prg(state.origin(), &state.raw_data, &assembled_bytes, assembler)
         }
@@ -138,12 +239,7 @@ pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult 
             diff_count: 0,
             total_bytes: state.raw_data.len(),
         },
-    };
-
-    // 4. Delete the temporary directory.
-    let _ = fs::remove_dir_all(&dir);
-
-    result
+    }
 }
 
 /// Verifies roundtrip assembly for all four supported assemblers.
@@ -275,8 +371,8 @@ fn run_assembler(
             cmd.arg("-o")
                 .arg(prg_file)
                 .arg(asm_file)
-                .current_dir(work_dir)
-                .output()
+                .current_dir(work_dir);
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
         }
         Assembler::Acme => {
             let mut cmd = Command::new("acme");
@@ -288,8 +384,8 @@ fn run_assembler(
                 .arg("-o")
                 .arg(prg_file)
                 .arg(asm_file)
-                .current_dir(work_dir)
-                .output()
+                .current_dir(work_dir);
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
         }
         Assembler::Ca65 => {
             // cl65 runs both the ca65 assembler and the ld65 linker in one step.
@@ -329,22 +425,22 @@ SEGMENTS {
                     .arg(asm_file)
                     .arg("-o")
                     .arg(prg_file)
-                    .current_dir(work_dir)
-                    .output()
+                    .current_dir(work_dir);
+                run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
             })
         }
         Assembler::Kick => {
             // Resolve relative KICKASS_JAR paths before changing current_dir to work_dir.
             let raw_jar = env::var("KICKASS_JAR").unwrap_or_else(|_| "KickAss.jar".to_string());
             let jar_path = fs::canonicalize(&raw_jar).unwrap_or_else(|_| PathBuf::from(&raw_jar));
-            Command::new("java")
-                .arg("-jar")
+            let mut cmd = Command::new("java");
+            cmd.arg("-jar")
                 .arg(&jar_path)
                 .arg(asm_file)
                 .arg("-o")
                 .arg(prg_file)
-                .current_dir(work_dir)
-                .output()
+                .current_dir(work_dir);
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
         }
     };
 
@@ -927,6 +1023,37 @@ mod tests {
             res.success,
             "56 KB binary must verify under ca65: {}",
             res.message
+        );
+    }
+
+    #[test]
+    fn test_temp_dir_guard_creates_exclusive_dir_and_drops_cleanly() {
+        let guard = TempDirGuard::create("r2000_guard_test").expect("create temp dir guard");
+        let dir_path = guard.path().to_path_buf();
+        assert!(
+            dir_path.is_dir(),
+            "temp dir must exist while guard is alive"
+        );
+        fs::write(dir_path.join("probe.txt"), b"ok").expect("write file inside guarded dir");
+        drop(guard);
+        assert!(
+            !dir_path.exists(),
+            "temp dir must be removed when guard is dropped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_command_with_timeout_kills_hanging_child() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("2");
+        let started = Instant::now();
+        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(50))
+            .expect_err("sleep 2 should time out in 50ms");
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "timeout should kill child well before 2s elapsed"
         );
     }
 }
