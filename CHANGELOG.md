@@ -6,6 +6,72 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc2] - 2026-12-16
+
+### Features
+
+- **Modal Dialog Mouse Controls**: Add mouse clicks, scroll wheel support, and
+  outside-click close to `Settings`, `Import Context`, `Unpack`, `File Browser`,
+  `Complete Address`, `About`, and `Comment`. Add mouse controls to
+  `Manage Enums`, `Edit Enum`, `Add Variant`, `Scope`, `Address Region`,
+  `Label`, and `Symbolic Offset`. Close only the active popup or sub-dialog when
+  you click `[x]`.
+- **Target-Aware Unpacker**: Pass the active target machine to the unpacker in
+  TUI and MCP sessions instead of a fixed C64 profile. Cap MCP unpack calls at
+  100 million instructions. Ignore stale unpack results when you load another
+  file, start a new unpack, or keep unsaved edits.
+- **Enum Reference Sync**: Update or clear enum references across annotations
+  when you rename or delete a project enum, with undo support. Save a renamed
+  global enum to its new file before you delete the old file.
+- **Configuration & Export Safety**: Accept partial `config.toml` files, and
+  copy unreadable `config.toml` or legacy `config.json` files to backups before
+  reset. Write configuration files, ASM and HTML exports, and VICE label files
+  atomically.
+- **Security & Session Hardening**: Reject HTTP MCP requests with an `Origin`
+  header, expire idle MCP sessions after one hour, and stop active SSE streams
+  on shutdown. Reject project files whose uncompressed binary exceeds 16 MiB.
+  Strip control characters from filenames, status text, labels, and comments
+  before terminal display. Add 30-second timeouts and isolated temp directories
+  to assembler verification and `unp64` runs.
+
+### Fixes
+
+- **Scoped Assembly & HTML Exports**: Emit scoped local names for
+  mid-instruction labels inside scopes so branches assemble in 64tass, ca65, and
+  KickAssembler. Close and reopen 64tass text blocks at scope boundaries, and
+  assign unique names to unnamed ca65 scopes. Sanitize export filenames and
+  encode colons in HTML links.
+- **Unpacker Memory & Bounds**: Preserve loaded program bytes in screen RAM and
+  zero page during unpack setup. Prevent address wraparound on binaries that
+  reach `$FFFF`, and guard short slice reads.
+- **VICE Debugger, Snapshots, & Labels**: Apply a 5-second connection timeout to
+  the VICE monitor, and clear the red stop alert banner after about one second.
+  Detect `C64SC` snapshots from `x64sc` as C64 automatically, and parse 21-byte
+  VICE version headers. Validate imported VICE labels, skip invalid or duplicate
+  entries, and combine import with analysis in one undo step.
+- **Analysis, Navigation, & Undo**: Skip auto-analysis on block edits and
+  address exclusions when you disable auto-analysis. Run static analysis once
+  per batched flow disassembly, and skip re-analysis on undo and redo. Cap undo
+  history at 500 entries. Fix backward jumps to an unexplored block before a
+  code block, and prevent 16-bit address wraparound in `dis65` imports.
+- **Small-Terminal Layouts & List Clicks**: Clip `Bitmap`, `Sprites`, `Charset`,
+  and `Search` panes to their inner borders on small terminals. Keep `Settings`
+  rows above the footer. Keep list scroll positions across clicks in
+  `Apply Enum`, `Manage Enums`, and `Edit Enum`.
+
+### Performance
+
+- **Dialog & Large-Block Display**: Cache system config in `Document Settings`
+  across frames. Cache file checksum, entropy, and packer metadata once per
+  `Import Context` dialog. Query only the address range of each line for
+  mid-instruction labels in large blocks.
+
+### Documentation
+
+- **Guides & Screenshots**: Replace core view and theme screenshots in `docs/`
+  and update captions for the `v1.0.0-rc1` layout. Fix factual errors and broken
+  links across `README.md`, `ROADMAP.md`, MCP tool docs, and user guides.
+
 ## [1.0.0-rc1] - 2026-12-08
 
 ### Features
