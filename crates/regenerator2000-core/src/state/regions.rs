@@ -1659,12 +1659,12 @@ mod tests {
                 .is_none_or(|e| e.operand_offset.is_none())
         );
         state.undo_last_command();
-        assert!(
+        assert_eq!(
             state
                 .annotations
                 .get(Location::Offset(4))
-                .and_then(|e| e.target_region)
-                == Some(TargetSpace::Region(RegionId(1)))
+                .and_then(|e| e.target_region),
+            Some(TargetSpace::Region(RegionId(1)))
         );
 
         // (c) `false -> true` combined with resize migrates externals referenced by `new` bounds (not `old`).

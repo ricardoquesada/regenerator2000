@@ -115,7 +115,7 @@ impl Dis65Project {
                     && !e.is_relative
                     && (0..=0xFFFF).contains(&e.addr)
                     && e.length != Some(0)
-                    && !e.length.is_some_and(|l| l < -1)
+                    && e.length.is_none_or(|l| l >= -1)
                     && (raw_data_len == 0 || e.offset < raw_data_len)
             })
             .or_else(|| {
@@ -124,7 +124,7 @@ impl Dis65Project {
                         && !e.is_relative
                         && (0..=0xFFFF).contains(&e.addr)
                         && e.length != Some(0)
-                        && !e.length.is_some_and(|l| l < -1)
+                        && e.length.is_none_or(|l| l >= -1)
                 })
             })
             .map_or(Addr::ZERO, |e| {

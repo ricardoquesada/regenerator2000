@@ -2341,6 +2341,7 @@ mod load_file_tests {
     use super::super::project::{ProjectState, encode_raw_data_to_base64};
     use super::super::settings::DocumentSettings;
     use super::super::types::{Addr, HexdumpViewMode, System, XRef, XRefKind};
+    use crate::parser::cartridge::ImportProfile;
     use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::fs;
@@ -2606,7 +2607,7 @@ mod load_file_tests {
             blocks_view_cursor: None,
             enums: BTreeMap::new(),
             user_excluded_addresses: BTreeSet::new(),
-            import_profile: crate::parser::cartridge::ImportProfile::Standard,
+            import_profile: ImportProfile::Standard,
         };
         let dir = env::temp_dir();
         let proj_path = dir.join("test_clear_entry_and_xrefs.regen2000proj");
@@ -3249,18 +3250,19 @@ mod cartridge_import_tests {
     use super::super::types::{Addr, BlockType, CommentKind, LabelKind, System};
     use super::{EntryAnalysisMode, is_cartridge_import_batch};
 
-    use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
-
-    fn loc(state: &AppState, addr: u16) -> Location {
-        state.addr_to_location_fallback(Addr(addr))
-    }
     use crate::commands::Command;
-    use crate::parser::cartridge::{self, ImportProfile};
+    use crate::parser::cartridge::{self, A0CBM_MAGIC, ImportProfile};
     use crate::parser::crt::CartridgeView;
+    use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
+    use serde_json::Value;
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process;
+
+    fn loc(state: &AppState, addr: u16) -> Location {
+        state.addr_to_location_fallback(Addr(addr))
+    }
 
     fn fixture_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4265,7 +4267,7 @@ mod cartridge_import_tests {
         let mut vic_bin = vec![0xEA; 0x2000];
         vic_bin[0..2].copy_from_slice(&0xA009_u16.to_le_bytes());
         vic_bin[2..4].copy_from_slice(&0xB48D_u16.to_le_bytes());
-        vic_bin[4..9].copy_from_slice(crate::parser::cartridge::A0CBM_MAGIC);
+        vic_bin[4..9].copy_from_slice(A0CBM_MAGIC);
         let vic_bin_path = env::temp_dir().join(format!("test_vic20_a0cbm_{}.bin", process::id()));
         fs::write(&vic_bin_path, &vic_bin).expect("temp VIC-20 .bin should write");
         let vic_loaded = state
@@ -5318,7 +5320,7 @@ mod cartridge_import_tests {
         proj.save_project(ProjectSaveContext::default(), GlobalConfigUpdate::Skip)
             .expect("save v2 prelabel roundtrip");
         let saved_raw = fs::read_to_string(&proj_path).expect("read saved v2 project");
-        let saved_json: serde_json::Value =
+        let saved_json: Value =
             serde_json::from_str(&saved_raw).expect("parse saved v2 project JSON");
 
         let regions_json = saved_json["address_regions"]
@@ -5338,7 +5340,7 @@ mod cartridge_import_tests {
             "R1 user pre_label must serialize on region JSON"
         );
         assert!(
-            r2_json.get("pre_label").is_none_or(|v| v.is_null()),
+            r2_json.get("pre_label").is_none_or(Value::is_null),
             "R2 auto pre_label must NOT serialize as region pre_label: {r2_json:?}"
         );
         let labels_obj = saved_json["labels"]

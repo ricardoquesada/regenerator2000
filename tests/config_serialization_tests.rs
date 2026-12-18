@@ -118,8 +118,7 @@ fn config_path_override_is_not_serialized() {
 fn save_and_load_with_override_path() {
     let unique_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let dir = env::temp_dir().join(format!("r2000_config_test_{unique_id}"));
     let _ = fs::create_dir_all(&dir);
     let config_path = dir.join("test_config.toml");

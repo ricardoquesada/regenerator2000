@@ -283,7 +283,6 @@ impl SpritesView {
     /// Returns `None` if the position doesn't land on a sprite cell.
     #[must_use]
     fn hit_test_sprite_index(
-        &self,
         mouse_col: u16,
         mouse_row: u16,
         inner_area: Rect,
@@ -332,7 +331,7 @@ impl Widget for SpritesView {
                 WidgetResult::Handled
             }
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
-                let hit = self.hit_test_sprite_index(
+                let hit = Self::hit_test_sprite_index(
                     mouse.column,
                     mouse.row,
                     inner_area,
@@ -531,6 +530,7 @@ mod tests {
     fn test_sprites_view_header_length_by_column_mode() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
+        use ratatui::buffer::Cell;
 
         let mut app_state = AppState::new();
         app_state
@@ -553,7 +553,7 @@ mod tests {
                 .buffer()
                 .content()
                 .iter()
-                .map(ratatui::buffer::Cell::symbol)
+                .map(Cell::symbol)
                 .collect()
         };
 

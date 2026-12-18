@@ -151,11 +151,7 @@ impl Widget for FileInfoDialog {
         _ui_state: &mut UIState,
     ) -> WidgetResult {
         match key.code {
-            KeyCode::Enter
-            | KeyCode::Esc
-            | KeyCode::Char(' ')
-            | KeyCode::Char('q')
-            | KeyCode::Char('Q') => WidgetResult::Close,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ' | 'q' | 'Q') => WidgetResult::Close,
             _ => WidgetResult::Handled,
         }
     }

@@ -1,3 +1,5 @@
+//! Integration tests for assembly exporter label inclusion settings.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::exporter::render_asm;
 use regenerator2000_core::state::{

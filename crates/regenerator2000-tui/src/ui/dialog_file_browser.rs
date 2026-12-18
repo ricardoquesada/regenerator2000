@@ -864,8 +864,8 @@ impl Widget for FileBrowserDialog {
                 KeyCode::Enter => self.activate_selected_directory_item(app_state, ui_state),
                 _ => WidgetResult::Handled,
             },
-            FileBrowserFocus::Filename => match key.code {
-                KeyCode::Enter => {
+            FileBrowserFocus::Filename => {
+                if key.code == KeyCode::Enter {
                     let filename = self.textarea.lines().join("").trim().to_string();
                     if filename.is_empty() {
                         WidgetResult::Handled
@@ -884,12 +884,11 @@ impl Widget for FileBrowserDialog {
                             self.execute_save_or_export(app_state, ui_state)
                         }
                     }
-                }
-                _ => {
+                } else {
                     self.textarea.input(key);
                     WidgetResult::Handled
                 }
-            },
+            }
         }
     }
 

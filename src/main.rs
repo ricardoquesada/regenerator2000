@@ -221,13 +221,24 @@ fn parse_assembler_name(name: &str) -> Assembler {
 // ---------------------------------------------------------------------------
 
 /// Parsed data from a disk image (D64/D71/D81).
-type DiskImageData = (Vec<D64FileEntry>, Vec<u8>, PathBuf);
+struct DiskImageData {
+    files: Vec<D64FileEntry>,
+    data: Vec<u8>,
+    path: PathBuf,
+}
 
 /// Parsed data from a tape image (T64).
-type TapeImageData = (Vec<T64Entry>, Vec<u8>, PathBuf);
+struct TapeImageData {
+    files: Vec<T64Entry>,
+    data: Vec<u8>,
+    path: PathBuf,
+}
 
 /// Parsed data from a cartridge image (CRT or magic-verified PRG-headed cartridge).
-type CartImageData = (CartridgeLoadSource, PathBuf);
+struct CartImageData {
+    source: CartridgeLoadSource,
+    path: PathBuf,
+}
 
 /// Load and parse a D64/D71/D81 disk image. Returns `None` on error (with
 /// messages printed to stderr). In headless mode, errors cause `exit(1)`.
@@ -235,7 +246,7 @@ fn load_disk_image(file_str: &str, headless: bool) -> Option<DiskImageData> {
     let path = PathBuf::from(file_str);
     match fs::read(&path) {
         Ok(data) => match d64::parse_d64_directory(&data) {
-            Ok(files) => Some((files, data, path)),
+            Ok(files) => Some(DiskImageData { files, data, path }),
             Err(e) => {
                 eprintln!("Error parsing D64/D71/D81 file: {e}");
                 if headless {
@@ -259,7 +270,7 @@ fn load_tape_image(file_str: &str, headless: bool) -> Option<TapeImageData> {
     let path = PathBuf::from(file_str);
     match fs::read(&path) {
         Ok(data) => match t64::parse_t64_directory(&data) {
-            Ok(files) => Some((files, data, path)),
+            Ok(files) => Some(TapeImageData { files, data, path }),
             Err(e) => {
                 eprintln!("Error parsing T64 file: {e}");
                 if headless {
@@ -283,7 +294,7 @@ fn load_cart_image(file_str: &str, headless: bool) -> Option<CartImageData> {
     let path = PathBuf::from(file_str);
     match fs::read(&path) {
         Ok(data) => match crt::parse_crt_or_prg_cartridge(&data) {
-            Ok(source) => Some((source, path)),
+            Ok(source) => Some(CartImageData { source, path }),
             Err(e) => {
                 eprintln!("Error parsing CRT file: {e}");
                 if headless {
@@ -342,9 +353,8 @@ fn export_labels(app_state: &mut AppState, path_str: String, headless: bool, mcp
 }
 
 /// Export assembly source from `app_state` to a file.
-fn export_assembly(app_state: &AppState, path_str: String, headless: bool, mcp_server: bool) {
-    let path = PathBuf::from(path_str);
-    match exporter::export_asm(app_state, &path) {
+fn export_assembly(app_state: &AppState, path: &Path, headless: bool, mcp_server: bool) {
+    match exporter::export_asm(app_state, path) {
         Ok(()) => {
             if headless && !mcp_server {
                 println!("Assembly exported to {path:?}");
@@ -360,9 +370,8 @@ fn export_assembly(app_state: &AppState, path_str: String, headless: bool, mcp_s
 }
 
 /// Export HTML from `app_state` to a file.
-fn export_html(app_state: &AppState, path_str: String, headless: bool, mcp_server: bool) {
-    let path = PathBuf::from(path_str);
-    match exporter::export_html(app_state, &path) {
+fn export_html(app_state: &AppState, path: &Path, headless: bool, mcp_server: bool) {
+    match exporter::export_html(app_state, path) {
         Ok(()) => {
             if headless && !mcp_server {
                 println!("HTML exported to {path:?}");
@@ -382,7 +391,7 @@ fn export_html(app_state: &AppState, path_str: String, headless: bool, mcp_serve
 // ---------------------------------------------------------------------------
 
 /// Run roundtrip verification (export → assemble → diff) and exit.
-fn run_verify(app_state: &AppState) -> Result<()> {
+fn run_verify(app_state: &AppState) {
     println!("\nRoundtrip Export Verification");
     println!("=============================");
     let results = exporter::verify_all_assemblers(app_state);
@@ -408,7 +417,6 @@ fn run_verify(app_state: &AppState) -> Result<()> {
         eprintln!("\n✗ Some roundtrip verifications failed.");
         process::exit(1);
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -551,14 +559,14 @@ fn open_image_picker_dialog(
     tape_image_data: Option<TapeImageData>,
     cart_image_data: Option<CartImageData>,
 ) {
-    if let Some((files, disk_data, disk_path)) = disk_image_data {
-        let dialog = ContainerPickerDialog::new_d64(files, disk_data, disk_path);
+    if let Some(DiskImageData { files, data, path }) = disk_image_data {
+        let dialog = ContainerPickerDialog::new_d64(files, data, path);
         ui_state.active_dialog = Some(Box::new(dialog));
-    } else if let Some((files, tape_data, tape_path)) = tape_image_data {
-        let dialog = ContainerPickerDialog::new_t64(files, tape_data, tape_path);
+    } else if let Some(TapeImageData { files, data, path }) = tape_image_data {
+        let dialog = ContainerPickerDialog::new_t64(files, data, path);
         ui_state.active_dialog = Some(Box::new(dialog));
-    } else if let Some((cart_source, path)) = cart_image_data {
-        let load_result = match cart_source {
+    } else if let Some(CartImageData { source, path }) = cart_image_data {
+        let load_result = match source {
             CartridgeLoadSource::ViceCrt(crt_header) => {
                 let views = crt::build_cartridge_views(&crt_header);
                 // Multi-view cartridges open the bank picker; single-view cartridges load directly
@@ -786,7 +794,7 @@ impl<'version> ParsedVersion<'version> {
         match (self.pre_release, other.pre_release) {
             // Stable release outranks any pre-release of the same core version.
             (None, Some(_)) => true,
-            (None, None) | (Some(_), None) => false,
+            (_, None) => false,
             (Some(self_pre), Some(other_pre)) => compare_pre_release(self_pre, other_pre).is_gt(),
         }
     }
@@ -1025,17 +1033,18 @@ fn main() -> Result<()> {
 
     // 5. Export assembly
     if let Some(path_str) = export_asm_path {
-        export_assembly(&core.state, path_str, headless, mcp_server);
+        export_assembly(&core.state, Path::new(&path_str), headless, mcp_server);
     }
 
-    // 6 Export HTML
+    // 6. Export HTML
     if let Some(path_str) = export_html_path {
-        export_html(&core.state, path_str, headless, mcp_server);
+        export_html(&core.state, Path::new(&path_str), headless, mcp_server);
     }
 
     // 7. Verify roundtrip (export → assemble → diff)
     if verify {
-        return run_verify(&core.state);
+        run_verify(&core.state);
+        return Ok(());
     }
 
     // Headless without MCP — nothing more to do
@@ -1209,7 +1218,10 @@ mod tests {
             &mut core,
             None,
             None,
-            Some((frogger_source, frogger_path)),
+            Some(CartImageData {
+                source: frogger_source,
+                path: frogger_path,
+            }),
         );
 
         assert_eq!(core.state.origin(), Addr(0x8000));
@@ -1294,10 +1306,10 @@ mod tests {
             &mut core,
             None,
             None,
-            Some((
-                CartridgeLoadSource::ViceCrt(easyflash_header),
-                PathBuf::from("easyflash.crt"),
-            )),
+            Some(CartImageData {
+                source: CartridgeLoadSource::ViceCrt(easyflash_header),
+                path: PathBuf::from("easyflash.crt"),
+            }),
         );
 
         let dialog = ui_state
@@ -1327,7 +1339,10 @@ mod tests {
         let omega_str = omega_path.to_str().expect("UTF-8 fixture path");
         let cart_data = load_cart_image(omega_str, false)
             .expect("PRG-headed VIC-20 CRT must load via load_cart_image");
-        assert!(matches!(cart_data.0, CartridgeLoadSource::PrgCartridge(_)));
+        assert!(matches!(
+            cart_data.source,
+            CartridgeLoadSource::PrgCartridge(_)
+        ));
 
         let mut core = Core::new();
         core.state.system_config.config_path_override =

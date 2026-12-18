@@ -1,3 +1,5 @@
+//! Build script emitting Git metadata via `vergen-gitcl`.
+
 use anyhow::Result;
 use vergen_gitcl::{Emitter, GitclBuilder};
 

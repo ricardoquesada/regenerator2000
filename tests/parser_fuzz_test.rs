@@ -60,7 +60,7 @@ fn test_crt_header_len_huge() {
     let mut data = vec![0u8; 0x50];
     data[0..16].copy_from_slice(b"C64 CARTRIDGE   ");
     // header_len > file size → no CHIP packets found
-    data[0x10..0x14].copy_from_slice(&0xFFFFFFFFu32.to_be_bytes());
+    data[0x10..0x14].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     assert!(crt::parse_crt_chips(&data).is_err());
 }
 

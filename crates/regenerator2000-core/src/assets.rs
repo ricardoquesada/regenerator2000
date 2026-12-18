@@ -186,7 +186,9 @@ pub fn dump_system_config_files(dest_dir: &Path) -> Result<()> {
 #[must_use]
 fn is_system_config_file(filename: &str) -> bool {
     (filename.starts_with("system-") || filename.starts_with("platform-"))
-        && (filename.ends_with(".toml") || filename.ends_with(".json"))
+        && Path::new(filename)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml") || ext.eq_ignore_ascii_case("json"))
 }
 
 fn get_available_systems_with_config_dir(config_dir: Option<&Path>) -> Vec<String> {
@@ -412,7 +414,12 @@ pub fn load_builtin_enums() -> BTreeMap<String, EnumDefinition> {
         let Some(filename) = file.path().file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !filename.starts_with("enum-") || !filename.ends_with(".toml") {
+        if !filename.starts_with("enum-")
+            || !file
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
             continue;
         }
         let Some(content) = file.contents_utf8() else {
@@ -445,7 +452,11 @@ pub fn load_global_enums(dir: &Path) -> BTreeMap<String, EnumDefinition> {
         let Some(filename) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !filename.starts_with("enum-") || !filename.ends_with(".toml") {
+        if !filename.starts_with("enum-")
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
             continue;
         }
         match fs::read_to_string(&path) {
@@ -599,8 +610,7 @@ mod tests {
     fn test_user_config_dir_overrides_builtin() {
         let test_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.subsec_nanos());
         let config_dir = env::temp_dir().join(format!("r2000_test_assets_{test_id}"));
         fs::create_dir_all(&config_dir).expect("temp config directory should be created");
 
@@ -653,8 +663,7 @@ mod tests {
     fn test_legacy_json_backward_compatibility() {
         let test_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.subsec_nanos());
         let config_dir = env::temp_dir().join(format!("r2000_test_json_compat_{test_id}"));
         fs::create_dir_all(&config_dir).expect("temp config directory should be created");
 

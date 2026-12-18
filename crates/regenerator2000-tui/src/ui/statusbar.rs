@@ -651,7 +651,7 @@ mod tests {
         app_state
             .load_binary(Addr(0x1000), vec![0xEA, 0x60])
             .expect("load fixture");
-        app_state.file_path = Some(std::path::PathBuf::from("/tmp/evil\x1b[31m.prg"));
+        app_state.file_path = Some(PathBuf::from("/tmp/evil\x1b[31m.prg"));
         let mut ui_state = UIState::new(Theme::default());
         ui_state.set_status_message("ok\x1b]2;pwn\x07done");
 

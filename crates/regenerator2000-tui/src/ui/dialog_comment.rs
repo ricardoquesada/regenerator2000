@@ -51,14 +51,14 @@ impl CommentDialog {
         let mut textarea = if let Some(comment) = current_comment {
             let mut t = TextArea::from(comment.lines());
             if comment.is_empty() {
-                Self::create_default_textarea(&comment_type)
+                Self::create_default_textarea(comment_type)
             } else {
                 t.move_cursor(CursorMove::Bottom);
                 t.move_cursor(CursorMove::End);
                 t
             }
         } else {
-            Self::create_default_textarea(&comment_type)
+            Self::create_default_textarea(comment_type)
         };
         textarea.set_cursor_style(Style::default().add_modifier(Modifier::REVERSED));
         textarea.set_cursor_line_style(Style::default());
@@ -72,10 +72,9 @@ impl CommentDialog {
         }
     }
 
-    fn create_default_textarea(comment_type: &CommentType) -> TextArea<'static> {
+    fn create_default_textarea(comment_type: CommentType) -> TextArea<'static> {
         match comment_type {
-            CommentType::Line => TextArea::default(),
-            CommentType::Side => TextArea::default(),
+            CommentType::Line | CommentType::Side => TextArea::default(),
         }
     }
 

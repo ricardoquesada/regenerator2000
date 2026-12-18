@@ -1,3 +1,5 @@
+//! Integration tests for MCP tools that inspect active TUI selections.
+
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]

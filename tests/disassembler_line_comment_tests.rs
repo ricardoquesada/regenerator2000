@@ -1,3 +1,5 @@
+//! Integration tests for full-line user comment rendering in the disassembler.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{

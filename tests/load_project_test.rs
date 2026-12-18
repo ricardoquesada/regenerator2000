@@ -1,3 +1,5 @@
+//! Integration tests for loading `.regen2000proj` files and regenerating analysis state.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

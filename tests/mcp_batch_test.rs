@@ -1,3 +1,5 @@
+//! Integration tests for the `r2000_batch_execute` MCP tool.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

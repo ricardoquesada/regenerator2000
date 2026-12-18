@@ -249,6 +249,7 @@ pub async fn serve_listener_with_shutdown(
 mod tests {
     use super::*;
     use rmcp::model::{ClientCapabilities, DiscoverResult, ProtocolVersion};
+    use tokio::net::TcpStream;
     use tokio::sync::mpsc;
 
     fn dummy_ops() -> RegeneratorOps {
@@ -324,19 +325,19 @@ mod tests {
         assert_eq!(accepted.tools_list_changed, Some(true));
     }
 
-    async fn send_raw_bytes(stream: &tokio::net::TcpStream, bytes: &[u8]) {
+    async fn send_raw_bytes(stream: &TcpStream, bytes: &[u8]) {
         let mut written = 0;
         while written < bytes.len() {
             stream.writable().await.expect("socket writable");
             match stream.try_write(&bytes[written..]) {
                 Ok(n) => written += n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => panic!("write failed: {e}"),
             }
         }
     }
 
-    async fn read_http_head(stream: &tokio::net::TcpStream) -> String {
+    async fn read_http_head(stream: &TcpStream) -> String {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         loop {
@@ -347,7 +348,7 @@ mod tests {
             match stream.try_read(&mut tmp) {
                 Ok(0) => return String::from_utf8_lossy(&buf).into_owned(),
                 Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => panic!("read failed: {e}"),
             }
         }
@@ -366,7 +367,7 @@ mod tests {
             serve_listener_with_shutdown(listener, req_tx, shutdown_rx).await
         });
 
-        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect to test server");
         let body = r#"{"jsonrpc":"2.0","method":"initialize","params":{},"id":1}"#;
@@ -422,7 +423,7 @@ mod tests {
         });
 
         // 1. Send valid `initialize` POST without Origin header.
-        let init_stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let init_stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect for initialize");
         let init_body = serde_json::json!({
@@ -467,7 +468,7 @@ mod tests {
         drop(init_stream);
 
         // 2. Open GET /mcp SSE stream and keep it open across shutdown.
-        let sse_stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let sse_stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect for SSE stream");
         let sse_req = format!(

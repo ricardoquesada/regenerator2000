@@ -99,8 +99,7 @@ fn manifest_cell(observation: &Observation) -> String {
     let case = &observation.case;
     let expected_fail = case
         .expected_fail
-        .map(|reason| format!(", expected_fail {reason}"))
-        .unwrap_or_default();
+        .map_or_default(|reason| format!(", expected_fail {reason}"));
     if let Some(group) = &case.group {
         return format!("ground truth `{group}`{expected_fail}");
     }
@@ -232,8 +231,7 @@ fn action_items(observation: &Observation) -> Vec<String> {
             .accepted_divergence
             .as_ref()
             .and_then(|exception| exception.note.as_deref())
-            .map(|note| format!(": {note}"))
-            .unwrap_or_default();
+            .map_or_default(|note| format!(": {note}"));
         items.push(format!(
             "- `{}`: expected_fail `{reason}`; resolve it, then remove the marker{hypothesis}",
             case.file

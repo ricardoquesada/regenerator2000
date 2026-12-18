@@ -133,8 +133,8 @@ impl FieldSet {
             ));
         }
         sorted.sort_unstable();
-        if let Some(pair) = sorted.windows(2).find(|pair| pair[0] == pair[1]) {
-            return Err(format!("`fields` lists `{}` more than once", pair[0]));
+        if let Some(&[duplicate, _]) = sorted.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(format!("`fields` lists `{duplicate}` more than once"));
         }
         Ok(Self(sorted))
     }

@@ -301,7 +301,7 @@ impl Widget for SettingsDialog {
                     } else {
                         Style::default().bg(theme.menu_bg).fg(theme.menu_fg)
                     };
-                    ListItem::new(t.to_string()).style(style)
+                    ListItem::new(t.as_str()).style(style)
                 })
                 .collect();
 

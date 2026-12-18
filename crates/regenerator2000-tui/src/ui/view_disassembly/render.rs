@@ -34,7 +34,7 @@ use crate::ui::widget;
 use crate::ui_state::{ActivePane, UIState};
 use regenerator2000_core::disassembler;
 use std::borrow::Cow;
-use std::cmp;
+use std::cmp::{self, Ordering};
 
 /// Projected control-flow arrow overlapping the currently visible disassembly viewport.
 #[derive(Clone, Copy)]
@@ -95,17 +95,17 @@ struct ScopeBounds {
 ///
 /// Groups immutable per-row references and geometry values so rendering helpers stay below the
 /// Clippy parameter limit.
-struct RowRenderContext<'a> {
+struct RowRenderContext<'render> {
     /// Read-only application state.
-    app_state: &'a AppState,
+    app_state: &'render AppState,
     /// Read-only UI state (theme, active pane, cursor).
-    ui_state: &'a UIState,
+    ui_state: &'render UIState,
     /// Static assembler formatter for the active [`AppState::settings`].
-    formatter: &'a dyn Formatter,
+    formatter: &'render dyn Formatter,
     /// Control-flow arrows overlapping the current viewport.
-    active_arrows: &'a [ArrowInfo],
+    active_arrows: &'render [ArrowInfo],
     /// Current [`DisassemblyLine`] being rendered.
-    line: &'a DisassemblyLine,
+    line: &'render DisassemblyLine,
     /// Index of `line` in `app_state.disassembly`.
     current_inst: usize,
     /// Character width of the control-flow arrow gutter (`max_arrow_columns * 2 + 1`).
@@ -761,12 +761,10 @@ fn build_scope_gutter_span(
     // - `idx == prefix_parts_count`: render `"┌─"` (opens the scope on the `OwnLine` label or opcode).
     // - `idx > prefix_parts_count`: render `"│ "` (continues the scope down to the opcode row).
     let current_scope_char = if scope.is_scope_start {
-        if idx < prefix_parts_count {
-            "  "
-        } else if idx == prefix_parts_count {
-            "┌─"
-        } else {
-            "│ "
+        match idx.cmp(&prefix_parts_count) {
+            Ordering::Less => "  ",
+            Ordering::Equal => "┌─",
+            Ordering::Greater => "│ ",
         }
     } else if scope.is_scope_end {
         if idx == part_count.saturating_sub(1) {
@@ -978,7 +976,7 @@ fn compute_instruction_gutter(ctx: &RowRenderContext<'_>) -> (&'static str, Styl
         "     "
     };
 
-    let gutter_style = if (is_pc && has_breakpoint) || has_breakpoint {
+    let gutter_style = if has_breakpoint {
         ctx.base_style
             .fg(ctx.ui_state.theme.error_fg)
             .add_modifier(Modifier::BOLD)

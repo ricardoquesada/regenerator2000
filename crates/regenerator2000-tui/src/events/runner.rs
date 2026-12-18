@@ -788,8 +788,8 @@ mod tests {
     use crate::ui::dialog_jump_to_operand::JumpToOperandDialog;
     use crate::ui::dialog_keyboard_shortcut::ShortcutsDialog;
     use crossterm::event::KeyModifiers;
-    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::{Frame, Terminal};
     use regenerator2000_core::state::types::OperandJumpTarget;
     use regenerator2000_core::state::{
         Addr, Assembler, BlockType, Label, LabelKind, LabelType, Location,
@@ -935,14 +935,7 @@ mod tests {
             mouse_result: Option<WidgetResult>,
         }
         impl Widget for DummyDialog {
-            fn render(
-                &self,
-                _f: &mut ratatui::Frame,
-                _area: Rect,
-                _app: &AppState,
-                _ui: &mut UIState,
-            ) {
-            }
+            fn render(&self, _f: &mut Frame, _area: Rect, _app: &AppState, _ui: &mut UIState) {}
             fn handle_input(
                 &mut self,
                 _key: KeyEvent,
@@ -1763,7 +1756,7 @@ mod tests {
         );
     }
 
-    fn recv_vice_event(receiver: &mpsc::Receiver<AppEvent>) -> (ViceConnectionId, ViceEvent) {
+    fn recv_vice_event(receiver: &Receiver<AppEvent>) -> (ViceConnectionId, ViceEvent) {
         match receiver
             .recv_timeout(Duration::from_secs(2))
             .expect("receive VICE event before timeout")

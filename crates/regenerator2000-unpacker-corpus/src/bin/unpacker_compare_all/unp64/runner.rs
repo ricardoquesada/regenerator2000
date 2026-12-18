@@ -274,8 +274,7 @@ impl Unp64 {
         let base_dir = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(env::temp_dir);
+            .map_or_else(env::temp_dir, Path::to_path_buf);
         let temp_dir = TempOutputDir::create(&base_dir).map_err(|error| Unp64Error::Io {
             path: base_dir.clone(),
             message: error.to_string(),
@@ -346,29 +345,25 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait()? {
-            Some(status) => break status,
-            None => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(handle) = stdout_handle {
-                        let _ = handle.join();
-                    }
-                    if let Some(handle) = stderr_handle {
-                        let _ = handle.join();
-                    }
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!("process timed out after {}ms", timeout.as_millis()),
-                    ));
-                }
-                thread::sleep(
-                    Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
-                );
-            }
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(handle) = stdout_handle {
+                let _ = handle.join();
+            }
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("process timed out after {}ms", timeout.as_millis()),
+            ));
+        }
+        thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(now)));
     };
 
     let stdout = stdout_handle
@@ -412,7 +407,7 @@ impl TempOutputDir {
             let candidate = base_dir.join(format!("{TMP_PREFIX}_{pid}_{seq}_{entropy:016x}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         }

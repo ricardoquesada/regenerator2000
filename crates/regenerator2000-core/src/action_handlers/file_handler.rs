@@ -126,7 +126,7 @@ impl DomainActionHandler for FileActionHandler {
             AppAction::ExportAsm => {
                 if let Some(path) = ctx.state.export_asm_path.clone() {
                     match exporter::export_asm(ctx.state, &path) {
-                        Ok(_) => {
+                        Ok(()) => {
                             let filename = path.file_name().unwrap_or_default().to_string_lossy();
                             ctx.events
                                 .push(CoreEvent::StatusMessage(format!("Exported: {filename}")));
@@ -149,7 +149,7 @@ impl DomainActionHandler for FileActionHandler {
                 if let Some(mut path) = ctx.state.export_html_path.clone() {
                     path.set_extension("html");
                     match exporter::export_html(ctx.state, &path) {
-                        Ok(_) => {
+                        Ok(()) => {
                             let filename = path.file_name().unwrap_or_default().to_string_lossy();
                             ctx.events
                                 .push(CoreEvent::StatusMessage(format!("Exported: {filename}")));

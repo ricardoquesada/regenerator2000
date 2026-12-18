@@ -1,3 +1,5 @@
+//! Integration tests for saving and restoring view cursor state across project loads.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

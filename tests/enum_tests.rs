@@ -1,3 +1,5 @@
+//! Integration tests for enum definitions, formatting, and project persistence.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::commands::Command;
 use regenerator2000_core::disassembler::Disassembler;

@@ -180,6 +180,7 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell;
 
     #[test]
     fn test_minimap_239_bytes_in_120_columns_covers_all_bytes_and_renders_last_cursor() {
@@ -354,7 +355,7 @@ mod tests {
             .expect("draw minimap");
         let buf = terminal.backend().buffer();
         let row: String = (0..64)
-            .map(|x| buf.cell((x, 0)).map_or("", |c| c.symbol()))
+            .map(|x| buf.cell((x, 0)).map_or("", Cell::symbol))
             .collect();
         assert!(row.contains('▓'), "expected relocated marker in '{row}'");
         assert!(
@@ -362,7 +363,7 @@ mod tests {
             "expected non-addressable marker in '{row}'"
         );
         assert!(
-            matches!(buf.cell((32, 0)).map(|c| c.symbol()), Some("▏" | "│" | "▕")),
+            matches!(buf.cell((32, 0)).map(Cell::symbol), Some("▏" | "│" | "▕")),
             "expected cursor tick at R2 file offset column 32, got row: '{row}'"
         );
 
@@ -405,14 +406,14 @@ mod tests {
         let banner_buf = terminal.backend().buffer();
         assert!(
             matches!(
-                banner_buf.cell((32, 0)).map(|c| c.symbol()),
+                banner_buf.cell((32, 0)).map(Cell::symbol),
                 Some("▏" | "│" | "▕")
             ),
             "expected cursor tick at col 32 on R2 banner"
         );
         assert!(
             !matches!(
-                banner_buf.cell((0, 0)).map(|c| c.symbol()),
+                banner_buf.cell((0, 0)).map(Cell::symbol),
                 Some("▏" | "│" | "▕")
             ),
             "col 0 must not flash cursor tick on R2 banner"

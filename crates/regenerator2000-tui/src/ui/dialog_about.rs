@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui_image::{FilterType, Resize, StatefulImage};
 use std::cell::{Cell, RefCell};
-use std::sync::mpsc;
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ const C64_HEADER: &str =
 /// Modal "About" dialog displaying the application logo, version info, and credits.
 pub struct AboutDialog {
     /// Sends `AppEvent::Tick` to drive animation re-renders.
-    event_tx: mpsc::Sender<AppEvent>,
+    event_tx: Sender<AppEvent>,
     /// Tracks left-click count on the logo area.
     logo_click_count: u8,
     /// Set to `Some(instant)` when the easter egg is activated.
@@ -104,7 +104,7 @@ impl AboutDialog {
     /// Creates a new [`AboutDialog`] and re-arms the cached logo protocol for transmission while
     /// preserving its bounded Kitty double-buffer ID pair.
     #[must_use]
-    pub fn new(ui_state: &mut UIState, event_tx: mpsc::Sender<AppEvent>) -> Self {
+    pub fn new(ui_state: &mut UIState, event_tx: Sender<AppEvent>) -> Self {
         rebuild_logo_protocol(ui_state);
         Self {
             event_tx,
@@ -390,6 +390,7 @@ mod tests {
     use ratatui::buffer::Cell;
     use ratatui_image::FontSize;
     use ratatui_image::picker::ProtocolType;
+    use std::sync::mpsc;
 
     fn about_dialog_chunks(area: Rect, theme: &Theme) -> Vec<Rect> {
         let popup_width = area.width * 60 / 100;

@@ -1,3 +1,5 @@
+//! Integration tests for bookmark commands and project persistence.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

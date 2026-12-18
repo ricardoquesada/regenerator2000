@@ -2464,7 +2464,7 @@ impl AppState {
             };
         }
 
-        let is_code_memory_site = site_loc.and_then(|l| l.offset()).is_some_and(|pc| {
+        let is_code_memory_site = site_loc.and_then(Location::offset).is_some_and(|pc| {
             if self.block_types.get(pc) != Some(&BlockType::Code) {
                 return false;
             }

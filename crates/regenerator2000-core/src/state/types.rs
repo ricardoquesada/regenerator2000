@@ -672,7 +672,7 @@ impl From<Addr> for usize {
 
 impl From<Addr> for i32 {
     fn from(addr: Addr) -> i32 {
-        addr.0 as i32
+        i32::from(addr.0)
     }
 }
 

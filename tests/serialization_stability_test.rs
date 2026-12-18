@@ -1,3 +1,5 @@
+//! Integration tests ensuring deterministic `.regen2000proj` JSON serialization.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

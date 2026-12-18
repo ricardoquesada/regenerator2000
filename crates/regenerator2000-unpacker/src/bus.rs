@@ -119,7 +119,7 @@ impl C64Bus {
     #[inline(always)]
     pub(crate) fn sync_c64_banking(&mut self) {
         if self.is_c64 {
-            let bank = get_c64_bank(&self.mem);
+            let bank = c64_bank(&self.mem);
             let basic = (bank & 0x03) == 0x03;
             let kernal = (bank & 0x02) != 0;
             let d000 = (bank & 0x03) != 0;
@@ -193,7 +193,7 @@ impl C64Bus {
     #[cold]
     #[inline(never)]
     fn get_byte_c64_high(&mut self, addr: u16) -> u8 {
-        let bank = get_c64_bank(&self.mem);
+        let bank = c64_bank(&self.mem);
         let a = addr as usize;
         if addr < 0xC000 {
             if (bank & 0x03) == 0x03
@@ -324,7 +324,7 @@ impl Bus for C64Bus {
 /// from the 6510 data direction register (`$0000`) and processor port (`$0001`).
 /// Input bits (`DDR == 0`) float high to `1` via internal pull-ups.
 #[must_use]
-pub(crate) fn get_c64_bank(mem: &[u8]) -> u8 {
+pub(crate) fn c64_bank(mem: &[u8]) -> u8 {
     if mem.len() < 2 {
         return 0x37;
     }
@@ -335,7 +335,7 @@ pub(crate) fn get_c64_bank(mem: &[u8]) -> u8 {
 #[must_use]
 pub(crate) fn is_basic_rom_mapped(mem: &[u8], system: TargetMachine) -> bool {
     if system.is_c64() {
-        let bank = get_c64_bank(mem);
+        let bank = c64_bank(mem);
         (bank & 0x01) != 0 && (bank & 0x02) != 0
     } else {
         true
@@ -346,7 +346,7 @@ pub(crate) fn is_basic_rom_mapped(mem: &[u8], system: TargetMachine) -> bool {
 #[must_use]
 pub(crate) fn is_kernal_rom_mapped(mem: &[u8], system: TargetMachine) -> bool {
     if system.is_c64() {
-        let bank = get_c64_bank(mem);
+        let bank = c64_bank(mem);
         (bank & 0x02) != 0
     } else {
         true
@@ -357,7 +357,7 @@ pub(crate) fn is_kernal_rom_mapped(mem: &[u8], system: TargetMachine) -> bool {
 #[must_use]
 pub(crate) fn is_io_mapped(mem: &[u8], system: TargetMachine) -> bool {
     if system.is_c64() {
-        let bank = get_c64_bank(mem);
+        let bank = c64_bank(mem);
         (bank & 0x04) != 0 && ((bank & 0x01) != 0 || (bank & 0x02) != 0)
     } else {
         false

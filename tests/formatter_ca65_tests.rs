@@ -1,3 +1,5 @@
+//! Integration tests for the `ca65` assembler formatter.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::disassembler::formatter::{FileDirective, Formatter, TextFragment};

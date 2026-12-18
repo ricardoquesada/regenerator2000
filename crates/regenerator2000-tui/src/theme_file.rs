@@ -505,7 +505,12 @@ fn load_builtin_themes() -> Vec<Theme> {
         let Some(filename) = file.path().file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !filename.starts_with("theme-") || !filename.ends_with(".toml") {
+        if !filename.starts_with("theme-")
+            || !file
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
             continue;
         }
         let Some(content) = file.contents_utf8() else {
@@ -586,7 +591,12 @@ pub(crate) fn builtin_theme_by_name(name: &str) -> Theme {
             let Some(filename) = file.path().file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !filename.starts_with("theme-") || !filename.ends_with(".toml") {
+            if !filename.starts_with("theme-")
+                || !file
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            {
                 continue;
             }
             let Some(content) = file.contents_utf8() else {
@@ -717,7 +727,11 @@ fn load_custom_themes_from_dir(dir: &Path) -> Vec<Theme> {
         let Some(filename) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !filename.starts_with("theme-") || !filename.ends_with(".toml") {
+        if !filename.starts_with("theme-")
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
             continue;
         }
         match fs::read_to_string(&path) {
@@ -952,8 +966,7 @@ background = "#112233"
             "r2000_theme_test_{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.subsec_nanos())
         ));
 
         dump_theme_files(&dir).expect("dumping built-in theme files should succeed");

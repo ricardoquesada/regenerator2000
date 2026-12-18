@@ -5,7 +5,7 @@ use crate::error::ViceError;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ pub enum ViceEvent {
 pub struct ViceClient {
     connection_id: ViceConnectionId,
     cmd_tx: Sender<ViceMessage>,
-    event_rx: Option<mpsc::Receiver<ViceEvent>>,
+    event_rx: Option<Receiver<ViceEvent>>,
 }
 
 impl ViceClient {
@@ -165,13 +165,13 @@ impl ViceClient {
     }
 
     /// Stores the [`ViceEvent`] channel receiver inside this client so headless callers keep the reader channel open.
-    pub fn set_event_receiver(&mut self, rx: mpsc::Receiver<ViceEvent>) {
+    pub fn set_event_receiver(&mut self, rx: Receiver<ViceEvent>) {
         self.event_rx = Some(rx);
     }
 
     /// Returns a reference to the owned [`ViceEvent`] channel receiver, if set.
     #[must_use]
-    pub fn event_receiver(&self) -> Option<&mpsc::Receiver<ViceEvent>> {
+    pub fn event_receiver(&self) -> Option<&Receiver<ViceEvent>> {
         self.event_rx.as_ref()
     }
 

@@ -745,10 +745,7 @@ impl AppState {
         match label_update {
             ScopeLabelUpdate::Unchanged => {
                 if new_start != old_start
-                    && !self
-                        .labels
-                        .get(&new_start_loc)
-                        .is_some_and(|v| !v.is_empty())
+                    && self.labels.get(&new_start_loc).is_none_or(Vec::is_empty)
                 {
                     let default_name = self.default_scope_label_name(new_start, start_addr);
                     let cmd_label = self.create_set_user_label_command_at(
@@ -1405,8 +1402,7 @@ impl AppState {
 
         let inherited_type = new_label_vec
             .first()
-            .map(|l| l.label_type)
-            .unwrap_or(LabelType::UserDefined);
+            .map_or(LabelType::UserDefined, |l| l.label_type);
 
         let new_label_entry = Label {
             name: label_name.to_string(),

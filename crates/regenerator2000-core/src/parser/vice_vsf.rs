@@ -130,7 +130,9 @@ pub fn parse_vsf(data: &[u8]) -> Result<VsfData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::iter;
+    use std::path::Path;
 
     fn make_vsf_header(machine: &[u8]) -> Vec<u8> {
         let mut data = Vec::new();
@@ -205,9 +207,9 @@ mod tests {
 
     #[test]
     fn test_parse_vsf_c64_frogger_snapshot() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let vsf_path = manifest_dir.join("../../tests/6502/c64_frogger.vsf");
-        let data = std::fs::read(&vsf_path).expect("read tests/6502/c64_frogger.vsf");
+        let data = fs::read(&vsf_path).expect("read tests/6502/c64_frogger.vsf");
         let vsf = parse_vsf(&data).expect("c64_frogger.vsf must parse");
         assert_eq!(vsf.machine_name, "C64SC");
         assert_eq!(vsf.memory.len(), C64_RAM_SIZE);

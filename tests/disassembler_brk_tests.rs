@@ -1,3 +1,5 @@
+//! Integration tests for `BRK` single-byte and signature-byte disassembly formatting.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{

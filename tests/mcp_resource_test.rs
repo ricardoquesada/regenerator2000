@@ -1,7 +1,9 @@
+//! Integration tests for MCP resource endpoints and binary info queries.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
-    use base64::prelude::*;
+    use base64::prelude::{BASE64_STANDARD, Engine};
     use regenerator2000_core::mcp::handler::handle_request;
     use regenerator2000_core::mcp::types::McpRequest;
     use regenerator2000_core::state::{Addr, AppState, BlockType};

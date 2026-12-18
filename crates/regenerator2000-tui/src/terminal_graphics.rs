@@ -902,7 +902,7 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
     use crate::ui_state::UIState;
-    use image::ImageBuffer;
+    use image::{ImageBuffer, RgbaImage};
     use ratatui::buffer::Buffer;
     use ratatui::widgets::StatefulWidget;
     use ratatui_image::{CropOptions, FilterType, StatefulImage};
@@ -1376,7 +1376,7 @@ mod tests {
         assert_eq!(decode_base64(&encoded), all_bytes);
     }
 
-    fn decode_iterm2_png(sym: &str, width: u16, height: u16) -> image::RgbaImage {
+    fn decode_iterm2_png(sym: &str, width: u16, height: u16) -> RgbaImage {
         let header = format!(";width={width};height={height};");
         let after_header = sym
             .split(&header)

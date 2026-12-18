@@ -1,3 +1,5 @@
+//! Integration tests for the `KickAssembler` formatter.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::disassembler::formatter::TextFragment;

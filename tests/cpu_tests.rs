@@ -1,3 +1,5 @@
+//! Integration tests verifying completeness and encoding of the MOS 6502 opcode table.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::cpu::{self, AddressingMode, Opcode};
 use std::collections::{HashMap, HashSet};

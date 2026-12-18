@@ -1,3 +1,5 @@
+//! Integration tests for predefined system comments in disassembly output.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{

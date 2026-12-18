@@ -1,3 +1,5 @@
+//! Integration tests for collapsed block rendering in the disassembler.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{Addr, AnnotationManager, BlockType, DocumentSettings};

@@ -1100,7 +1100,7 @@ fn emulate_illegal_opcode(cpu: &mut CPU<C64Bus, Nmos6502>) -> bool {
             let addr_high = cpu.memory.mem[pc.wrapping_add(2) as usize];
             let val = cpu.registers.index_x & addr_high.wrapping_add(1);
             let target_addr = u16::from_le_bytes([addr_low, addr_high])
-                .wrapping_add(cpu.registers.index_y as u16);
+                .wrapping_add(u16::from(cpu.registers.index_y));
             cpu.memory.set_byte(target_addr, val);
             cpu.memory.step_cycles(3);
             cpu.registers.program_counter = pc.wrapping_add(3);
@@ -1111,7 +1111,7 @@ fn emulate_illegal_opcode(cpu: &mut CPU<C64Bus, Nmos6502>) -> bool {
             let addr_high = cpu.memory.mem[pc.wrapping_add(2) as usize];
             let val = cpu.registers.index_y & addr_high.wrapping_add(1);
             let target_addr = u16::from_le_bytes([addr_low, addr_high])
-                .wrapping_add(cpu.registers.index_x as u16);
+                .wrapping_add(u16::from(cpu.registers.index_x));
             cpu.memory.set_byte(target_addr, val);
             cpu.memory.step_cycles(3);
             cpu.registers.program_counter = pc.wrapping_add(3);
@@ -4242,7 +4242,7 @@ mod tests {
         let sys_offset = usize::from(SYS_ENTRY - 0x07C0);
         let mut raw = vec![0u8; sys_offset + stage1.len()];
         let stub = sys_program(&[]);
-        raw[1..1 + stub.len()].copy_from_slice(&stub);
+        raw[1..=stub.len()].copy_from_slice(&stub);
         raw[sys_offset..sys_offset + stage1.len()].copy_from_slice(&stage1);
         let config = UnpackConfig {
             target_machine: Some(TargetMachine::C64),
@@ -4280,8 +4280,8 @@ mod tests {
         // Stage 1 installs a Phase-2 depacker at STAGE2_ADDR that writes NOP at $C000
         // (inside the loaded region) and jumps to it; must NOT trigger `LeftLoadedRegion`.
         const LOAD_ADDR: u16 = 0x0801;
-        let len = 0x1_0000 - usize::from(LOAD_ADDR);
         const TARGET: u16 = 0xC000;
+        let len = 0x1_0000 - usize::from(LOAD_ADDR);
         let mut raw = vec![0u8; len];
         let stage1 = stage1_installing(&store_and_jump(TARGET));
         raw[..stage1.len()].copy_from_slice(&stage1);

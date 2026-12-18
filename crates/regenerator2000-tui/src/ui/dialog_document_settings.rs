@@ -1157,11 +1157,11 @@ impl Widget for DocumentSettingsDialog {
             }
             KeyCode::Up => self.step_selection(SelectionStep::Previous, total_items),
             KeyCode::Char('k') if no_ctrl_alt => {
-                self.step_selection(SelectionStep::Previous, total_items)
+                self.step_selection(SelectionStep::Previous, total_items);
             }
             KeyCode::Down => self.step_selection(SelectionStep::Next, total_items),
             KeyCode::Char('j') if no_ctrl_alt => {
-                self.step_selection(SelectionStep::Next, total_items)
+                self.step_selection(SelectionStep::Next, total_items);
             }
             KeyCode::Home => {
                 self.selected_index = 0;

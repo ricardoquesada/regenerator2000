@@ -642,8 +642,10 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
     let target_loc = ctx
         .state
         .scope_start_header_offset(ctx.view.cursor_index)
-        .map(Location::Offset)
-        .unwrap_or_else(|| line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index));
+        .map_or_else(
+            || line.location_at_sub_index(ctx.state, ctx.view.sub_cursor_index),
+            Location::Offset,
+        );
     let user_label = ctx
         .state
         .labels
@@ -2377,7 +2379,7 @@ impl DomainActionHandler for DisassemblyActionHandler {
                             def.source_file = None;
                         }
                         match assets::save_global_enum(&mut def) {
-                            Ok(_) => {
+                            Ok(()) => {
                                 c.state.user_global_enums.insert(name.clone(), def);
                                 if is_rename && let Some(old_name) = rename_from.as_deref() {
                                     if let Err(err) =
@@ -2397,7 +2399,7 @@ impl DomainActionHandler for DisassemblyActionHandler {
                         }
                     } else {
                         match assets::delete_global_enum(name, old_def.as_ref()) {
-                            Ok(_) => {
+                            Ok(()) => {
                                 c.state.user_global_enums.remove(name);
                                 status_msg = format!("Deleted global enum '{name}'");
                             }
@@ -2585,7 +2587,7 @@ mod tests {
     use crate::Core;
     use crate::state::actions::AppAction;
     use crate::state::types::Addr;
-    use crate::state::{Label, SymbolicOffsetSuggestion};
+    use crate::state::{Label, SymbolicBaseCache, SymbolicOffsetSuggestion};
     use crate::view_state::CoreViewState;
 
     #[test]
@@ -5525,7 +5527,7 @@ mod tests {
                     }],
                     &SymbolicOffsetEvalSpec::from_tui_input("lbl"),
                     "",
-                    &mut crate::state::SymbolicBaseCache::default(),
+                    &mut SymbolicBaseCache::default(),
                 )
                 .is_err_and(|e| e.to_string().contains("ambiguous")),
             "Tier 2 targeting ambiguous overlay must return Err"

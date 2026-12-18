@@ -1,3 +1,5 @@
+//! Integration tests for illegal 6502 opcode disassembly settings.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{Addr, AnnotationManager, BlockType, DocumentSettings};

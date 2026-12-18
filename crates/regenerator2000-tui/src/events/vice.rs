@@ -173,29 +173,23 @@ fn handle_vice_registers_get(msg: &ViceMessage, app_state: &mut AppState, ui_sta
     let candidates = app_state
         .address_map
         .vice_pc_candidates(pc_addr, app_state.raw_data.len());
-    match candidates.as_slice() {
-        [candidate] => {
-            app_state.vice_state.active_pc_offset = Some(candidate.offset);
-            app_state.vice_state.ambiguous_pc_status = None;
-            if let Some(idx) = navigation::resolve_jump_content_line_index_at_location(
-                app_state,
-                Location::Offset(candidate.offset),
-            ) {
-                let sub_idx = DisassemblyView::sub_index_for_address(
-                    &app_state.disassembly[idx],
-                    app_state,
-                    pc,
-                );
-                ui_state.cursor_index = idx;
-                ui_state.sub_cursor_index = sub_idx;
-                ui_state.scroll_index = idx;
-                ui_state.scroll_sub_index = sub_idx;
-            }
+    if let [candidate] = candidates.as_slice() {
+        app_state.vice_state.active_pc_offset = Some(candidate.offset);
+        app_state.vice_state.ambiguous_pc_status = None;
+        if let Some(idx) = navigation::resolve_jump_content_line_index_at_location(
+            app_state,
+            Location::Offset(candidate.offset),
+        ) {
+            let sub_idx =
+                DisassemblyView::sub_index_for_address(&app_state.disassembly[idx], app_state, pc);
+            ui_state.cursor_index = idx;
+            ui_state.sub_cursor_index = sub_idx;
+            ui_state.scroll_index = idx;
+            ui_state.scroll_sub_index = sub_idx;
         }
-        _ => {
-            app_state.vice_state.active_pc_offset = None;
-            app_state.vice_state.ambiguous_pc_status = None;
-        }
+    } else {
+        app_state.vice_state.active_pc_offset = None;
+        app_state.vice_state.ambiguous_pc_status = None;
     }
 
     // Build a descriptive stop_reason (if not already set by handle_vice_checkpoint
@@ -393,6 +387,7 @@ fn handle_vice_checkpoint(msg: &ViceMessage, app_state: &mut AppState) {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+    use ratatui::buffer::Cell;
     use regenerator2000_core::state::{
         BlockType, EnumDefinition, Label, LabelKind, LabelType, Location,
     };
@@ -785,7 +780,7 @@ mod tests {
             .buffer()
             .content()
             .iter()
-            .map(|c| c.symbol())
+            .map(Cell::symbol)
             .collect();
         assert!(
             dbg_text.contains("Ambiguous PC ($0334: R1 / R2)"),

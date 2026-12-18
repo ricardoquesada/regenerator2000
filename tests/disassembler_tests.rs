@@ -1,3 +1,5 @@
+//! Integration tests for core 6502 disassembly, addressing modes, and block formatting.
+
 #![allow(clippy::expect_used, clippy::panic)]
 
 use regenerator2000_core::disassembler::{Disassembler, DisassemblyLine};

@@ -1616,7 +1616,7 @@ pub(crate) fn update_project_enum_impl(
         name: target_name.to_string(),
         description: desc,
         variants,
-        source_file: old_definition.source_file.clone(),
+        source_file: old_definition.source_file,
     };
 
     let rename_from = new_name.filter(|&n| n != name).map(|_| name);
@@ -1771,23 +1771,51 @@ fn apply_enum_usage_impl(app_state: &mut AppState, args: &Value) -> Result<Value
     }))
 }
 
-/// Parses an optional nullable string parameter (`None` if key absent, `Some(None)` if explicitly
-/// `null` or whitespace-only, `Some(Some(s))` if non-empty string).
-fn parse_optional_nullable_string(
-    args: &Value,
-    key: &str,
-) -> Result<Option<Option<String>>, McpError> {
+/// Parsed optional nullable string JSON parameter.
+enum NullableStringArg {
+    /// Key was omitted from the JSON object (preserve existing value on updates).
+    Absent,
+    /// Key was explicitly `null` or whitespace-only (clear value).
+    Clear,
+    /// Key was a non-empty trimmed string.
+    Value(String),
+}
+
+impl NullableStringArg {
+    /// Resolves this argument against an existing value when updating.
+    #[must_use]
+    fn apply_to(self, existing: Option<String>) -> Option<String> {
+        match self {
+            Self::Absent => existing,
+            Self::Clear => None,
+            Self::Value(value) => Some(value),
+        }
+    }
+
+    /// Converts this argument into an `Option<String>` when creating a new record.
+    #[must_use]
+    fn into_option(self) -> Option<String> {
+        match self {
+            Self::Absent | Self::Clear => None,
+            Self::Value(value) => Some(value),
+        }
+    }
+}
+
+/// Parses an optional nullable string parameter ([`NullableStringArg::Absent`] if key is missing,
+/// [`NullableStringArg::Clear`] if `null` or whitespace-only, or [`NullableStringArg::Value`]).
+fn parse_optional_nullable_string(args: &Value, key: &str) -> Result<NullableStringArg, McpError> {
     let Some(val) = args.get(key) else {
-        return Ok(None);
+        return Ok(NullableStringArg::Absent);
     };
     match val {
-        Value::Null => Ok(Some(None)),
+        Value::Null => Ok(NullableStringArg::Clear),
         Value::String(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
-                Ok(Some(None))
+                Ok(NullableStringArg::Clear)
             } else {
-                Ok(Some(Some(trimmed.to_string())))
+                Ok(NullableStringArg::Value(trimmed.to_string()))
             }
         }
         _ => Err(make_mcp_error(
@@ -1868,11 +1896,9 @@ fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpE
         let file_end = end_off_opt.unwrap_or(old.file_end);
         let kind = match (kind_arg, runtime_origin_opt, old.kind) {
             (Some(ParsedRegionKind::NonAddressable), _, _) => RegionKind::NonAddressable,
-            (Some(ParsedRegionKind::Relocated), Some(origin), _) | (None, Some(origin), _) => {
-                RegionKind::Relocated {
-                    runtime_origin: origin,
-                }
-            }
+            (Some(ParsedRegionKind::Relocated) | None, Some(origin), _) => RegionKind::Relocated {
+                runtime_origin: origin,
+            },
             (Some(ParsedRegionKind::Relocated), None, RegionKind::Relocated { runtime_origin }) => {
                 RegionKind::Relocated { runtime_origin }
             }
@@ -1897,8 +1923,8 @@ fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpE
             file_start,
             file_end,
             kind,
-            name: name_opt.unwrap_or(old.name),
-            pre_label: pre_label_opt.unwrap_or(old.pre_label),
+            name: name_opt.apply_to(old.name),
+            pre_label: pre_label_opt.apply_to(old.pre_label),
             disallow_inward,
             disallow_outward,
         };
@@ -1922,8 +1948,8 @@ fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpE
             file_start,
             file_end,
             kind,
-            name: name_opt.flatten(),
-            pre_label: pre_label_opt.flatten(),
+            name: name_opt.into_option(),
+            pre_label: pre_label_opt.into_option(),
             disallow_inward: disallow_inward_opt.unwrap_or(false),
             disallow_outward: disallow_outward_opt.unwrap_or(false),
         };

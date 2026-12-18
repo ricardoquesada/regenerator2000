@@ -257,8 +257,8 @@ impl Navigable for BlocksView {
         ui_state.blocks_list_state.select(Some(next));
     }
 
-    fn move_up(&self, _app_state: &AppState, ui_state: &mut UIState, amount: usize) {
-        let current = self.current_index(_app_state, ui_state);
+    fn move_up(&self, app_state: &AppState, ui_state: &mut UIState, amount: usize) {
+        let current = self.current_index(app_state, ui_state);
         let next = current.saturating_sub(amount);
         ui_state.blocks_list_state.select(Some(next));
     }

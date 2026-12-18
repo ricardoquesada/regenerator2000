@@ -1,3 +1,5 @@
+//! Integration tests for routine scope blocks and local label generation.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::analyzer;
 use regenerator2000_core::state::{

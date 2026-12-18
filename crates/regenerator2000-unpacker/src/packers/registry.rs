@@ -1845,7 +1845,7 @@ mod tests {
 
         // 1c: `(wm3 & 0xFFFFFF00) == 0x04A27800 && w04 == 0xBDE80186`.
         let mut c1c = make_base();
-        c1c[p - 3..p + 1].copy_from_slice(&0x04A2_78AB_u32.to_le_bytes());
+        c1c[p - 3..=p].copy_from_slice(&0x04A2_78AB_u32.to_le_bytes());
         c1c[p + 4..p + 8].copy_from_slice(&0xBDE8_0186_u32.to_le_bytes());
         c1c[p + 8..p + 12].copy_from_slice(&w08);
         c1c[p + 12..p + 16].copy_from_slice(&w0c);
@@ -1853,7 +1853,7 @@ mod tests {
 
         // 1d: `wm3 == 0x8D00A978`.
         let mut c1d = make_base();
-        c1d[p - 3..p + 1].copy_from_slice(&0x8D00_A978_u32.to_le_bytes());
+        c1d[p - 3..=p].copy_from_slice(&0x8D00_A978_u32.to_le_bytes());
         c1d[p + 8..p + 12].copy_from_slice(&w08);
         c1d[p + 12..p + 16].copy_from_slice(&w0c);
         cases.push(c1d);

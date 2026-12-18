@@ -1,3 +1,5 @@
+//! Integration tests for loading `6502bench` `SourceGen` `.dis65` project files.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
@@ -19,7 +21,7 @@ mod tests {
         fs::write(&binary_path, &binary_data).expect("write dummy binary fixture");
 
         let dis65_json = format!(
-            r###"### 6502bench SourceGen dis65 v1.0 ###
+            r#"### 6502bench SourceGen dis65 v1.0 ###
 {{
   "_ContentVersion": 3,
   "FileDataLength": {len},
@@ -57,7 +59,7 @@ mod tests {
     }}
   }}
 }}
-"###,
+"#,
             len = binary_data.len(),
             crc = crc
         );

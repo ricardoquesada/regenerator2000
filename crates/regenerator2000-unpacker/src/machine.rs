@@ -606,10 +606,10 @@ mod tests {
     #[test]
     fn for_system_uses_is_c64_predicate() {
         let c64 = RomTrapTable::for_system(TargetMachine::C64);
-        assert!(ptr::eq(c64, &C64_TRAPS));
+        assert!(ptr::eq(c64, ptr::from_ref(&C64_TRAPS)));
         assert!(ptr::eq(
             RomTrapTable::for_system(TargetMachine::Custom),
-            &GENERIC_TRAPS
+            ptr::from_ref(&GENERIC_TRAPS)
         ));
     }
 
@@ -626,7 +626,7 @@ mod tests {
         ];
         for system in systems {
             let table = RomTrapTable::for_system(system);
-            assert!(ptr::eq(table, &GENERIC_TRAPS), "{system}");
+            assert!(ptr::eq(table, ptr::from_ref(&GENERIC_TRAPS)), "{system}");
             assert_eq!(table.kernal_traps, [&GENERIC_KERNAL_TRAPS[..]], "{system}");
             assert!(table.basic_run_entries.is_empty(), "{system}");
             assert_eq!(table.basic_exit_range, None, "{system}");

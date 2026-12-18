@@ -1,3 +1,5 @@
+//! Shared symbolic-offset formatting helpers for assembler formatter integration tests.
+
 use regenerator2000_core::cpu;
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::disassembler::formatter::FormatContext;

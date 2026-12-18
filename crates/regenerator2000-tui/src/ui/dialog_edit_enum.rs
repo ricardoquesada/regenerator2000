@@ -364,14 +364,11 @@ impl EditEnumDialog {
 
         let mut variants_map = BTreeMap::new();
         for (k_str, v_str) in &self.variants {
-            match parse_variant_key(k_str) {
-                Ok(val) => {
-                    variants_map.insert(val, v_str.clone());
-                }
-                Err(_) => {
-                    ui_state.set_status_message(format!("Error: Invalid variant key '{k_str}'"));
-                    return WidgetResult::Handled;
-                }
+            if let Ok(val) = parse_variant_key(k_str) {
+                variants_map.insert(val, v_str.clone());
+            } else {
+                ui_state.set_status_message(format!("Error: Invalid variant key '{k_str}'"));
+                return WidgetResult::Handled;
             }
         }
 
@@ -578,7 +575,7 @@ impl AddVariantDialog {
             is_edit,
             key_ta,
             val_ta,
-            active_focus: if is_edit { 1 } else { 0 },
+            active_focus: usize::from(is_edit),
             dialog_area: Cell::new(Rect::default()),
             key_area: Cell::new(Rect::default()),
             val_area: Cell::new(Rect::default()),
@@ -658,7 +655,7 @@ impl AddVariantDialog {
                 AddVariantResult::Handled
             }
             KeyCode::BackTab => {
-                self.active_focus = if self.active_focus == 0 { 1 } else { 0 };
+                self.active_focus = usize::from(self.active_focus == 0);
                 AddVariantResult::Handled
             }
             KeyCode::Enter => {
@@ -670,14 +667,12 @@ impl AddVariantDialog {
                     return AddVariantResult::Handled;
                 }
 
-                match parse_variant_key(&key_str) {
-                    Ok(val) => AddVariantResult::Submit(val, val_str),
-                    Err(_) => {
-                        ui_state.set_status_message(
-                            "Error: Key must be a valid number (dec or hex 0x/$).",
-                        );
-                        AddVariantResult::Handled
-                    }
+                if let Ok(val) = parse_variant_key(&key_str) {
+                    AddVariantResult::Submit(val, val_str)
+                } else {
+                    ui_state
+                        .set_status_message("Error: Key must be a valid number (dec or hex 0x/$).");
+                    AddVariantResult::Handled
                 }
             }
             _ => {

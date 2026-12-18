@@ -117,7 +117,6 @@ impl CharsetView {
     /// Returns `None` if the position doesn't land on a character cell.
     #[must_use]
     fn hit_test_char_index(
-        &self,
         mouse_col: u16,
         mouse_row: u16,
         inner_area: Rect,
@@ -212,7 +211,7 @@ impl Widget for CharsetView {
                 WidgetResult::Handled
             }
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
-                let hit = self.hit_test_char_index(
+                let hit = Self::hit_test_char_index(
                     mouse.column,
                     mouse.row,
                     inner_area,

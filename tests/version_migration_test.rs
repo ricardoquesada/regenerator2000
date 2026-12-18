@@ -1,3 +1,5 @@
+//! Integration tests for `.regen2000proj` schema migration and backup creation.
+
 #![allow(clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,6 @@
 //! Transient TUI-only view state, layout hit-test rectangles, and graphics caches.
 
+use crate::events::DEFAULT_MCP_PORT;
 use crate::state::{
     Addr, AppState, BlockItem, EntryAnalysisMode, LoadedProjectData, PROJECT_FORMAT_VERSION,
 };
@@ -252,7 +253,7 @@ impl UIState {
             bitmap_protocol: None,
             theme,
             build_info: BuildInfo::default(),
-            mcp_port: crate::events::DEFAULT_MCP_PORT,
+            mcp_port: DEFAULT_MCP_PORT,
 
             new_version_available: None,
             debugger_flash_remaining: 0,

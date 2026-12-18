@@ -1,3 +1,5 @@
+//! Integration tests for the `r2000_get_address_details` MCP tool.
+
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+//! Integration tests for label placement rules across assemblers and block types.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_core::disassembler::Disassembler;
 use regenerator2000_core::state::{

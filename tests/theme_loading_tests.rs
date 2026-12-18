@@ -1,3 +1,5 @@
+//! Integration tests for built-in and fallback theme loading.
+
 #![allow(clippy::expect_used, clippy::panic)]
 use regenerator2000_tui::theme::Theme;
 
