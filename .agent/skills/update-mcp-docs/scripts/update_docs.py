@@ -132,6 +132,53 @@ def escape_table_cell(text: str) -> str:
     return re.sub(r"(?<!\\)\|", r"\\|", collapsed)
 
 
+def format_markdown_table(
+    headers: list[str], alignments: list[str], rows: list[list[str]]
+) -> list[str]:
+    """Render a column-aligned GFM Markdown table for plain-text readability."""
+    all_rows = [headers, *rows]
+    widths = [
+        max(3, max(len(row[col]) for row in all_rows))
+        for col in range(len(headers))
+    ]
+
+    def pad(cell: str, align: str, width: int) -> str:
+        if align == "center":
+            rem = width - len(cell)
+            left = rem // 2
+            return (" " * left) + cell + (" " * (rem - left))
+        if align == "right":
+            return cell.rjust(width)
+        return cell.ljust(width)
+
+    def sep(align: str, width: int) -> str:
+        if align == "center":
+            return ":" + ("-" * (width - 2)) + ":"
+        if align == "right":
+            return ("-" * (width - 1)) + ":"
+        return ":" + ("-" * (width - 1))
+
+    table_lines = [
+        "| "
+        + " | ".join(
+            pad(headers[c], alignments[c], widths[c]) for c in range(len(headers))
+        )
+        + " |",
+        "| "
+        + " | ".join(sep(alignments[c], widths[c]) for c in range(len(headers)))
+        + " |",
+    ]
+    for row in rows:
+        table_lines.append(
+            "| "
+            + " | ".join(
+                pad(row[c], alignments[c], widths[c]) for c in range(len(headers))
+            )
+            + " |"
+        )
+    return table_lines
+
+
 def first_sentence(text: str) -> str:
     """Extract the concise first sentence of a tool description for summaries."""
     collapsed = " ".join(text.split())
@@ -171,19 +218,16 @@ def generate_markdown(tools: list[dict]) -> str:
     ]
 
     for category, items in grouped:
-        lines.extend(
-            [
-                f"### {category}",
-                "",
-                "| Tool | Summary |",
-                "| :--- | :--- |",
-            ]
-        )
+        lines.extend([f"### {category}", ""])
+        summary_rows = []
         for tool in items:
             name = tool["name"]
             desc = tool.get("description", "No description provided.")
             summary = escape_table_cell(first_sentence(desc))
-            lines.append(f"| [`{name}`](#{name}) | {summary} |")
+            summary_rows.append([f"[`{name}`](#{name})", summary])
+        lines.extend(
+            format_markdown_table(["Tool", "Summary"], ["left", "left"], summary_rows)
+        )
         lines.append("")
 
         for tool in items:
@@ -208,12 +252,7 @@ def generate_markdown(tools: list[dict]) -> str:
             required = set(schema.get("required", []))
 
             if props:
-                lines.extend(
-                    [
-                        "| Argument | Type | Required | Description |",
-                        "| :--- | :--- | :---: | :--- |",
-                    ]
-                )
+                arg_rows = []
                 for prop_name, prop_data in sorted(props.items()):
                     p_type = prop_data.get("type", "any")
                     if isinstance(p_type, list):
@@ -242,9 +281,14 @@ def generate_markdown(tools: list[dict]) -> str:
                         if fields:
                             p_desc = f"{p_desc} Each item is an object with {', '.join(fields)}."
                     is_req = "Yes" if prop_name in required else "No"
-                    lines.append(
-                        f"| `{prop_name}` | `{p_type}` | {is_req} | {p_desc} |"
+                    arg_rows.append([f"`{prop_name}`", f"`{p_type}`", is_req, p_desc])
+                lines.extend(
+                    format_markdown_table(
+                        ["Argument", "Type", "Required", "Description"],
+                        ["left", "left", "center", "left"],
+                        arg_rows,
                     )
+                )
             else:
                 lines.append("_No arguments._")
 

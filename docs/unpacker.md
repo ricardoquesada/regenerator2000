@@ -22,12 +22,12 @@ Many Commodore 8-bit binaries wrap code and data inside a decompression stub. St
     1. Open **File → Unpack Binary...** (press ++alt+f++ for the **File** menu).
     2. Press ++enter++ to run auto-detection, or override any option:
 
-        | Option | Default | Purpose |
-        | :--- | :--- | :--- |
-        | **Entry Point (Hex)** | Auto (`SYS` line) | Machine-code start address when no BASIC `SYS` stub exists (e.g. `0810`). |
-        | **Return Address (Hex)** | `load_addr.min(ram_start)` (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code should run. |
-        | **Depacker Address (Hex)** | Auto | Explicit address of the depacker loop (e.g. `033C`). |
-        | **Max Instructions** | `50000000` | Safety cap before stopping emulation. |
+        | Option                     | Default                                                                                        | Purpose                                                                   |
+        | :------------------------- | :--------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
+        | **Entry Point (Hex)**      | Auto (`SYS` line)                                                                              | Machine-code start address when no BASIC `SYS` stub exists (e.g. `0810`). |
+        | **Return Address (Hex)**   | `load_addr.min(ram_start)` (`$0800` C64, `$1C00` C128, `$1000` VIC-20/Plus/4/C16, `$0400` PET) | Lowest address where unpacked code should run.                            |
+        | **Depacker Address (Hex)** | Auto                                                                                           | Explicit address of the depacker loop (e.g. `033C`).                      |
+        | **Max Instructions**       | `50000000`                                                                                     | Safety cap before stopping emulation.                                     |
 
     3. Once finished, Regenerator 2000 loads the extracted memory range, runs flow analysis from the entry point, and jumps there.
 

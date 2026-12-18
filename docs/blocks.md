@@ -80,11 +80,11 @@ Formats bytes as 8-bit hex values for graphics bytes, lookup tables, and 8-bit v
 
     When identical bytes meet the **Fill run threshold** in [Document Settings](settings.md) (default `8`), Regenerator 2000 collapses them into one fill directive:
 
-    | Assembler | Fill Syntax |
-    | :--- | :--- |
+    | Assembler                  | Fill Syntax    |
+    | :------------------------- | :------------- |
     | **64tass / KickAssembler** | `.fill N, $XX` |
-    | **ACME** | `!fill N, $XX` |
-    | **ca65** | `.res N, $XX` |
+    | **ACME**                   | `!fill N, $XX` |
+    | **ca65**                   | `.res N, $XX`  |
 
 ### Data Word
 
@@ -406,7 +406,7 @@ Press ++r++ on an unscoped instruction (or across a Visual selection) to create 
 
 === "ca65"
 
-    Maps scopes to `.proc` / `.endproc` (unnamed scopes default to `unnamed_scope`):
+    Maps scopes to `.proc` / `.endproc` (unnamed scopes use `unnamed_scope_<addr>`, or `unnamed_scope_r<id>_<addr>` in relocated regions):
 
     ```ca65
         .proc my_routine
@@ -457,7 +457,7 @@ graph LR
 
 **Shortcut:** ++ctrl+k++
 
-Folds a large data table or finished subroutine into one summary line in the TUI without changing exported `.asm` output:
+Folds a large data table or finished subroutine into one summary line in the TUI without modifying exported `.asm` output:
 
 === "Disassembly View"
 
@@ -488,13 +488,13 @@ Folds a large data table or finished subroutine into one summary line in the TUI
 
 Retro 6502 binaries often embed code or data at one physical offset while running it at another address (overlays, zero-page routines, drive code, or padding). **Address Regions** map file byte spans `[file_start, file_end)` independently of the base load address.
 
-Press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**) on a selection. Creation locks the physical **Range** and asks for **Runtime Origin**, **Name**, and **Isolate**. Editing lets you change **Start Address**, **End Address** (including `+$XXXX` beyond `$FFFF`), or delete the region.
+Press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**) on a selection. Creation locks the physical **Range** and asks for **Runtime Origin**, **Name**, and **Isolate**. Editing lets you modify **Start Address**, **End Address** (including `+$XXXX` beyond `$FFFF`), or delete the region.
 
 ### Region Modes
 
-| Mode | Behavior |
-| :--- | :--- |
-| **Relocated** | Decodes bytes at `runtime_origin` instead of `base_origin + offset` and wraps exported assembly in the assembler's pseudo-PC directive. |
+| Mode                | Behavior                                                                                                                                      |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Relocated**       | Decodes bytes at `runtime_origin` instead of `base_origin + offset` and wraps exported assembly in the assembler's pseudo-PC directive.       |
 | **Non-Addressable** | Marks header or padding bytes with no 16-bit address (`----` in the address column) and emits raw `.byte` lines (via `.dis65` import or MCP). |
 
 ### Cross-Assembler Directives
@@ -542,6 +542,6 @@ Press ++shift+r++ (**Edit -> Relocate (Pseudo-PC)...**) on a selection. Creation
 
 ### Region Options & Disambiguation
 
-- **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Relocated regions automatically receive an auto-generated Pre-Label (with cross-references) whenever external code or data references their physical start address. Press ++l++ on the Pre-Label or opening directive line to set a custom name, or clear it to revert to the auto-generated label while still referenced.
+- **Pre-Label:** Optional label at the physical source address outside the pseudo-PC block for copy loops (`lda stub_src,x`). Relocated regions automatically receive an auto-generated Pre-Label (with cross-references) whenever external code or data references their physical start address. Press ++l++ on the Pre-Label or opening directive line to set a custom name. Clear it to restore the auto-generated label while still referenced.
 - **Isolate (Disallow Inward & Outward):** Enables both `disallow_inward` and `disallow_outward`. External references stay in a separate namespace so host labels do not collide with secondary-CPU code (like 1541 drive firmware). Set these flags separately via `.dis65` or MCP.
 - **Target Region Pin:** Pin an overlaid call or pointer to `Base Space` or a region via `.dis65` import or MCP (`r2000_set_target_region`). Analysis and X-Refs then resolve deterministically.

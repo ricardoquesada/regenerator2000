@@ -87,7 +87,7 @@ MCP tools call the same `AppState` methods to push `Command` entries onto `UndoS
 | **Parsers**          | `parser/`                     | Loads Commodore binaries, containers, SourceGen `.dis65` projects, and VICE `.lbl` files. Detects cartridge headers and maps C64, VIC-20, C128, and Plus/4 `.crt` hardware layouts. |
 | **Exporter**         | `exporter/`                   | Lowers disassembly to neutral IR, renders `.asm` or `.html`, and verifies roundtrip builds.                                                                                         |
 | **External Bridges** | `mcp/`, `vice/`               | Exposes AI agent tools over [MCP](mcp.md) and connects to the live [VICE binary monitor](debugger.md).                                                                              |
-| **Assets & Config**  | `assets.rs`, `config.rs`      | Loads system labels, comments, enums, and global settings (`config.toml`). Re-exports default C64 ROMs from `regenerator2000-unpacker`.                                   |
+| **Assets & Config**  | `assets.rs`, `config.rs`      | Loads system labels, comments, enums, and global settings (`config.toml`). Re-exports default C64 ROMs from `regenerator2000-unpacker`.                                             |
 
 ### State and View Separation
 

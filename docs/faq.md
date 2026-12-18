@@ -26,7 +26,7 @@ Built-in definitions cover **Commodore 64**, **128**, **VIC-20**, **Plus/4**, **
 /// details | How do I save or reopen recent work?
     type: question
 
-Press ++ctrl+s++ to save your project atomically to `.regen2000proj` (upgrading v1 writes a `.v1.bak` backup). Use ++alt+s++ / ++ctrl+shift+s++ for **Save As**. Press ++alt+o++ (or ++ctrl+shift+o++) for **Open Recent** (`1`–`9` opens, `Delete`/`Backspace` removes). Undo history applies to the current session only.
+Press ++ctrl+s++ to save your project atomically to `.regen2000proj` (upgrading v1 writes a `.v1.bak` backup). Use ++alt+s++ / ++ctrl+shift+s++ for **Save As**. Press ++alt+o++ (or ++ctrl+shift+o++) for **Open Recent** (`1`–`9` opens, `Delete`/`Backspace` deletes). Undo history applies to the current session only.
 ///
 
 /// details | Does it run on Windows, macOS, and Linux?

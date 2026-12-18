@@ -137,19 +137,19 @@ Third, it is unapologetically keyboard-driven, while keeping pragmatic mouse sup
 <!-- column_layout: [5, 4] -->
 
 <!-- column: 0 -->
-| Key | Action |
-| :--- | :--- |
-| `c` / `d` | Convert to **Code** / **Disassemble** flow |
-| `b` / `w` / `a` | **Byte** / **Word** / **Address** (pointer) |
-| `p` / `s` | **PETSCII** / **Screencode** text |
-| `<` / `>` | **Lo/Hi** or **Hi/Lo** split address tables |
-| `[` / `]` | Link `#<label` / `#>label` immediate pairs |
-| `l` | Set / rename **Label** (`s_`, `j_`, `b_`, `p_`) |
-| `;` / `:` | Add **Side Comment** / **Line Comment** |
-| `i` / `e` | Cycle **Hex/Dec/Bin** / Apply **Enum** |
-| `r` / `\|` | Lexical **Scope** / Toggle **Splitter** |
-| `Enter` / `Bksp` | **Follow** operand / **Jump back** in history |
-| `u` / `Ctrl+R` | **Undo** / **Redo** any action |
+| Key              | Action                                          |
+| :--------------- | :---------------------------------------------- |
+| `c` / `d`        | Convert to **Code** / **Disassemble** flow      |
+| `b` / `w` / `a`  | **Byte** / **Word** / **Address** (pointer)     |
+| `p` / `s`        | **PETSCII** / **Screencode** text               |
+| `<` / `>`        | **Lo/Hi** or **Hi/Lo** split address tables     |
+| `[` / `]`        | Link `#<label` / `#>label` immediate pairs      |
+| `l`              | Set / rename **Label** (`s_`, `j_`, `b_`, `p_`) |
+| `;` / `:`        | Add **Side Comment** / **Line Comment**         |
+| `i` / `e`        | Cycle **Hex/Dec/Bin** / Apply **Enum**          |
+| `r` / `\|`       | Lexical **Scope** / Toggle **Splitter**         |
+| `Enter` / `Bksp` | **Follow** operand / **Jump back** in history   |
+| `u` / `Ctrl+R`   | **Undo** / **Redo** any action                  |
 
 <!-- column: 1 -->
 ```ca65
@@ -316,7 +316,7 @@ Most C64 games, demos, and intros are crunched — Regenerator 2000 unpacks them
 ```
 
 - **Inspired by iAN CooG's `unp64`**: Built-in 6502 sandbox — no need to run `unp64` externally and load its output
-- **21 Packers Detected Out of the Box** *(+ generic RAM-write fallback for custom crunchers)*:
+- **26 Packers Detected Out of the Box** *(+ generic RAM-write fallback for custom crunchers)*:
   - *Exomizer, Dali, ByteBoozer, TSCrunch, PuCrunch, Cruel Cruncher, Time Cruncher, Action Replay, Final Cartridge III, ALZ64, TinyCrunch, ECA...*
 - **Ready to Disassemble**: Strips the depacker stub and drops your cursor right at the real entry point
 

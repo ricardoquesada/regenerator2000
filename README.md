@@ -48,7 +48,7 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
     - **Address Regions**: Maps relocated overlays, gaps, auto or custom pre-labels (`f_`/`p_`/`a_`), and isolated secondary-CPU code (`Shift+R`). Pins overlay targets per site.
     - **Routine Scopes**: Creates, edits, relabels, resizes, and removes lexical subroutine scopes (`r`).
     - **Data Types**: Marks regions as Code, Byte, Word, Address, Lo/Hi or Hi/Lo tables, PETSCII, Screencode, External File, or Undefined.
-    - **Undo/Redo**: Tracks full history for all edits.
+    - **Undo/Redo**: Tracks up to 500 edits in the current session.
 - **Navigation**: Jumps to addresses, line numbers, operand targets, cross-references, and history locations.
 - **Customization**: Sets maximum x-refs, target system, target assembler, and label visibility.
 - **TUI**: Provides a keyboard-driven terminal UI with Vim-style Visual Mode for batch edits.
@@ -69,8 +69,8 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
 
 Use a modern terminal to ensure full support for keyboard shortcuts and rendering.
 
-| Platform    | Recommended Terminals                              |
-| :---------- | :------------------------------------------------- |
+| Platform    | Recommended Terminals           |
+| :---------- | :------------------------------ |
 | **Windows** | Windows Terminal, WezTerm       |
 | **macOS**   | iTerm2, Ghostty, kitty, WezTerm |
 | **Linux**   | Ghostty, kitty, WezTerm         |

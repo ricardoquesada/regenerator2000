@@ -9,15 +9,15 @@ hide:
 
 Regenerator 2000 exported every `.html` disassembly below straight from a `.regen2000proj` file. Open any example to browse clickable cross-references, custom enums, comments, and themes in your browser.
 
-| Title | System | Memory Range | Annotations | Export |
-| :--- | :--- | :--- | :--- | :--- |
-| [Frogger (8K Cartridge)](#frogger-8k-cartridge) | Commodore 64 | `$8000–$9FF9` (4,375 rows) | 568 labels · 9 enums | [HTML](examples/c64_frogger_8k.html) |
-| [Moving Tubes](#moving-tubes) | Commodore 64 | `$0800–$301B` (2,848 rows) | 301 labels · 1 enum | [HTML](examples/c64_moving_tubes_lxt.html) |
-| [Burnin' Rubber](#burnin-rubber) | Commodore 64 | `$1000–$BFF8` (6,877 rows) | 429 labels · 1 enum | [HTML](examples/c64_burnin_rubber.html) |
-| [H.E.R.O. Is Back!](#hero-is-back) | Commodore 128 | `$1C01–$8C37` (11,818 rows) | 690 labels · 3 enums | [HTML](examples/c128_hero_is_back.html) |
-| [Lode Runner](#lode-runner) | Commodore PET 4.0 | `$0401–$6700` (8,133 rows) | 480 labels · 1,384 comments | [HTML](examples/pet_loderunner.html) |
-| [Omega Race](#omega-race) | Commodore VIC-20 | `$A000–$BFED` (4,119 rows) | 309 labels · 2 enums | [HTML](examples/vic20_omega_race_cart_generic_a000.html) |
-| [Kikstart](#kikstart) | Commodore Plus/4 | `$1000–$3FF8` (4,223 rows) | 273 labels · 1 enum | [HTML](examples/plus4_kikstart_8192.html) |
+| Title                                           | System            | Memory Range                | Annotations                 | Export                                                   |
+| :---------------------------------------------- | :---------------- | :-------------------------- | :-------------------------- | :------------------------------------------------------- |
+| [Frogger (8K Cartridge)](#frogger-8k-cartridge) | Commodore 64      | `$8000–$9FFF` (4,375 rows)  | 568 labels · 9 enums        | [HTML](examples/c64_frogger_8k.html)                     |
+| [Moving Tubes](#moving-tubes)                   | Commodore 64      | `$0800–$31FF` (2,848 rows)  | 301 labels · 1 enum         | [HTML](examples/c64_moving_tubes_lxt.html)               |
+| [Burnin' Rubber](#burnin-rubber)                | Commodore 64      | `$1000–$BFFF` (6,877 rows)  | 429 labels · 1 enum         | [HTML](examples/c64_burnin_rubber.html)                  |
+| [H.E.R.O. Is Back!](#hero-is-back)              | Commodore 128     | `$1C01–$8C38` (11,818 rows) | 690 labels · 3 enums        | [HTML](examples/c128_hero_is_back.html)                  |
+| [Lode Runner](#lode-runner)                     | Commodore PET 4.0 | `$0401–$6700` (8,133 rows)  | 480 labels · 1,384 comments | [HTML](examples/pet_loderunner.html)                     |
+| [Omega Race](#omega-race)                       | Commodore VIC-20  | `$A000–$BFFF` (4,119 rows)  | 309 labels · 2 enums        | [HTML](examples/vic20_omega_race_cart_generic_a000.html) |
+| [Kikstart](#kikstart)                           | Commodore Plus/4  | `$1000–$3FFF` (4,223 rows)  | 273 labels · 1 enum         | [HTML](examples/plus4_kikstart_8192.html)                |
 
 ---
 
@@ -32,7 +32,7 @@ Parker Brothers' 1983 cartridge port of [Frogger](https://www.c64-wiki.com/wiki/
 ///
 
 - :material-chip: **System:** Commodore 64 (8K Cartridge) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$8000–$9FF9` (4,375 rows) · **Annotations:** 568 labels · 9 enums
+- :material-memory: **Range:** `$8000–$9FFF` (4,375 rows) · **Annotations:** 568 labels · 9 enums
 - :material-link-variant: **Source:** [TOSEC Commodore C64 Collection](https://archive.org/details/tosec-20161111-commodore-c64)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/c64_frogger_8k.html){ .md-button .md-button--primary }
@@ -47,7 +47,7 @@ Classic C64 demoscene intro [Moving Tubes](https://csdb.dk/release/?id=259330) b
 ///
 
 - :material-chip: **System:** Commodore 64 (Unpacked PRG) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$0800–$301B` (2,848 rows) · **Annotations:** 301 labels · 1 enum
+- :material-memory: **Range:** `$0800–$31FF` (2,848 rows) · **Annotations:** 301 labels · 1 enum
 - :material-link-variant: **Source:** [CSDb — Moving Tubes](https://csdb.dk/release/?id=259330) (unpacked with [Unp64](https://csdb.dk/release/?id=260619))
 
 [:material-file-code-outline: Open HTML Disassembly](examples/c64_moving_tubes_lxt.html){ .md-button .md-button--primary }
@@ -62,7 +62,7 @@ Classic C64 demoscene intro [Moving Tubes](https://csdb.dk/release/?id=259330) b
 ///
 
 - :material-chip: **System:** Commodore 64 (`SYS 4752`) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$1000–$BFF8` (6,877 rows) · **Annotations:** 429 labels · 1 enum
+- :material-memory: **Range:** `$1000–$BFFF` (6,877 rows) · **Annotations:** 429 labels · 1 enum
 - :material-link-variant: **Source:** [Ultimate Tape Archive — Burnin' Rubber.tap](https://archive.org/download/Ultimate_Tape_Archive_V5/Ultimate_Tape_Archive_V5.zip/Ultimate_Tape_Archive_V5.0%2FBurnin%27_Rubber_%281983_Audiogenic_Ltd.%29_%5B5346%5D%2FBurnin%27_Rubber.tap)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/c64_burnin_rubber.html){ .md-button .md-button--primary }
@@ -81,7 +81,7 @@ Commodore 128 homebrew game [H.E.R.O. Is Back!](https://lowcarb.itch.io/hero-is-
 ///
 
 - :material-chip: **System:** Commodore 128 · **Assembler:** `64tass`
-- :material-memory: **Range:** `$1C01–$8C37` (11,818 rows) · **Annotations:** 690 labels · 3 enums
+- :material-memory: **Range:** `$1C01–$8C38` (11,818 rows) · **Annotations:** 690 labels · 3 enums
 - :material-link-variant: **Source:** [H.E.R.O. Is Back by LC Games (itch.io)](https://lowcarb.itch.io/hero-is-back-c64)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/c128_hero_is_back.html){ .md-button .md-button--primary }
@@ -119,7 +119,7 @@ Commodore's 1982 VIC-20 cartridge port of [Omega Race](https://en.wikipedia.org/
 ///
 
 - :material-chip: **System:** Commodore VIC-20 (8K Cartridge) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$A000–$BFED` (4,119 rows) · **Annotations:** 309 labels · 2 enums
+- :material-memory: **Range:** `$A000–$BFFF` (4,119 rows) · **Annotations:** 309 labels · 2 enums
 - :material-link-variant: **Source:** [TOSEC VIC-20 Cartridges Archive](https://archive.org/download/Commodore_VIC20_TOSEC_2012_04_23/Commodore_VIC20_TOSEC_2012_04_23.zip/Commodore%20VIC20%20%5BTOSEC%5D%2FCommodore%20VIC20%20-%20Games%20-%20%5BCRT%5D%20%28TOSEC-v2011-12-15_CM%29%2FOmega%20Race%20%281982%29%28Commodore%29%5BA000%5D.zip)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/vic20_omega_race_cart_generic_a000.html){ .md-button .md-button--primary }
@@ -138,7 +138,7 @@ Commodore Plus/4 motorcycle stunt game [Kikstart](http://plus4world.powweb.com/s
 ///
 
 - :material-chip: **System:** Commodore Plus/4 (TED) · **Assembler:** `64tass`
-- :material-memory: **Range:** `$1000–$3FF8` (4,223 rows) · **Annotations:** 273 labels · 1 enum
+- :material-memory: **Range:** `$1000–$3FFF` (4,223 rows) · **Annotations:** 273 labels · 1 enum
 - :material-link-variant: **Source:** [Kikstart on Plus/4 World](http://plus4world.powweb.com/software/Kikstart)
 
 [:material-file-code-outline: Open HTML Disassembly](examples/plus4_kikstart_8192.html){ .md-button .md-button--primary }

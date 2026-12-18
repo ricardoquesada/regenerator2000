@@ -77,19 +77,19 @@ Inspect code, raw memory, graphics, and live execution side by side (see [Views]
 
 ## Features
 
-| Capability | Details |
-| :--- | :--- |
-| :material-chip: **Full 6502 + Undocumented Opcodes** | Disassembles standard and illegal 6502 code for 7 Commodore profiles (C64, C128, VIC-20, Plus/4, PET 2.0/4.0, 1541), plus C16, 1571/1581, and custom TOML systems. |
-| :material-graph-outline: **Auto-Analysis & Typed X-Refs** | Traces reachable code, names targets by addressing mode (`s_`, `j_`, `b_`), and tags every caller (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`). |
-| :material-undo-variant: **Session Undo / Redo & Atomic Saves** | Tracks session undo/redo for all edits. Writes `.regen2000proj` v2 files atomically with automatic `.v1.bak` backups. |
-| :material-tag-multiple-outline: **Labels, Scopes & Enums** | Isolates local labels inside lexical scopes and replaces magic numbers with system, global, or project enum constants. |
-| :material-map-marker-distance: **Address Regions & Relocated Code** | Maps pseudo-PC overlays, gaps, auto or custom pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware). |
-| :material-package-up: **Built-in 6502 Binary Unpacker** | Emulates 26 built-in packer families and custom stubs in a sandboxed 6502 CPU to extract packed PRG binaries. |
-| :material-memory: **Multi-System Cartridge Support** | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers. |
-| :material-bug-outline: **Live VICE Debugger** | Sets breakpoints and watchpoints, steps code, remembers the last VICE address, and highlights changed registers and chips. |
-| :material-robot-outline: **MCP Server & Skills** | Exposes structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI. |
-| :material-palette-outline: **Built-in Themes** | Ships with 9 themes (Dracula, Solarized Dark/Light, Gruvbox Dark/Light, Monokai, Nord, Catppuccin Mocha/Latte) plus custom TOML overrides. |
-| :material-export-variant: **Roundtrip ASM & HTML Export** | Exports source for **64tass**, **ACME**, **KickAssembler**, and **ca65** (with `--verify` byte-identical checks) plus interactive HTML. |
+| Capability                                                          | Details                                                                                                                                                            |
+| :------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| :material-chip: **Full 6502 + Undocumented Opcodes**                | Disassembles standard and illegal 6502 code for 7 Commodore profiles (C64, C128, VIC-20, Plus/4, PET 2.0/4.0, 1541), plus C16, 1571/1581, and custom TOML systems. |
+| :material-graph-outline: **Auto-Analysis & Typed X-Refs**           | Traces reachable code, names targets by addressing mode (`s_`, `j_`, `b_`), and tags every caller (`[R]`, `[W]`, `[R/W]`, `[C]`, `[J]`, `[O]`).                    |
+| :material-undo-variant: **Session Undo / Redo & Atomic Saves**      | Tracks session undo/redo for all edits. Writes `.regen2000proj` v2 files atomically with automatic `.v1.bak` backups.                                              |
+| :material-tag-multiple-outline: **Labels, Scopes & Enums**          | Isolates local labels inside lexical scopes and replaces magic numbers with system, global, or project enum constants.                                             |
+| :material-map-marker-distance: **Address Regions & Relocated Code** | Maps pseudo-PC overlays, gaps, auto or custom pre-labels, and isolated secondary-CPU code (such as 1541 drive firmware).                                           |
+| :material-package-up: **Built-in 6502 Binary Unpacker**             | Emulates 26 built-in packer families and custom stubs in a sandboxed 6502 CPU to extract packed PRG binaries.                                                      |
+| :material-memory: **Multi-System Cartridge Support**                | Loads VICE `.crt` v1/v2 images for C64, VIC-20, C128, and Plus/4. Detects `CBM80`, `Ultimax`, `A0CBM`, and `CBM` headers.                                          |
+| :material-bug-outline: **Live VICE Debugger**                       | Sets breakpoints and watchpoints, steps code, remembers the last VICE address, and highlights changed registers and chips.                                         |
+| :material-robot-outline: **MCP Server & Skills**                    | Exposes structured tools over HTTP/SSE or stdio so AI agents can analyze routines alongside the live TUI.                                                          |
+| :material-palette-outline: **Built-in Themes**                      | Ships with 9 themes (Dracula, Solarized Dark/Light, Gruvbox Dark/Light, Monokai, Nord, Catppuccin Mocha/Latte) plus custom TOML overrides.                         |
+| :material-export-variant: **Roundtrip ASM & HTML Export**           | Exports source for **64tass**, **ACME**, **KickAssembler**, and **ca65** (with `--verify` byte-identical checks) plus interactive HTML.                            |
 
 ---
 
@@ -117,13 +117,13 @@ Inspect code, raw memory, graphics, and live execution side by side (see [Views]
 
 3. **Start classifying** with five core keys:
 
-    | Key | Action |
-    | :--- | :--- |
-    | ++d++ | Disassemble reachable code from the cursor |
-    | ++b++ | Mark the current byte or Visual selection (++shift+v++) as data bytes |
-    | ++l++ | Rename the label under the cursor |
-    | ++semicolon++ | Add an inline side comment (++colon++ adds a line comment above) |
-    | ++enter++ | Jump to an operand target (++backspace++ jumps back) |
+    | Key           | Action                                                                |
+    | :------------ | :-------------------------------------------------------------------- |
+    | ++d++         | Disassemble reachable code from the cursor                            |
+    | ++b++         | Mark the current byte or Visual selection (++shift+v++) as data bytes |
+    | ++l++         | Rename the label under the cursor                                     |
+    | ++semicolon++ | Add an inline side comment (++colon++ adds a line comment above)      |
+    | ++enter++     | Jump to an operand target (++backspace++ jumps back)                  |
 
 ---
 

@@ -75,16 +75,16 @@ Debugger pane showing live PC disassembly, 64-byte memory dump, registers, stack
 
 All controls are also available under the **Debugger** menu (see [Keyboard Shortcuts](keyboard_shortcuts.md#live-debugger-vice)):
 
-| Action | Shortcut |
-| :--- | :--- |
-| **Toggle Breakpoint** | ++f2++ |
-| **Toggle Breakpoint...** *(address)* | ++shift+f2++ |
-| **Watchpoint** | ++f6++ |
-| **Run to Cursor** | ++f4++ |
-| **Memory Dump...** *(focus Debugger pane)* | ++m++ |
-| **Step Instruction** | ++f7++ |
-| **Step Over** | ++f8++ |
-| **Step Out** | ++shift+f8++ |
-| **Continue** *(resume when paused)* | ++f9++ |
+| Action                                     | Shortcut     |
+| :----------------------------------------- | :----------- |
+| **Toggle Breakpoint**                      | ++f2++       |
+| **Toggle Breakpoint...** *(address)*       | ++shift+f2++ |
+| **Watchpoint**                             | ++f6++       |
+| **Run to Cursor**                          | ++f4++       |
+| **Memory Dump...** *(focus Debugger pane)* | ++m++        |
+| **Step Instruction**                       | ++f7++       |
+| **Step Over**                              | ++f8++       |
+| **Step Out**                               | ++shift+f8++ |
+| **Continue** *(resume when paused)*        | ++f9++       |
 
 Select **Debugger → Disconnect from VICE** anytime to detach cleanly.

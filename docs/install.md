@@ -41,17 +41,17 @@ regenerator2000 [OPTIONS] [FILE]
 
 ### Supported File Formats
 
-| Format           | Behavior on Load                                                                                                                                               |
-| :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.prg`           | Standard Commodore program. Parses BASIC `SYS` stubs or detects cartridge headers (`CBM80`, `A0CBM`, `CBM`, Ultimax).                                          |
-| `.crt`           | VICE cartridge image (v1/v2) for C64 (88 types), VIC-20 (11), C128 (6), and Plus/4 (5). Maps boot banks, merges 16/32 KiB banks, and accepts PRG-headed files. |
-| `.d64`           | 35/40/42-track C64 disk image. Opens a picker to choose a `.prg` from the container.                                                                           |
-| `.d71`           | 70/80-track C128/1571 double-sided disk image with a `.prg` picker.                                                                                            |
-| `.d81`           | 80-track 1581 disk image with a `.prg` picker.                                                                                                                 |
-| `.t64`           | C64 tape container image with a `.prg` picker.                                                                                                                 |
-| `.vsf`           | C64 VICE snapshot. Extracts 64 KB `C64MEM` RAM (plus `$8000` generic cartridge ROM if present) and sets `PC` as entry point. |
-| `.dis65`         | Imports 6502bench SourceGen project files.                                                                                                                     |
-| `.bin`, `.raw`   | Raw binary without a load header. Detects cartridge headers and opens **Import Context** for System, Format, Origin, and Entry Point.                          |
+| Format           | Behavior on Load                                                                                                                                                          |
+| :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.prg`           | Standard Commodore program. Parses BASIC `SYS` stubs or detects cartridge headers (`CBM80`, `A0CBM`, `CBM`, Ultimax).                                                     |
+| `.crt`           | VICE cartridge image (v1/v2) for C64 (88 types), VIC-20 (11), C128 (6), and Plus/4 (5). Maps boot banks, merges 16/32 KiB banks, and accepts PRG-headed files.            |
+| `.d64`           | 35/40/42-track C64 disk image. Opens a picker to choose a `.prg` from the container.                                                                                      |
+| `.d71`           | 70/80-track C128/1571 double-sided disk image with a `.prg` picker.                                                                                                       |
+| `.d81`           | 80-track 1581 disk image with a `.prg` picker.                                                                                                                            |
+| `.t64`           | C64 tape container image with a `.prg` picker.                                                                                                                            |
+| `.vsf`           | C64 VICE snapshot. Extracts 64 KB `C64MEM` RAM (plus `$8000` generic cartridge ROM if present) and sets `PC` as entry point.                                              |
+| `.dis65`         | Imports 6502bench SourceGen project files.                                                                                                                                |
+| `.bin`, `.raw`   | Raw binary without a load header. Detects cartridge headers and opens **Import Context** for System, Format, Origin, and Entry Point.                                     |
 | `.regen2000proj` | Project Format v2 file storing binary, blocks, labels, comments, regions, scopes, enums, bookmarks, and settings. Writes atomically with `.v1.bak` backups on v1 upgrade. |
 
 ### Command-Line Options

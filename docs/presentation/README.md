@@ -28,14 +28,14 @@ presenterm -l docs/presentation/transmission64_2026.md
 
 ### `presenterm` Controls
 
-| Key | Action |
-| :--- | :--- |
-| `l` / `Right` / `Space` | Next slide |
-| `h` / `Left` / `Backspace` | Previous slide |
-| `gg` / `G` | Jump to first or last slide |
-| `<number>G` | Jump to slide `<number>` (for example, `4G`) |
-| `Ctrl+P` | Open slide index |
-| `q` | Quit |
+| Key                        | Action                                       |
+| :------------------------- | :------------------------------------------- |
+| `l` / `Right` / `Space`    | Next slide                                   |
+| `h` / `Left` / `Backspace` | Previous slide                               |
+| `gg` / `G`                 | Jump to first or last slide                  |
+| `<number>G`                | Jump to slide `<number>` (for example, `4G`) |
+| `Ctrl+P`                   | Open slide index                             |
+| `q`                        | Quit                                         |
 
 ## Live Demo (~20 min)
 

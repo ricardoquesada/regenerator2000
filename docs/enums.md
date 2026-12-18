@@ -13,11 +13,11 @@ Enums replace numeric literals (color indices, hardware flags, game states) with
 
 Regenerator 2000 resolves enum definitions across three scopes in priority order, letting you override built-in definitions without editing global files:
 
-| Level | Scope | Storage | Precedence | Undo / Redo |
-| :--- | :--- | :--- | :--- | :---: |
-| **1. Project-Specific** | Active project only | Inside `.regen2000proj` | Highest | Yes (++u++ / ++ctrl+r++) |
-| **2. Global Custom** | All projects on your machine | `enum-*.toml` in config dir | Medium | — |
-| **3. Built-in System** | Global (`VicIIColors`, `VicColors`, `PetsciiShifted`) | Embedded (read-only) | Lowest | — |
+| Level                   | Scope                                                 | Storage                     | Precedence |       Undo / Redo        |
+| :---------------------- | :---------------------------------------------------- | :-------------------------- | :--------- | :----------------------: |
+| **1. Project-Specific** | Active project only                                   | Inside `.regen2000proj`     | Highest    | Yes (++u++ / ++ctrl+r++) |
+| **2. Global Custom**    | All projects on your machine                          | `enum-*.toml` in config dir | Medium     |            —             |
+| **3. Built-in System**  | Global (`VicIIColors`, `VicColors`, `PetsciiShifted`) | Embedded (read-only)        | Lowest     |            —             |
 
 ### Portability & Sharing
 

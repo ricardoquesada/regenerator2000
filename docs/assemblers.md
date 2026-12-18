@@ -7,12 +7,12 @@ description: Export and roundtrip-verify byte-identical 6502 assembly for 64tass
 
 Regenerator 2000 exports assembly source for four 6502 assemblers. It can also reassemble the output and check byte-for-byte parity against your original binary.
 
-| Assembler                     | Build Command                                        | Notes                                               |
-| :---------------------------- | :--------------------------------------------------- | :-------------------------------------------------- |
-| **[64tass][tass_url]**        | `64tass -C -o output.prg input.asm`                  | Case-sensitive (`-C`), scopes (`.block`), `.encode`, and `-i` for illegal opcodes |
-| **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address (`--cpu 6510` for illegal opcodes)            |
-| **[KickAssembler][kick_url]** | `java -jar KickAss.jar input.asm`                    | Requires JRE. Set `KICKASS_JAR` for `--verify`                                              |
-| **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801` (`--cpu 6502X` for illegal opcodes)         |
+| Assembler                     | Build Command                                        | Notes                                                                               |
+| :---------------------------- | :--------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| **[64tass][tass_url]**        | `64tass -C -o output.prg input.asm`                  | Case-sensitive (`-C`), scopes (`.block`), `.encode`, and `-i` for illegal opcodes   |
+| **[ACME][acme_url]**          | `acme -f cbm -o output.prg input.asm`                | `-f cbm` prepends the 2-byte PRG load address (`--cpu 6510` for illegal opcodes)    |
+| **[KickAssembler][kick_url]** | `java -jar KickAss.jar input.asm`                    | Requires JRE. Set `KICKASS_JAR` for `--verify`                                      |
+| **[ca65 (cc65)][ca65_url]**   | `cl65 -t c64 -C c64-asm.cfg -o output.prg input.asm` | Custom linker `.cfg` needed if origin ≠ `$0801` (`--cpu 6502X` for illegal opcodes) |
 
 [tass_url]: https://tass64.sourceforge.net/
 [acme_url]: https://sourceforge.net/projects/acme-crossass/
@@ -133,12 +133,12 @@ Contiguous runs of identical bytes meeting the **Fill run threshold** in [Docume
 
 Scopes isolate local label names inside subroutines (see [Block Types — Scopes](blocks.md#scopes)):
 
-| Assembler         | Start Directive | End Directive | Notes                                     |
-| :---------------- | :-------------- | :------------ | :---------------------------------------- |
-| **64tass**        | `.block`        | `.bend`       | Scope label precedes `.block`             |
-| **ACME**          | —               | —             | Not supported (omitted on export)         |
-| **ca65**          | `.proc`         | `.endproc`    | Unnamed scopes default to `unnamed_scope` |
-| **KickAssembler** | `{`             | `}`           | Scope label precedes `{`                  |
+| Assembler         | Start Directive | End Directive | Notes                                                                  |
+| :---------------- | :-------------- | :------------ | :--------------------------------------------------------------------- |
+| **64tass**        | `.block`        | `.bend`       | Scope label precedes `.block`                                          |
+| **ACME**          | —               | —             | Not supported (omitted on export)                                      |
+| **ca65**          | `.proc`         | `.endproc`    | Unnamed scopes use `unnamed_scope_<addr>` (`_r<id>_<addr>` in regions) |
+| **KickAssembler** | `{`             | `}`           | Scope label precedes `{`                                               |
 
 ### Local Labels & Width Prefixes
 
@@ -149,12 +149,12 @@ Scopes isolate local label names inside subroutines (see [Block Types — Scopes
 
 Address Regions emit native pseudo-PC directives with optional physical pre-labels (see [Block Types — Address Regions & Relocated Code](blocks.md#address-regions-relocated-code)):
 
-| Assembler         | Start Directive     | End Directive     | Notes                                                 |
-| :---------------- | :------------------ | :---------------- | :---------------------------------------------------- |
-| **64tass**        | `.logical $XXXX`    | `.endlogical`     | Places optional physical pre-label outside block     |
-| **ACME**          | `!pseudopc $XXXX {` | `}`               | Wraps relocated span in braces                        |
+| Assembler         | Start Directive     | End Directive     | Notes                                                                                             |
+| :---------------- | :------------------ | :---------------- | :------------------------------------------------------------------------------------------------ |
+| **64tass**        | `.logical $XXXX`    | `.endlogical`     | Places optional physical pre-label outside block                                                  |
+| **ACME**          | `!pseudopc $XXXX {` | `}`               | Wraps relocated span in braces                                                                    |
 | **ca65**          | `.org $XXXX`        | `.reloc` + `.org` | Emits `.reloc` (and `.org` when Base Space resumes). Omitted at EOF or before an adjacent `.org`. |
-| **KickAssembler** | `.pseudopc $XXXX {` | `}`               | Optional physical pre-label precedes `.pseudopc`      |
+| **KickAssembler** | `.pseudopc $XXXX {` | `}`               | Optional physical pre-label precedes `.pseudopc`                                                  |
 
 ---
 

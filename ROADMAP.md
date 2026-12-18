@@ -4,13 +4,11 @@
 
 Regenerator 2000 aims to be the ultimate interactive disassembler for retro computing systems.
 Our philosophy is **visual fidelity and system-native idioms**.
-We do not want to just say "we support Commodore 64" because it uses a 6502;
-we want the disassembler to _understand_ each target system—its memory maps,
-its specific graphics modes, custom chips, and hardware registers.
+We do not simply claim "Commodore 64 support" because it uses a 6502.
+We want the disassembler to _understand_ each target system: its memory maps, graphics modes, custom chips, and hardware registers.
 
-To achieve this without compromising code quality, the core architecture has been modernized with a zero-cost
-`TargetSystem` domain model, modular action handlers, unified sparse address metadata (`AnnotationManager`), and a
-standalone `regenerator2000-unpacker` crate.
+The core architecture uses a zero-cost `TargetSystem` domain model, modular action handlers, and sparse address metadata (`AnnotationManager`).
+It also isolates binary unpacking in a standalone `regenerator2000-unpacker` crate.
 
 ---
 
@@ -30,9 +28,9 @@ Full native support for the entire Commodore 8-bit machine family is **100% Ship
 
 ---
 
-### 📦 v1.0 - Polishing & Stability (`v1.0.0-rc1`)
+### 📦 v1.0 - Polishing & Stability (`v1.0.0-rc2`)
 
-_Current stage: `v1.0.0-rc1` (next: `1.0.0` GA)_
+_Current stage: `v1.0.0-rc2` (next: `1.0.0` GA)_
 
 - [x] Standalone `regenerator2000-unpacker` crate with 26-family packer detection and optional `embedded-roms`.
 - [x] Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
@@ -40,7 +38,7 @@ _Current stage: `v1.0.0-rc1` (next: `1.0.0` GA)_
 - [x] Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
 - [x] MCP server for automated AI agent collaboration (stdio and HTTP transports, 33 tools, 6 resources).
 - [x] Roundtrip assembler verification (`--verify`) across 64tass, ACME, KickAssembler, and ca65.
-- [ ] Final QA, screenshot updates, and `v1.0.0` release.
+- [ ] Final QA and `v1.0.0` release.
 
 ---
 

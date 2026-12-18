@@ -48,57 +48,57 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 
 ## Disassembly — Editing
 
-| Action                                                | Shortcut                      |
-| :---------------------------------------------------- | :---------------------------- |
-| **Disassemble Address (flow analysis)**               | ++d++                         |
-| **Convert to Code**                                   | ++c++                         |
-| **Convert to Byte**                                   | ++b++                         |
-| **Convert to Word**                                   | ++w++                         |
-| **Convert to Address**                                | ++a++                         |
-| **Convert to PETSCII Text**                           | ++p++                         |
-| **Convert to Screencode Text**                        | ++s++                         |
-| **Convert to External File**                          | ++shift+e++                   |
-| **Convert to Undefined**                              | ++question-mark++             |
-| **Set Lo/Hi Address Table**                           | ++less-than++                 |
-| **Set Hi/Lo Address Table**                           | ++greater-than++              |
-| **Set Lo/Hi Word Table**                              | ++comma++                     |
-| **Set Hi/Lo Word Table**                              | ++period++                    |
-| **Pack Lo/Hi Address (Immediate Mode)**               | ++open-bracket++              |
-| **Pack Hi/Lo Address (Immediate Mode)**               | ++close-bracket++             |
-| **Next/Prev Immediate Mode Format** _(Hex, Dec, Bin)_ | ++i++ / ++shift+i++           |
-| **Apply Enum** _(Immediate, Byte, Word)_              | ++e++                         |
-| **Manage Enums...**                                   | _(menu only)_                 |
-| **Set Label**                                         | ++l++                         |
-| **Set Symbolic Offset**                               | ++o++                         |
-| **Increment/Decrement Symbolic Offset**               | ++plus++ / ++minus++ (or `=`) |
-| **Add Side Comment**                                  | ++semicolon++                 |
-| **Add Line Comment**                                  | ++colon++                     |
-| **Routine (Scope)**                                   | ++r++                         |
-| **Relocate (Pseudo-PC)**                              | ++shift+r++                   |
-| **Nudge Scope Boundary**                              | ++alt+up++ / ++alt+down++     |
-| **Remove Scope / Exclude External Address**           | ++delete++                    |
-| **Toggle Splitter**                                   | ++pipe++                      |
-| **Toggle Collapsed Block**                            | ++ctrl+k++                    |
-| **Toggle Bookmark**                                   | ++ctrl+b++                    |
+| Action                                                | Shortcut                                      |
+| :---------------------------------------------------- | :-------------------------------------------- |
+| **Disassemble Address (flow analysis)**               | ++d++                                         |
+| **Convert to Code**                                   | ++c++                                         |
+| **Convert to Byte**                                   | ++b++                                         |
+| **Convert to Word**                                   | ++w++                                         |
+| **Convert to Address**                                | ++a++                                         |
+| **Convert to PETSCII Text**                           | ++p++                                         |
+| **Convert to Screencode Text**                        | ++s++                                         |
+| **Convert to External File**                          | ++shift+e++                                   |
+| **Convert to Undefined**                              | ++question-mark++                             |
+| **Set Lo/Hi Address Table**                           | ++less-than++                                 |
+| **Set Hi/Lo Address Table**                           | ++greater-than++                              |
+| **Set Lo/Hi Word Table**                              | ++comma++                                     |
+| **Set Hi/Lo Word Table**                              | ++period++                                    |
+| **Pack Lo/Hi Address (Immediate Mode)**               | ++open-bracket++                              |
+| **Pack Hi/Lo Address (Immediate Mode)**               | ++close-bracket++                             |
+| **Next/Prev Immediate Mode Format** _(Hex, Dec, Bin)_ | ++i++ / ++shift+i++                           |
+| **Apply Enum** _(Immediate, Byte, Word)_              | ++e++                                         |
+| **Manage Enums...**                                   | _(menu only)_                                 |
+| **Set Label**                                         | ++l++                                         |
+| **Set Symbolic Offset**                               | ++o++                                         |
+| **Increment/Decrement Symbolic Offset**               | ++plus++ / ++minus++ (or `=`)                 |
+| **Add Side Comment**                                  | ++semicolon++                                 |
+| **Add Line Comment**                                  | ++colon++                                     |
+| **Routine (Scope)**                                   | ++r++                                         |
+| **Relocate (Pseudo-PC)**                              | ++shift+r++                                   |
+| **Nudge Scope Boundary**                              | ++alt+up++ / ++alt+down++                     |
+| **Remove Scope / Exclude External Address**           | ++delete++                                    |
+| **Toggle Splitter**                                   | ++pipe++                                      |
+| **Toggle Collapsed Block**                            | ++ctrl+k++                                    |
+| **Toggle Bookmark**                                   | ++ctrl+b++                                    |
 | **List Bookmarks**                                    | ++ctrl+shift+b++ or ++alt+b++ (`Alt+Shift+B`) |
-| **Analyze**                                           | ++ctrl+a++                    |
+| **Analyze**                                           | ++ctrl+a++                                    |
 
 ---
 
 ## Disassembly — Navigation
 
-| Action                                                  | Shortcut                            |
-| :------------------------------------------------------ | :---------------------------------- |
+| Action                                                  | Shortcut                                               |
+| :------------------------------------------------------ | :----------------------------------------------------- |
 | **Move Cursor**                                         | ++up++ / ++down++ / ++j++ / ++k++                      |
 | **Page Up/Down**                                        | ++page-up++ / ++page-down++ or ++ctrl+u++ / ++ctrl+d++ |
-| **Home/End**                                            | ++home++ / ++end++                  |
-| **Jump to Address**                                     | ++ctrl+g++ or ++alt+g++             |
-| **Jump to Line**                                        | ++ctrl+shift+g++ or ++alt+shift+g++ |
-| **Jump to Line / End of File**                          | number + ++shift+g++                |
-| **Jump to Operand** _(1 target jumps, 2+ opens picker)_ | ++enter++                           |
-| **Jump Back (History)**                                 | ++backspace++                       |
-| **Next Unexplored Block**                               | ++ctrl+n++ or ++alt+n++             |
-| **Prev Unexplored Block**                               | ++ctrl+shift+n++ or ++alt+shift+n++ |
+| **Home/End**                                            | ++home++ / ++end++                                     |
+| **Jump to Address**                                     | ++ctrl+g++ or ++alt+g++                                |
+| **Jump to Line**                                        | ++ctrl+shift+g++ or ++alt+shift+g++                    |
+| **Jump to Line / End of File**                          | number + ++shift+g++                                   |
+| **Jump to Operand** _(1 target jumps, 2+ opens picker)_ | ++enter++                                              |
+| **Jump Back (History)**                                 | ++backspace++                                          |
+| **Next Unexplored Block**                               | ++ctrl+n++ or ++alt+n++                                |
+| **Prev Unexplored Block**                               | ++ctrl+shift+n++ or ++alt+shift+n++                    |
 
 ---
 
@@ -106,9 +106,9 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 
 ### Hexdump
 
-| Action                                                                     | Shortcut                             |
-| :------------------------------------------------------------------------- | :----------------------------------- |
-| **Column Navigation**                                                      | ++left++ / ++right++ / ++h++ / ++l++ |
+| Action                                                                     | Shortcut                                                         |
+| :------------------------------------------------------------------------- | :--------------------------------------------------------------- |
+| **Column Navigation**                                                      | ++left++ / ++right++ / ++h++ / ++l++                             |
 | **Toggle Visual Mode**                                                     | ++shift+v++                                                      |
 | **Select Bytes**                                                           | ++shift+up++ / ++shift+down++ / ++shift+left++ / ++shift+right++ |
 | **Clear Selection**                                                        | ++escape++                                                       |
@@ -164,35 +164,35 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 
 ## Live Debugger (VICE)
 
-| Action                     | Shortcut     |
-| :------------------------- | :----------- |
-| **Toggle Breakpoint**      | ++f2++       |
-| **Toggle Breakpoint...**   | ++shift+f2++ |
-| **Watchpoint**             | ++f6++       |
-| **Memory Dump...**         | ++m++        |
-| **Run to Cursor**          | ++f4++       |
-| **Step Instruction**       | ++f7++       |
-| **Step Over**              | ++f8++       |
-| **Step Out**               | ++shift+f8++ |
-| **Continue**               | ++f9++       |
+| Action                   | Shortcut     |
+| :----------------------- | :----------- |
+| **Toggle Breakpoint**    | ++f2++       |
+| **Toggle Breakpoint...** | ++shift+f2++ |
+| **Watchpoint**           | ++f6++       |
+| **Memory Dump...**       | ++m++        |
+| **Run to Cursor**        | ++f4++       |
+| **Step Instruction**     | ++f7++       |
+| **Step Over**            | ++f8++       |
+| **Step Out**             | ++shift+f8++ |
+| **Continue**             | ++f9++       |
 
 ---
 
 ## Search & Selection
 
-| Action                     | Shortcut                                              |
-| :------------------------- | :---------------------------------------------------- |
-| **Vim Search**             | ++slash++                                             |
-| **Next / Previous Match**  | ++n++ / ++shift+n++                                   |
-| **Search Dialog**          | ++ctrl+f++                                            |
-| **Find Next / Previous**   | ++f3++ / ++shift+f3++                                 |
-| **Go to symbol**           | ++ctrl+p++                                            |
-| **Go to Cross References** | ++ctrl+x++                                            |
-| **Toggle Visual Mode**     | ++shift+v++                                           |
+| Action                     | Shortcut                                                    |
+| :------------------------- | :---------------------------------------------------------- |
+| **Vim Search**             | ++slash++                                                   |
+| **Next / Previous Match**  | ++n++ / ++shift+n++                                         |
+| **Search Dialog**          | ++ctrl+f++                                                  |
+| **Find Next / Previous**   | ++f3++ / ++shift+f3++                                       |
+| **Go to symbol**           | ++ctrl+p++                                                  |
+| **Go to Cross References** | ++ctrl+x++                                                  |
+| **Toggle Visual Mode**     | ++shift+v++                                                 |
 | **Select Text**            | ++shift+up++ / ++shift+down++ / Visual Mode + ++j++ / ++k++ |
-| **Clear Selection**        | ++escape++                                            |
-| **Drag to Select**         | Mouse Drag                                            |
-| **Double-Click Line**      | Jump to Operand / Toggle Collapsed Block              |
+| **Clear Selection**        | ++escape++                                                  |
+| **Drag to Select**         | Mouse Drag                                                  |
+| **Double-Click Line**      | Jump to Operand / Toggle Collapsed Block                    |
 
 ---
 
@@ -230,11 +230,11 @@ Press ++enter++ on an **Address**, **Lo/Hi Address**, or **Hi/Lo Address** line 
 
 ## Dialog & Inline Search Controls
 
-| Surface | Controls |
-| :------ | :------- |
-| **Inline `/` Search** | `Ctrl+U` clear query · `Ctrl+W` delete previous word · `Up` recall previous query · `Backspace` on empty query cancels |
-| **Search Dialog (`Ctrl+F`)** | `Enter` search next · `Shift+Enter` search previous · `Tab` / `Shift+Tab` switch focus · `Alt+L`/`C`/`I`/`H`/`T`/`R`/`A`/`N` toggle filters · `h`/`j`/`k`/`l` + `Space` in filters · Mouse click / outside-click close |
-| **Go to Symbol (`Ctrl+P`)** | Filter by label name or hex address (`$1000`, `0x1000`) · `Ctrl+U` clear · `Ctrl+W` delete word · `Ctrl+N`/`Ctrl+P`, `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End` · Mouse scroll / click / double-click / outside-click |
-| **Find References (`Ctrl+X`)** | `Tab`/`Shift+Tab` or `a`/`r`/`w`/`c`/`J`/`o` filter by kind (`All`, `Read`, `Write`, `Call`, `Jump`, `Offset`) · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / double-click / outside-click |
-| **Open Recent (`Alt+O`)** | `1`–`9` quick-open · `Delete`/`Backspace` remove entry · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / outside-click |
-| **Modal Lists & Settings** | `j`/`k`/`h`/`l`, `Home`/`End`, `PageUp`/`PageDown`, `Ctrl+U` clear inputs, scroll wheel, row clicks, and outside-click close (`Backspace` goes to parent folder in File Browser) |
+| Surface                        | Controls                                                                                                                                                                                                                  |
+| :----------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Inline `/` Search**          | `Ctrl+U` clear query · `Ctrl+W` delete previous word · `Up` recall previous query · `Backspace` on empty query cancels                                                                                                    |
+| **Search Dialog (`Ctrl+F`)**   | `Enter` search next · `Shift+Enter` search previous · `Tab` / `Shift+Tab` switch focus · `Alt+L`/`C`/`I`/`H`/`T`/`R`/`A`/`N` toggle filters · `h`/`j`/`k`/`l` + `Space` in filters · Mouse click / outside-click close    |
+| **Go to Symbol (`Ctrl+P`)**    | Filter by label name or hex address (`$1000`, `0x1000`) · `Ctrl+U` clear · `Ctrl+W` delete word · `Ctrl+N`/`Ctrl+P`, `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End` · Mouse scroll / click / double-click / outside-click |
+| **Find References (`Ctrl+X`)** | `Tab`/`Shift+Tab` or `a`/`r`/`w`/`c`/`J`/`o` filter by kind (`All`, `Read`, `Write`, `Call`, `Jump`, `Offset`) · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / double-click / outside-click         |
+| **Open Recent (`Alt+O`)**      | `1`–`9` quick-open · `Delete`/`Backspace` remove entry · `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` · Mouse scroll / click / outside-click                                                                                |
+| **Modal Lists & Settings**     | `j`/`k`/`h`/`l`, `Home`/`End`, `PageUp`/`PageDown`, `Ctrl+U` clear inputs, scroll wheel, row clicks, and outside-click close (`Backspace` goes to parent folder in File Browser)                                          |

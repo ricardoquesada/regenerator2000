@@ -113,19 +113,19 @@ The analyzer keeps user labels unchanged and assigns normalized auto-labels to n
 
 ### User-Defined Labels
 
-| Prefix   | Full Name        | Description                                           |
-| :------- | :--------------- | :---------------------------------------------------- |
+| Prefix   | Full Name               | Description                                                                              |
+| :------- | :---------------------- | :--------------------------------------------------------------------------------------- |
 | `L_`     | User / LocalUserDefined | Default prefix for manual (++l++) and local labels (assemblers prepend `_`, `.`, or `@`) |
-| `scope_` | Auto Scope Start        | Auto-generated global start label for an unlabeled Scope (++r++) |
+| `scope_` | Auto Scope Start        | Auto-generated global start label for an unlabeled Scope (++r++)                         |
 
 ---
 
 ## Address Formatting
 
-| Address Range                            | Hex Digits | Example                      |
-| :--------------------------------------- | :--------: | :--------------------------- |
-| Zero page (`$00–$FF`) with ZP type       |     2      | `zpa_A0`, `zpf_30`, `zpp_FB` |
-| Zero page (`$00–$FF`) with absolute type |     4      | `a_00A0`, `f_0030`, `p_00FB` |
+| Address Range                                       | Hex Digits | Example                                |
+| :-------------------------------------------------- | :--------: | :------------------------------------- |
+| Zero page (`$00–$FF`) with ZP type                  |     2      | `zpa_A0`, `zpf_30`, `zpp_FB`           |
+| Zero page (`$00–$FF`) with absolute type            |     4      | `a_00A0`, `f_0030`, `p_00FB`           |
 | Above zero page (`$0100+`) or `ExternalJump` (`e_`) |     4      | `s_C000`, `j_1005`, `a_D020`, `e_00A0` |
 
 ---
