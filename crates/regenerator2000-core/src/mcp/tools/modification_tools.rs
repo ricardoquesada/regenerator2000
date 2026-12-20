@@ -1517,7 +1517,8 @@ pub(crate) fn create_project_enum_impl(
     let raw_map: BTreeMap<String, String> = serde_json::from_value(variants_val.clone())
         .map_err(|e| make_mcp_error(-32602, format!("Invalid variants parameter: {e}")))?;
 
-    let parsed_variants = EnumDefinition::parse_variants(raw_map);
+    let parsed_variants =
+        EnumDefinition::try_parse_variants(raw_map).map_err(|msg| make_mcp_error(-32602, msg))?;
 
     let definition = EnumDefinition {
         name: name.to_string(),
@@ -1596,7 +1597,7 @@ pub(crate) fn update_project_enum_impl(
     let variants = if let Some(v_val) = variants_val {
         let raw_map: BTreeMap<String, String> = serde_json::from_value(v_val.clone())
             .map_err(|e| make_mcp_error(-32602, format!("Invalid variants parameter: {e}")))?;
-        EnumDefinition::parse_variants(raw_map)
+        EnumDefinition::try_parse_variants(raw_map).map_err(|msg| make_mcp_error(-32602, msg))?
     } else {
         old_definition.variants.clone()
     };
@@ -1943,6 +1944,14 @@ fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpE
                 RegionKind::Relocated { runtime_origin }
             }
         };
+        let (disallow_inward, disallow_outward) = if kind == RegionKind::NonAddressable {
+            (false, false)
+        } else {
+            (
+                disallow_inward_opt.unwrap_or(false),
+                disallow_outward_opt.unwrap_or(false),
+            )
+        };
         let region = AddressRegion {
             id: app_state.address_map.next_region_id(),
             file_start,
@@ -1950,8 +1959,8 @@ fn set_region_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpE
             kind,
             name: name_opt.into_option(),
             pre_label: pre_label_opt.into_option(),
-            disallow_inward: disallow_inward_opt.unwrap_or(false),
-            disallow_outward: disallow_outward_opt.unwrap_or(false),
+            disallow_inward,
+            disallow_outward,
         };
         (region, false)
     };
@@ -3732,5 +3741,51 @@ mod tests {
                 .is_some(),
             "address_offset must be written to R1:$0335 (Offset(3))"
         );
+    }
+
+    #[test]
+    fn mcp_enum_rejects_invalid_variant_keys_and_non_addressable_region_clears_isolation() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load fixture");
+
+        let create_err =
+            create_project_enum_impl(&mut app_state, "COLORS", None, &json!({ "RED": "0" }))
+                .expect_err("non-numeric enum variant key must be rejected");
+        assert_eq!(create_err.code, -32602);
+        assert!(!app_state.enums.contains_key("COLORS"));
+
+        create_project_enum_impl(&mut app_state, "COLORS", None, &json!({ "0": "BLACK" }))
+            .expect("valid enum creation should succeed");
+        let update_err = update_project_enum_impl(
+            &mut app_state,
+            "COLORS",
+            None,
+            None,
+            Some(&json!({ "0xGG": "BAD" })),
+        )
+        .expect_err("invalid enum variant key on update must be rejected");
+        assert_eq!(update_err.code, -32602);
+
+        // Creating a NonAddressable region with disallow flags must clear them.
+        set_region_impl(
+            &mut app_state,
+            &json!({
+                "start_offset": 0,
+                "end_offset": 8,
+                "kind": "non_addressable",
+                "disallow_inward": true,
+                "disallow_outward": true
+            }),
+        )
+        .expect("create NonAddressable region");
+        let region = app_state
+            .address_map
+            .regions()
+            .first()
+            .expect("region persisted");
+        assert!(!region.disallow_inward);
+        assert!(!region.disallow_outward);
     }
 }

@@ -159,10 +159,22 @@ pub(crate) fn handle_tool_call_internal(
     view_state: &mut CoreViewState,
 ) -> Result<Value, McpError> {
     if name == "r2000_batch_execute" {
+        const MAX_BATCH_CALLS: usize = 256;
+
         let calls = args
             .get("calls")
             .and_then(|v| v.as_array())
             .ok_or_else(|| make_mcp_error(-32602, "Missing 'calls' array"))?;
+
+        if calls.len() > MAX_BATCH_CALLS {
+            return Err(make_mcp_error(
+                -32602,
+                format!(
+                    "Batch size {} exceeds maximum of {MAX_BATCH_CALLS} calls",
+                    calls.len()
+                ),
+            ));
+        }
 
         let mut validated_calls = Vec::with_capacity(calls.len());
         let default_args = json!({});
@@ -171,6 +183,12 @@ pub(crate) fn handle_tool_call_internal(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| make_mcp_error(-32602, "Missing 'name' in call"))?;
+            if tool_name == "r2000_batch_execute" {
+                return Err(make_mcp_error(
+                    -32602,
+                    "Nested r2000_batch_execute is not supported",
+                ));
+            }
             let tool_args = call.get("arguments").unwrap_or(&default_args);
             validated_calls.push((tool_name, tool_args));
         }
@@ -678,5 +696,39 @@ mod tests {
             app_state.labels.is_empty(),
             "failed batch validation must leave app_state unmutated"
         );
+    }
+
+    #[test]
+    fn test_batch_execute_rejects_nested_and_oversized_batches() {
+        let mut app_state = AppState::new();
+        let mut view_state = CoreViewState::default();
+        app_state
+            .load_binary(Addr(0x1000), vec![0xEA, 0x60])
+            .expect("load fixture");
+
+        let nested_err = handle_tool_call_internal(
+            "r2000_batch_execute",
+            &json!({
+                "calls": [
+                    { "name": "r2000_batch_execute", "arguments": { "calls": [] } }
+                ]
+            }),
+            &mut app_state,
+            &mut view_state,
+        )
+        .expect_err("nested r2000_batch_execute must be rejected");
+        assert_eq!(nested_err.code, -32602);
+
+        let oversized_calls: Vec<Value> = (0..257)
+            .map(|_| json!({ "name": "r2000_get_binary_info", "arguments": {} }))
+            .collect();
+        let size_err = handle_tool_call_internal(
+            "r2000_batch_execute",
+            &json!({ "calls": oversized_calls }),
+            &mut app_state,
+            &mut view_state,
+        )
+        .expect_err("batch exceeding 256 calls must be rejected");
+        assert_eq!(size_err.code, -32602);
     }
 }

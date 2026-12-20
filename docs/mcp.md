@@ -723,12 +723,12 @@ Execute multiple tool calls sequentially in a single request. Use this tool only
 
 Run dynamic 6502 unpacking analysis on the loaded binary payload.
 
-| Argument           | Type      | Required | Description                                                  |
-| :----------------- | :-------- | :------: | :----------------------------------------------------------- |
-| `depacker_address` | `string`  |    No    | Optional forced depacker address.                            |
-| `entry_point`      | `string`  |    No    | Optional forced entry point address (hex string or integer). |
-| `max_instructions` | `integer` |    No    | Maximum instructions to emulate.                             |
-| `return_address`   | `string`  |    No    | Optional forced return address.                              |
+| Argument           | Type                | Required | Description                                                  |
+| :----------------- | :------------------ | :------: | :----------------------------------------------------------- |
+| `depacker_address` | `integer \| string` |    No    | Optional forced depacker address (hex string or integer).    |
+| `entry_point`      | `integer \| string` |    No    | Optional forced entry point address (hex string or integer). |
+| `max_instructions` | `integer`           |    No    | Maximum instructions to emulate.                             |
+| `return_address`   | `integer \| string` |    No    | Optional forced return address (hex string or integer).      |
 ///
 
 /// details | `r2000_save_project` — Save the current project state to the active .regen2000proj file.

@@ -71,6 +71,89 @@ pub fn parse_address_arg(args: &Value, key: &str) -> Result<Addr, McpError> {
     parse_address_value(val, key)
 }
 
+/// Extracts an optional string parameter from `args[key]`, rejecting non-null non-string values.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `args[key]` is present and non-null but not a string.
+pub(crate) fn parse_optional_str_arg<'a>(
+    args: &'a Value,
+    key: &str,
+) -> Result<Option<&'a str>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(make_mcp_error(
+            -32602,
+            format!("Invalid '{key}' (expected a string)"),
+        )),
+    }
+}
+
+/// Extracts an optional boolean parameter from `args[key]`, rejecting non-null non-boolean values.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `args[key]` is present and non-null but not a boolean.
+pub(crate) fn parse_optional_bool_arg(args: &Value, key: &str) -> Result<Option<bool>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(make_mcp_error(
+            -32602,
+            format!("Invalid '{key}' (expected a boolean)"),
+        )),
+    }
+}
+
+/// Extracts an optional unsigned 64-bit integer from `args[key]`, rejecting non-null invalid values.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `args[key]` is present and non-null but not a non-negative integer.
+pub(crate) fn parse_optional_u64_arg(args: &Value, key: &str) -> Result<Option<u64>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+            make_mcp_error(
+                -32602,
+                format!("Invalid '{key}' (expected a non-negative integer)"),
+            )
+        }),
+    }
+}
+
+/// Extracts an optional string array parameter from `args[key]`, rejecting non-arrays or non-string items.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `args[key]` is present and non-null but not an array of strings.
+pub(crate) fn parse_optional_str_array_arg<'a>(
+    args: &'a Value,
+    key: &str,
+) -> Result<Option<Vec<&'a str>>, McpError> {
+    let Some(val) = args.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(arr) = val.as_array() else {
+        return Err(make_mcp_error(
+            -32602,
+            format!("Invalid '{key}' (expected an array of strings)"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(make_mcp_error(
+                -32602,
+                format!("Invalid element in '{key}' (expected strings)"),
+            ));
+        };
+        out.push(s);
+    }
+    Ok(Some(out))
+}
+
 /// Extracts and parses an optional 16-bit [`Addr`] parameter from `args[key]`.
 ///
 /// Returns `Ok(None)` when `key` is absent or `null`.

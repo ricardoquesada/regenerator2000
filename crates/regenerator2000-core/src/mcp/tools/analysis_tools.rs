@@ -10,8 +10,9 @@ use crate::disassembler::symbols;
 use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 use crate::mcp::tools::common::{
     AmbiguityCheck, ExternalPolicy, FilterRangeBounds, OffsetKeyName, make_ambiguous_address_error,
-    make_mcp_error, parse_address_value, parse_optional_filter_ranges,
-    parse_optional_region_id_arg, parse_optional_usize_arg, resolve_mcp_location,
+    make_mcp_error, parse_address_value, parse_optional_bool_arg, parse_optional_filter_ranges,
+    parse_optional_region_id_arg, parse_optional_str_arg, parse_optional_str_array_arg,
+    parse_optional_u64_arg, parse_optional_usize_arg, resolve_mcp_location,
     resolve_mcp_offset_range, validate_offset_in_optional_region, validate_region_exists,
 };
 use crate::mcp::types::McpError;
@@ -464,7 +465,7 @@ pub(crate) fn get_comments_impl(
         },
     )?;
 
-    let type_filter = match args.get("type").and_then(|v| v.as_str()) {
+    let type_filter = match parse_optional_str_arg(args, "type")? {
         Some("line") => Some("line"),
         Some("side") => Some("side"),
         Some(other) => {
@@ -630,7 +631,7 @@ pub(crate) fn get_blocks_impl(app_state: &AppState, filter: Option<&str>) -> Vec
 ///
 /// Returns [`McpError`] (`-32602`) if `region_id` or `offset` is invalid or out of bounds.
 fn get_blocks_filtered_impl(app_state: &AppState, args: &Value) -> Result<Vec<Value>, McpError> {
-    let filter = args.get("block_type").and_then(|v| v.as_str());
+    let filter = parse_optional_str_arg(args, "block_type")?;
     let region_filter = parse_optional_region_id_arg(args, "region_id")?;
     if let Some(rid) = region_filter {
         let _ = validate_region_exists(app_state, rid)?;
@@ -707,18 +708,10 @@ pub(crate) fn get_cross_references_impl(app_state: &AppState, address: Addr) -> 
 /// Returns [`McpError`] if `"kind"`, `"name"`, `"region_id"`, `"start_address"`, `"end_address"`,
 /// `"start_offset"`, or `"end_offset"` is invalid or ambiguous.
 pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec<Value>, McpError> {
-    let name_filter: Option<Vec<&str>> = args
-        .get("names")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect());
+    let name_filter = parse_optional_str_array_arg(args, "names")?;
 
-    let single_name_filter: Option<&str> = match args.get("name") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => (!s.is_empty()).then_some(s.as_str()),
-        Some(_) => {
-            return Err(make_mcp_error(-32602, "Invalid 'name' (expected a string)"));
-        }
-    };
+    let single_name_filter: Option<&str> =
+        parse_optional_str_arg(args, "name")?.filter(|s| !s.is_empty());
 
     let region_filter = parse_optional_region_id_arg(args, "region_id")?;
     if let Some(rid) = region_filter {
@@ -738,7 +731,7 @@ pub(crate) fn get_symbols_impl(app_state: &AppState, args: &Value) -> Result<Vec
         },
     )?;
 
-    let kind_raw = args.get("kind").and_then(|v| v.as_str());
+    let kind_raw = parse_optional_str_arg(args, "kind")?;
     let kind_lower = kind_raw.map(str::to_ascii_lowercase);
     let kind_filter = match kind_lower.as_deref() {
         Some("user") => Some("user"),
@@ -1440,7 +1433,7 @@ fn search_memory_impl(app_state: &AppState, args: &Value) -> Result<Value, McpEr
         .get("query")
         .and_then(|v| v.as_str())
         .ok_or_else(|| make_mcp_error(-32602, "Missing 'query'"))?;
-    let encoding = args.get("encoding").and_then(|v| v.as_str());
+    let encoding = parse_optional_str_arg(args, "encoding")?;
     let region_filter = parse_optional_region_id_arg(args, "region_id")?;
     let offset_filter = parse_optional_usize_arg(args, "offset")?;
 
@@ -1516,32 +1509,21 @@ fn search_disassembly_impl(app_state: &AppState, args: &Value) -> Result<Value, 
         let _ = validate_region_exists(app_state, rid)?;
     }
 
-    let use_regex = args
-        .get("use_regex")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let use_regex = parse_optional_bool_arg(args, "use_regex")?.unwrap_or(false);
     let filters = SearchFilters {
-        labels: args
-            .get("search_labels")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        comments: args
-            .get("search_comments")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        instructions: args
-            .get("search_instructions")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
+        labels: parse_optional_bool_arg(args, "search_labels")?.unwrap_or(true),
+        comments: parse_optional_bool_arg(args, "search_comments")?.unwrap_or(true),
+        instructions: parse_optional_bool_arg(args, "search_instructions")?.unwrap_or(true),
         hex_bytes: false,
         text: false,
         use_regex,
     };
-    let max_results = args
-        .get("max_results")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(50);
+    let max_results = match parse_optional_u64_arg(args, "max_results")? {
+        Some(n) => usize::try_from(n).map_err(|_| {
+            make_mcp_error(-32602, format!("Invalid 'max_results': {n} out of range"))
+        })?,
+        None => 50,
+    };
 
     let results =
         search::search_disassembly(app_state, query, &filters, region_filter, max_results)
@@ -1642,10 +1624,7 @@ fn list_regions_impl(app_state: &AppState) -> Value {
 /// Returns [`McpError`] if the range or `"view"` parameter is invalid or ambiguous across overlays.
 fn read_region_impl(app_state: &AppState, args: &Value) -> Result<Value, McpError> {
     let resolved = resolve_mcp_offset_range(app_state, args)?;
-    let view = args
-        .get("view")
-        .and_then(|v| v.as_str())
-        .unwrap_or("disasm");
+    let view = parse_optional_str_arg(args, "view")?.unwrap_or("disasm");
 
     let text = match view {
         "disasm" => {
@@ -1674,10 +1653,7 @@ fn read_selected_impl(
     view_state: &CoreViewState,
     args: &Value,
 ) -> Result<Value, McpError> {
-    let view = args
-        .get("view")
-        .and_then(|v| v.as_str())
-        .unwrap_or("disasm");
+    let view = parse_optional_str_arg(args, "view")?.unwrap_or("disasm");
 
     let text = match view {
         "disasm" => {
@@ -3048,5 +3024,57 @@ mod tests {
             .find(|v| v["label"] == "na_hdr")
             .expect("na_hdr hit");
         assert_eq!(pre_hit["address"], "$0808");
+    }
+
+    #[test]
+    fn mcp_analysis_tools_reject_wrong_typed_optional_arguments() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        let view_state = CoreViewState::new();
+
+        assert_eq!(
+            get_symbols_impl(&app_state, &json!({ "names": "MAIN" }))
+                .expect_err("string names must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            get_symbols_impl(&app_state, &json!({ "names": [123] }))
+                .expect_err("non-string element in names must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            get_symbols_impl(&app_state, &json!({ "kind": 123 }))
+                .expect_err("non-string kind must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            get_comments_impl(&app_state, &json!({ "type": 123 }))
+                .expect_err("non-string type must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            get_blocks_filtered_impl(&app_state, &json!({ "block_type": 123 }))
+                .expect_err("non-string block_type must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            search_disassembly_impl(&app_state, &json!({ "query": "nop", "max_results": -1 }))
+                .expect_err("negative max_results must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            read_selected_impl(&app_state, &view_state, &json!({ "view": 1 }))
+                .expect_err("non-string view must fail")
+                .code,
+            -32602
+        );
     }
 }

@@ -3,7 +3,9 @@
 //! This module defines schemas and execution handlers that unpack compressed 6502 binaries,
 //! save `.regen2000proj` project files, and step backward or forward through the undo stack.
 
-use crate::mcp::tools::common::{make_mcp_error, parse_optional_address_arg};
+use crate::mcp::tools::common::{
+    make_mcp_error, parse_optional_address_arg, parse_optional_u64_arg,
+};
 use crate::mcp::types::McpError;
 use crate::navigation;
 #[cfg(test)]
@@ -31,9 +33,9 @@ pub fn tool_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "entry_point": { "type": "string", "description": "Optional forced entry point address (hex string or integer)." },
-                    "return_address": { "type": "string", "description": "Optional forced return address." },
-                    "depacker_address": { "type": "string", "description": "Optional forced depacker address." },
+                    "entry_point": { "type": ["integer", "string"], "description": "Optional forced entry point address (hex string or integer)." },
+                    "return_address": { "type": ["integer", "string"], "description": "Optional forced return address (hex string or integer)." },
+                    "depacker_address": { "type": ["integer", "string"], "description": "Optional forced depacker address (hex string or integer)." },
                     "max_instructions": { "type": "integer", "description": "Maximum instructions to emulate." }
                 }
             }
@@ -86,7 +88,7 @@ fn build_unpack_config(app_state: &AppState, args: &Value) -> Result<UnpackConfi
         ..UnpackConfig::default()
     };
 
-    if let Some(max_inst) = args.get("max_instructions").and_then(Value::as_u64) {
+    if let Some(max_inst) = parse_optional_u64_arg(args, "max_instructions")? {
         config.max_instructions = max_inst.min(MAX_MCP_UNPACK_INSTRUCTIONS);
     }
 
@@ -110,6 +112,7 @@ fn unpack_binary_impl(
             .map_err(|e| make_mcp_error(-32603, format!("Unpack failed: {e}")))?;
 
     let outcome = app_state.apply_unpack_result(&result);
+    view_state.reset_for_new_binary();
     navigation::perform_jump_to_address_no_history(app_state, view_state, outcome.entry_point);
 
     Ok(json!({
@@ -350,5 +353,46 @@ mod tests {
             config.max_instructions
         );
         assert_eq!(config.max_instructions, MAX_MCP_UNPACK_INSTRUCTIONS);
+
+        // Wrong-typed or negative max_instructions must be rejected with -32602.
+        let neg_err = build_unpack_config(&app_state, &json!({ "max_instructions": -1 }))
+            .expect_err("negative max_instructions must fail");
+        assert_eq!(neg_err.code, -32602);
+
+        let str_err = build_unpack_config(&app_state, &json!({ "max_instructions": "1000" }))
+            .expect_err("string max_instructions must fail");
+        assert_eq!(str_err.code, -32602);
+    }
+
+    #[test]
+    fn mcp_unpack_binary_clears_stale_selections_and_navigation_history() {
+        use crate::view_state::{ActivePane, NavigationTarget};
+
+        let mut app_state = AppState::new();
+        // Minimal BASIC header (`10 SYS 2061`) followed by `LDA #$60; STA $0900; JMP $FFD5`.
+        let prg = vec![
+            0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00, 0xA9, 0x60,
+            0x8D, 0x00, 0x09, 0x4C, 0xD5, 0xFF,
+        ];
+        app_state
+            .load_binary(Addr(0x0801), prg)
+            .expect("load packed fixture");
+
+        let mut view_state = CoreViewState::new();
+        view_state.is_visual_mode = true;
+        view_state.selection_start = Some(999);
+        view_state.hex_cursor_index = 42;
+        view_state.blocks_selected_index = Some(5);
+        view_state
+            .navigation_history
+            .push((ActivePane::Disassembly, NavigationTarget::Address(0x0801)));
+
+        unpack_binary_impl(&mut app_state, &mut view_state, &json!({}))
+            .expect("unpack should succeed");
+
+        assert!(!view_state.has_any_selection());
+        assert!(view_state.navigation_history.is_empty());
+        assert_eq!(view_state.hex_cursor_index, 0);
+        assert_eq!(view_state.blocks_selected_index, None);
     }
 }
