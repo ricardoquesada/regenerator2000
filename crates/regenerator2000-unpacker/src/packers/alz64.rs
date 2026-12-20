@@ -69,16 +69,8 @@ const BASE_HINTS: Hints = Hints {
 /// - Indirect stub base pointer `p = $0900` at `$0814..=$0815`.
 /// - Tail marker `02 E6 C7 8D 01 08` at `p + $CB..=p + $D0` (`$09CB..=$09D0`, sets `start_addr = $0801`).
 /// - Final `JMP $2000` (`4C 00 20`) at `p + $F1..=p + $F3` (`$09F1..=$09F3`).
-///
-/// # Examples
-/// ```
-/// use regenerator2000_unpacker::packers::alz64::build_quiss_fixture;
-///
-/// let prg = build_quiss_fixture();
-/// assert_eq!(prg[0x080B - 0x0801], 0xA2);
-/// ```
 #[must_use]
-pub const fn build_quiss_fixture() -> [u8; 0x01F4] {
+pub(crate) const fn build_quiss_fixture() -> [u8; 0x01F4] {
     let mut buf = [0u8; 0x01F4];
     let base: usize = 0x0801;
 
@@ -129,16 +121,9 @@ pub const fn build_quiss_fixture() -> [u8; 0x01F4] {
 /// - Indirect stub base pointer `p = $0900` at `$0813..=$0814`.
 /// - Tail marker `02 E6 C7 8D 01 08` at `p + $E6..=p + $EB` (`$09E6..=$09EB`, sets `start_addr = $0801`).
 /// - Final `JMP $2000` (`4C 00 20`) at `p + $FD..=p + $FF` (`$09FD..=$09FF`).
-///
-/// # Examples
-/// ```
-/// use regenerator2000_unpacker::packers::alz64::build_kabuto_fixture;
-///
-/// let prg = build_kabuto_fixture();
-/// assert_eq!(prg[0x080E - 0x0801], 0x86);
-/// ```
+#[cfg(test)]
 #[must_use]
-pub const fn build_kabuto_fixture() -> [u8; 0x0200] {
+pub(crate) const fn build_kabuto_fixture() -> [u8; 0x0200] {
     let mut buf = [0u8; 0x0200];
     let base: usize = 0x0801;
 

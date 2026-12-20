@@ -30,7 +30,7 @@ const BASE_HINTS: Hints = Hints {
 /// Builds a synthetic `Fast Packer v1.0` raw payload (no 2-byte PRG header)
 /// for `$0801..=$0A93` (659 bytes).
 #[must_use]
-pub const fn build_fixture() -> [u8; 0x293] {
+pub(crate) const fn build_fixture() -> [u8; 0x293] {
     let mut buf = [0u8; 0x293];
     let base: usize = 0x0801;
 

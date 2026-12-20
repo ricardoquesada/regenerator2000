@@ -39,7 +39,7 @@ const BASE_HINTS: Hints = Hints {
 
 /// Builds a synthetic `6Pack/G*P` raw payload (no 2-byte PRG header) for `$0801..=$08C4` (196 bytes).
 #[must_use]
-pub const fn build_fixture() -> [u8; 0xC4] {
+pub(crate) const fn build_fixture() -> [u8; 0xC4] {
     let mut buf = [0u8; 0xC4];
     let base: usize = 0x0801;
 

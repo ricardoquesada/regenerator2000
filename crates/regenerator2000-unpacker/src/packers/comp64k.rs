@@ -44,7 +44,7 @@ const BASE_HINTS: Hints = Hints {
 /// Builds a synthetic `Compress64k/Hermit v1.3 (RLE)` raw payload (no 2-byte PRG header)
 /// for `$0801..=$08FE` (254 bytes).
 #[must_use]
-pub const fn build_v13_fixture() -> [u8; 0xFE] {
+pub(crate) const fn build_v13_fixture() -> [u8; 0xFE] {
     let mut buf = [0u8; 0xFE];
     let base: usize = 0x0801;
 

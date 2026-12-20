@@ -135,10 +135,15 @@ pub fn unpack(
 /// `basic_start` and extracts the target jump address.
 ///
 /// Unlike [`basic::find_sys_address`], this helper assumes `mem` is indexed directly by
-/// 16-bit machine address (`load_origin = None`) and does not filter by [`TargetMachine`].
+/// 16-bit machine address (`load_origin = None`). When `machine` is `Some(sys)` and
+/// `!sys.is_commodore_basic()`, this returns `None`.
 #[must_use]
-pub(crate) fn find_sys_address(mem: &[u8], basic_start: u16) -> Option<u16> {
-    basic::find_sys_address(mem, usize::from(basic_start), None, None)
+pub(crate) fn find_sys_address(
+    mem: &[u8],
+    basic_start: u16,
+    machine: Option<TargetMachine>,
+) -> Option<u16> {
+    basic::find_sys_address(mem, usize::from(basic_start), None, machine)
 }
 
 #[cfg(test)]
@@ -168,8 +173,16 @@ mod tests {
         let mut mem = vec![0u8; 0x1_0000];
         let sys_line = [0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00];
         mem[0x0801..0x0801 + sys_line.len()].copy_from_slice(&sys_line);
-        assert_eq!(find_sys_address(&mem, 0x0801), Some(2061));
-        assert_eq!(find_sys_address(&mem, 0x1000), None);
+        assert_eq!(find_sys_address(&mem, 0x0801, None), Some(2061));
+        assert_eq!(
+            find_sys_address(&mem, 0x0801, Some(TargetMachine::C64)),
+            Some(2061)
+        );
+        assert_eq!(
+            find_sys_address(&mem, 0x0801, Some(TargetMachine::C1541)),
+            None
+        );
+        assert_eq!(find_sys_address(&mem, 0x1000, None), None);
     }
 
     #[test]

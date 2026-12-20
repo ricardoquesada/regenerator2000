@@ -24,13 +24,18 @@ impl PackerInfo {
     ///
     /// # Examples
     /// ```
-    /// use regenerator2000_unpacker::packers::{LoadedImage, PackerInfo, eagle};
+    /// use regenerator2000_unpacker::packers::{LoadedImage, PackerInfo, detect};
     ///
-    /// let fixture = eagle::SPEC.build_fixture_memory();
-    /// let image = LoadedImage::for_c64(&fixture.mem, fixture.load_addr, fixture.load_end);
-    /// let sig_match = eagle::SPEC.detect(&image).expect("Eagle fixture matches SPEC");
+    /// let mut mem = vec![0u8; 0x1000];
+    /// mem[0x080D..0x0817]
+    ///     .copy_from_slice(&[0x78, 0xA9, 0x34, 0x85, 0x01, 0x00, 0xB7, 0xBD, 0x1E, 0x08]);
+    /// mem[0x0886..=0x0887].copy_from_slice(&0x0801u16.to_le_bytes());
+    /// mem[0x08CB..=0x08CC].copy_from_slice(&0x2000u16.to_le_bytes());
+    ///
+    /// let image = LoadedImage::for_c64(&mem, 0x0801, 0x0950);
+    /// let sig_match = detect(&image).expect("ByteBoozer signature matches");
     /// let info = PackerInfo::resolve(&image, &sig_match);
-    /// assert_eq!(info.name, "Eagle Cruncher");
+    /// assert_eq!(info.name, "ByteBoozer");
     /// ```
     #[must_use]
     pub fn resolve(image: &LoadedImage<'_>, sig_match: &SignatureMatch) -> Self {

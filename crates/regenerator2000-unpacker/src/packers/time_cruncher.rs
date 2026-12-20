@@ -120,7 +120,13 @@ fn resolve_time_cruncher(
     }
 
     // Without a BASIC `SYS` line, enter at `$081A` (`SEI`) if `$0818` starts with a 2-byte skip, else `$0818`.
-    let forced_entry = if find_sys_address(mem, image.system.default_basic_start()).is_none() {
+    let forced_entry = if find_sys_address(
+        mem,
+        image.system.default_basic_start(),
+        Some(image.system),
+    )
+    .is_none()
+    {
         let entry = if image.read_u8(0x081A) == Some(0x78) {
             0x081A
         } else {

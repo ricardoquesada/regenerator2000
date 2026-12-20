@@ -933,9 +933,11 @@ pub struct PackerSpec {
     /// Optional factory that creates emulation-time [`PackerHooks`].
     pub hooks: Option<HooksFactory>,
     /// Minimal synthetic payload bytes placed at `fixture_load_addr` for registry self-tests.
-    pub fixture: &'static [u8],
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fixture: &'static [u8],
     /// Load address where self-tests place `fixture` in memory.
-    pub fixture_load_addr: u16,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fixture_load_addr: u16,
 }
 
 impl PackerSpec {
@@ -1026,8 +1028,9 @@ impl PackerSpec {
     }
 
     /// Builds a 64 KB memory buffer with `self.fixture` loaded at `self.fixture_load_addr`.
+    #[cfg(test)]
     #[must_use]
-    pub fn build_fixture_memory(&self) -> FixtureMemory {
+    pub(crate) fn build_fixture_memory(&self) -> FixtureMemory {
         let mut mem = vec![0u8; 0x1_0000];
         let start = usize::from(self.fixture_load_addr);
         let copy_len = self.fixture.len().min(0x1_0000_usize.saturating_sub(start));
@@ -1042,14 +1045,15 @@ impl PackerSpec {
 }
 
 /// 64 KB memory buffer initialized with a packer's synthetic fixture payload.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FixtureMemory {
+pub(crate) struct FixtureMemory {
     /// Full 64 KB RAM image with the fixture bytes copied at [`Self::load_addr`].
-    pub mem: Vec<u8>,
+    pub(crate) mem: Vec<u8>,
     /// Inclusive 16-bit load address where the fixture begins.
-    pub load_addr: u16,
+    pub(crate) load_addr: u16,
     /// Exclusive 16-bit end address after the copied fixture payload.
-    pub load_end: u16,
+    pub(crate) load_end: u16,
 }
 
 // ===========================================================================

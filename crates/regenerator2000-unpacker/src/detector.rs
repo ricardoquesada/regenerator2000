@@ -9,6 +9,7 @@ pub enum TrimMode {
     /// Trim small trailing diff clusters using [`trim_trailing_clusters`].
     TrimTrailing,
     /// Keep the full span up to the highest changed or written byte.
+    #[cfg_attr(not(test), allow(dead_code))]
     KeepTrailing,
 }
 

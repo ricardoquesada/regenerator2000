@@ -109,7 +109,12 @@ fn resolve_dali(image: &LoadedImage<'_>, sig_match: &SignatureMatch) -> Option<R
     // whenever `q_addr != 0x080D` or no BASIC `SYS` line exists so stubs starting at `$080D` still
     // receive `forced_entry` and `DALI_033F_PATCHES`.
     if (q_addr != 0x080D
-        || find_sys_address(image.mem, image.system.default_basic_start()).is_none())
+        || find_sys_address(
+            image.mem,
+            image.system.default_basic_start(),
+            Some(image.system),
+        )
+        .is_none())
         && image.read_u32_le(q) == Some(0x9A0B_A278)
         && image.read_u32_le(q + 4) == Some(0xB748_ECA0)
         && image.read_u32_le(q + 0x11) == Some(0x3400_034C)

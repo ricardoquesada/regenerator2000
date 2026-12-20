@@ -48,7 +48,7 @@
 pub mod basic;
 pub mod bus;
 mod cia;
-pub mod detector;
+pub(crate) mod detector;
 pub mod engine;
 pub mod error;
 pub mod machine;

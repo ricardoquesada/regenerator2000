@@ -34,7 +34,7 @@ const BASE_HINTS: Hints = Hints {
 
 /// Builds a synthetic `ZX02` raw payload (no 2-byte PRG header) for `$0801..=$08CA` (202 bytes).
 #[must_use]
-pub const fn build_fixture() -> [u8; 0xCA] {
+pub(crate) const fn build_fixture() -> [u8; 0xCA] {
     let mut buf = [0u8; 0xCA];
     let base: usize = 0x0801;
 

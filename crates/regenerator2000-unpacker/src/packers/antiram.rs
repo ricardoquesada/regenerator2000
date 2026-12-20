@@ -51,16 +51,9 @@ const BASE_HINTS: Hints = Hints {
 /// - `$082D..=$0830`: `A5 AF C9 08` (`0x08C9_AFA5`).
 /// - `$08ED..=$08F0`: `03 4C 35 FF` (`0xFF35_4C03`).
 /// - `$0904..=$0906`: `4C 34 12` (`JMP $1234`).
-///
-/// # Examples
-/// ```
-/// use regenerator2000_unpacker::packers::antiram::build_v1_fixture;
-///
-/// let prg = build_v1_fixture();
-/// assert_eq!(prg[0x080D - 0x0801], 0x78);
-/// ```
+#[cfg(test)]
 #[must_use]
-pub const fn build_v1_fixture() -> [u8; 0x0152] {
+pub(crate) const fn build_v1_fixture() -> [u8; 0x0152] {
     let mut buf = [0u8; 0x0152];
     let base: usize = 0x0801;
 
@@ -104,16 +97,8 @@ pub const fn build_v1_fixture() -> [u8; 0x0152] {
 /// - `$082D..=$0830`: `AE 91 62 C8` (`0xC862_91AE`).
 /// - `$08ED..=$08F0`: `E6 2E CA D0` (`0xD0CA_2EE6`).
 /// - `$0911..=$0913`: `4C 18 08` (`JMP $0818`).
-///
-/// # Examples
-/// ```
-/// use regenerator2000_unpacker::packers::antiram::build_v2_fixture;
-///
-/// let prg = build_v2_fixture();
-/// assert_eq!(prg[0x080D - 0x0801], 0x78);
-/// ```
 #[must_use]
-pub const fn build_v2_fixture() -> [u8; 0x0152] {
+pub(crate) const fn build_v2_fixture() -> [u8; 0x0152] {
     let mut buf = [0u8; 0x0152];
     let base: usize = 0x0801;
 

@@ -153,7 +153,7 @@ pub enum BoundSource {
     Forced,
     /// Entry point from the CPU program counter at exit (or `basic_start` on a Phase 1 `BasicRun` fallback).
     ExitPc,
-    /// Entry point recovered from the pre-emulation snapshot via [`find_entry_in_snapshot`].
+    /// Entry point recovered from the pre-emulation snapshot via `find_entry_in_snapshot`.
     SnapshotEntry,
     /// Entry point resolved from a BASIC `SYS` line at `basic_start`.
     SysLineLookup,
@@ -463,8 +463,10 @@ impl<'emu> EmulationState<'emu> {
         } else if let Some(spec_entry) = spec_forced_entry {
             spec_entry
         } else {
-            find_sys_address(&memory.mem, basic_start)
-                .or_else(|| find_sys_address(&memory.mem, system.default_basic_start()))
+            find_sys_address(&memory.mem, basic_start, Some(system))
+                .or_else(|| {
+                    find_sys_address(&memory.mem, system.default_basic_start(), Some(system))
+                })
                 .ok_or(UnpackError::NoEntryPoint)?
         };
 
@@ -836,10 +838,11 @@ impl<'emu> EmulationState<'emu> {
                 // Subtle phase difference: in `FindDepacker`, `BasicRun` falls back to
                 // `basic_start` when no `SYS` line is found, whereas in `Decompress`
                 // `Exit | BasicRun` falls back to `pc`.
-                let (entry_point, entry_source) = match find_sys_address(mem, self.basic_start) {
-                    Some(sys_ep) => (sys_ep, BoundSource::SysLineLookup),
-                    None => (self.basic_start, default_source),
-                };
+                let (entry_point, entry_source) =
+                    match find_sys_address(mem, self.basic_start, Some(self.system)) {
+                        Some(sys_ep) => (sys_ep, BoundSource::SysLineLookup),
+                        None => (self.basic_start, default_source),
+                    };
                 let dep_addr = self.config.forced_dep_addr.unwrap_or(pc);
                 (entry_point, entry_source, dep_addr)
             }
@@ -849,7 +852,7 @@ impl<'emu> EmulationState<'emu> {
             ) => {
                 let (entry_point, entry_source) =
                     if self.system.is_basic_exec_entry(pc) || pc == self.basic_start {
-                        match find_sys_address(mem, self.basic_start) {
+                        match find_sys_address(mem, self.basic_start, Some(self.system)) {
                             Some(sys_ep) => (sys_ep, BoundSource::SysLineLookup),
                             None => (pc, default_source),
                         }
@@ -879,7 +882,7 @@ impl<'emu> EmulationState<'emu> {
                 // Subtle phase difference: in `Decompress`, `Exit | BasicRun` looks up the
                 // `SYS` line only when `pc` is inside BASIC ROM and falls back to `pc`.
                 let (entry_point, entry_source) = if self.system.is_in_basic_rom(pc) {
-                    match find_sys_address(mem, self.basic_start) {
+                    match find_sys_address(mem, self.basic_start, Some(self.system)) {
                         Some(sys_ep) => (sys_ep, BoundSource::SysLineLookup),
                         None => (pc, default_source),
                     }
@@ -936,7 +939,7 @@ fn init_power_on_memory(mem: &mut C64Bus) {
 }
 
 fn init_post_load_zero_page(mem: &mut C64Bus, load_addr: u16, data_len: usize, basic_start: u16) {
-    if load_addr >= 0x0100 {
+    if mem.system.is_commodore_basic() && load_addr >= 0x0100 {
         let end_addr = load_addr.wrapping_add(data_len as u16);
 
         // Set BASIC text start from `basic_start`.
@@ -1339,7 +1342,7 @@ fn finish(ctx: FinishContext<'_>) -> Result<UnpackResult, UnpackError> {
     let is_rom_entry = (system.is_in_basic_rom(entry_point) && basic_mapped)
         || (system.is_in_kernal_rom(entry_point) && kernal_mapped);
 
-    if let Some(sys_ep) = find_sys_address(mem, basic_start) {
+    if let Some(sys_ep) = find_sys_address(mem, basic_start, Some(system)) {
         if is_rom_entry || entry_point == basic_start {
             entry_point = sys_ep;
             entry_source = BoundSource::SysLineLookup;
@@ -1780,10 +1783,18 @@ mod tests {
             };
             for (load, basic_start) in LOADS {
                 let found = run(&program_with_line_at(load, basic_start), load, &config);
-                if found.as_ref().err() != Some(&UnpackError::Phase1Timeout) {
+                let expected = if system.is_commodore_basic() {
+                    UnpackError::Phase1Timeout
+                } else {
+                    UnpackError::NoEntryPoint
+                };
+                if found.as_ref().err() != Some(&expected) {
                     failures.push(format!(
-                        "{system} load ${load:04X}: line at ${basic_start:04X} gave {found:?}"
+                        "{system} load ${load:04X}: line at ${basic_start:04X} gave {found:?} (expected Err({expected:?}))"
                     ));
+                }
+                if !system.is_commodore_basic() {
+                    continue;
                 }
                 // Padded load: a line at the load address itself is missed
                 // (unless the default BASIC start fallback lands on it).
@@ -1799,6 +1810,25 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn non_basic_targets_do_not_overwrite_zero_page_with_basic_pointers() {
+        for system in [
+            TargetMachine::C1541,
+            TargetMachine::C1571,
+            TargetMachine::C1581,
+            TargetMachine::Custom,
+        ] {
+            let mut mem = C64Bus::new(system, None, None, None);
+            init_post_load_zero_page(&mut mem, 0x0400, 0x0080, 0x0400);
+            for addr in [0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0xAE, 0xAF] {
+                assert_eq!(
+                    mem.mem[addr], 0x00,
+                    "{system} must not initialize BASIC zero-page pointer ${addr:02X}"
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -40,7 +40,7 @@ const BASE_HINTS: Hints = Hints {
 
 /// Builds a synthetic `Spark Packer` raw payload (no 2-byte PRG header) for `$0801..=$0884` (132 bytes).
 #[must_use]
-pub const fn build_fixture() -> [u8; 0x84] {
+pub(crate) const fn build_fixture() -> [u8; 0x84] {
     let mut buf = [0u8; 0x84];
     let base: usize = 0x0801;
 
