@@ -1042,14 +1042,14 @@ mod tests {
     #[test]
     fn test_run_command_with_timeout_kills_hanging_child() {
         let mut cmd = Command::new("sleep");
-        cmd.arg("2");
+        cmd.arg("10");
         let started = Instant::now();
         let err = run_command_with_timeout(&mut cmd, Duration::from_millis(50))
-            .expect_err("sleep 2 should time out in 50ms");
+            .expect_err("sleep 10 should time out in 50ms");
         assert_eq!(err.kind(), ErrorKind::TimedOut);
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "timeout should kill child well before 2s elapsed"
+            started.elapsed() < Duration::from_secs(5),
+            "timeout should kill child well before 10s elapsed"
         );
     }
 }

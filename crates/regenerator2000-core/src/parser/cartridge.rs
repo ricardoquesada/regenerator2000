@@ -72,6 +72,7 @@ const ULTIMAX_DEFAULT_ORIGIN: u16 = 0xE000;
 
 /// Cartridge or binary import layout profile selectable in `ImportContextDialog`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ImportProfile {
     /// Plain binary or PRG without cartridge vector semantics.
     #[default]

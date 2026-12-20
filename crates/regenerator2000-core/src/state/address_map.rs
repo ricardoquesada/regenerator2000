@@ -542,6 +542,13 @@ impl AddressMap {
         self.regions.iter().find(|r| r.id == id)
     }
 
+    /// Updates `pre_label` on the [`AddressRegion`] identified by `id`, if present.
+    pub(crate) fn set_region_pre_label(&mut self, id: RegionId, pre_label: Option<String>) {
+        if let Some(region) = self.regions.iter_mut().find(|r| r.id == id) {
+            region.pre_label = pre_label;
+        }
+    }
+
     /// Validates all structural invariants of this [`AddressMap`] against `data_len`.
     ///
     /// Enforces:
@@ -682,12 +689,13 @@ impl AddressMap {
         }
     }
 
-    /// Maps `addr` to an unmapped Base Space byte offset within `0..data_len`, returning `None`
-    /// if `addr` falls outside Base Space or its physical offset is claimed by an [`AddressRegion`].
+    /// Maps `addr` to an unmapped Base Space byte offset within `0..data_len.min(0x10000)`,
+    /// returning `None` if `addr` falls outside Base Space or its physical offset is claimed by an
+    /// [`AddressRegion`].
     #[must_use]
     pub fn base_addr_to_offset(&self, addr: Addr, data_len: usize) -> Option<usize> {
         let off = addr.offset_from(self.base_origin);
-        if off < data_len && self.region_at_offset(off).is_none() {
+        if off < data_len.min(0x10000) && self.region_at_offset(off).is_none() {
             Some(off)
         } else {
             None

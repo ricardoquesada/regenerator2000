@@ -98,7 +98,11 @@ impl Default for SystemConfig {
 impl SystemConfig {
     /// Inserts a `.regen2000proj` path at the front of `recent_projects` and caps the list at 20 entries.
     pub fn add_recent_project(&mut self, path: PathBuf) {
-        if path.extension().is_none_or(|ext| ext != "regen2000proj") {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("regen2000proj"))
+        {
             return;
         }
         let canon = fs::canonicalize(&path).unwrap_or(path);
@@ -116,8 +120,11 @@ impl SystemConfig {
 
     /// Removes any entry from `recent_projects` that does not have the `.regen2000proj` extension.
     pub fn clean_recent_projects(&mut self) {
-        self.recent_projects
-            .retain(|p| p.extension().is_some_and(|ext| ext == "regen2000proj"));
+        self.recent_projects.retain(|p| {
+            p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("regen2000proj"))
+        });
     }
 
     /// Loads the user configuration from disk, or returns [`SystemConfig::default`] when no valid file exists.
@@ -398,5 +405,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recent_projects_accepts_uppercase_extension() {
+        let mut config = SystemConfig::default();
+        let upper = PathBuf::from("/tmp/DEMO.REGEN2000PROJ");
+        config.add_recent_project(upper.clone());
+        assert_eq!(config.recent_projects.len(), 1);
+        assert_eq!(config.recent_projects[0], upper);
+
+        config.clean_recent_projects();
+        assert_eq!(
+            config.recent_projects.len(),
+            1,
+            "clean_recent_projects must keep uppercase .REGEN2000PROJ entries"
+        );
     }
 }

@@ -9,7 +9,6 @@ use crate::state::XRefKind;
 
 /// Represents the operand addressing modes of the MOS 6502/6510 instruction set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub enum AddressingMode {
     /// Single-byte instruction with no explicit operand (such as `RTS`, `CLC`, or `NOP`).
     Implied,
@@ -62,10 +61,8 @@ pub struct Opcode {
     /// Total instruction length in bytes (`1..=3`).
     pub size: u8,
     /// Base execution time in CPU clock cycles.
-    #[allow(dead_code)]
     pub cycles: u8,
     /// Short summary of the instruction behavior.
-    #[allow(dead_code)]
     pub description: &'static str,
     /// Indicates that this opcode is an undocumented 6502 instruction when `true`.
     pub illegal: bool,

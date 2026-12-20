@@ -14,6 +14,7 @@ use std::ops::Range;
 
 /// Represents an executable and undoable state mutation command.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 #[allow(clippy::enum_variant_names)]
 pub enum Command {
     /// Sets the [`BlockType`] classification for a byte index range.
@@ -364,6 +365,13 @@ impl Command {
                 } else {
                     state.labels.remove(location);
                 }
+                if let Location::PreLabel(region_id) = *location {
+                    let user_pre = new_label
+                        .as_ref()
+                        .and_then(|ls| ls.iter().find(|l| l.kind == LabelKind::User))
+                        .map(|l| l.name.clone());
+                    state.address_map.set_region_pre_label(region_id, user_pre);
+                }
             }
             Command::SetAnalysisData {
                 labels,
@@ -577,6 +585,13 @@ impl Command {
                     state.labels.insert(*location, label.clone());
                 } else {
                     state.labels.remove(location);
+                }
+                if let Location::PreLabel(region_id) = *location {
+                    let user_pre = old_label
+                        .as_ref()
+                        .and_then(|ls| ls.iter().find(|l| l.kind == LabelKind::User))
+                        .map(|l| l.name.clone());
+                    state.address_map.set_region_pre_label(region_id, user_pre);
                 }
             }
             Command::SetAnalysisData {

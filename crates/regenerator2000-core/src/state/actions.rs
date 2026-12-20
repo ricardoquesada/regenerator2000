@@ -9,6 +9,7 @@ use regenerator2000_unpacker::UnpackConfig;
 
 /// Semantic application action produced by the UI or programmatic clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppAction {
     /// Exit the application.
     Exit,

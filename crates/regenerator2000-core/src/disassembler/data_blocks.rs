@@ -189,7 +189,7 @@ pub fn disassemble_words(ctx: &DisassemblyContext<'_>, args: HandleArgs<'_>) -> 
     let mut operands = Vec::new();
     let mut count = 0;
 
-    while pc + (count * 2) + 1 < span_end && count < ctx.settings.addresses_per_line {
+    while pc + (count * 2) + 1 < span_end && count < ctx.settings.addresses_per_line.max(1) {
         let current_pc_start = pc + (count * 2);
 
         if ctx.block_types.get(current_pc_start) != Some(&BlockType::DataWord)
@@ -287,7 +287,7 @@ pub fn disassemble_addresses(
     let mut count = 0;
     let mut noted_ambiguous = false;
 
-    while pc + (count * 2) + 1 < span_end && count < ctx.settings.addresses_per_line {
+    while pc + (count * 2) + 1 < span_end && count < ctx.settings.addresses_per_line.max(1) {
         let current_pc_start = pc + (count * 2);
 
         if ctx.block_types.get(current_pc_start) != Some(&BlockType::Address)
@@ -479,7 +479,7 @@ pub fn disassemble_petscii(
     let mut current_literal = String::new();
     let mut count = 0;
 
-    while pc + count < span_bounds.end && count < ctx.settings.text_char_limit {
+    while pc + count < span_bounds.end && count < ctx.settings.text_char_limit.max(1) {
         let current_pc = pc + count;
 
         if ctx.block_types.get(current_pc) != Some(&BlockType::PetsciiText) {
@@ -573,7 +573,7 @@ pub fn disassemble_screencode(
     let mut current_literal = String::new();
     let mut count = 0;
 
-    while pc + count < span_bounds.end && count < ctx.settings.text_char_limit {
+    while pc + count < span_bounds.end && count < ctx.settings.text_char_limit.max(1) {
         let current_pc = pc + count;
 
         if ctx.block_types.get(current_pc) != Some(&BlockType::ScreencodeText) {
@@ -1096,5 +1096,44 @@ mod tests {
         assert_eq!(lines[0].comment, "first");
         assert_eq!(lines[1].bytes, vec![0x02, 0x03]);
         assert_eq!(lines[1].comment, "second");
+    }
+
+    #[test]
+    fn test_zero_addresses_per_line_and_text_char_limit_clamp_to_one() {
+        use crate::state::AppState;
+
+        for (block_type, data, expected_mnemonic) in [
+            (BlockType::DataWord, vec![0x34, 0x12], ".word"),
+            (BlockType::Address, vec![0x34, 0x12], ".word"),
+            (BlockType::PetsciiText, b"HI".to_vec(), ".text"),
+            (BlockType::ScreencodeText, vec![0x08, 0x09], ".text"),
+        ] {
+            let mut state = AppState::new();
+            state.load_binary(Addr(0x1000), data).expect("load fixture");
+            state.settings.addresses_per_line = 0;
+            state.settings.text_char_limit = 0;
+            state.block_types = vec![block_type; state.raw_data.len()];
+            state.disassemble();
+
+            assert!(
+                state
+                    .disassembly
+                    .iter()
+                    .any(|line| line.mnemonic == expected_mnemonic),
+                "block type {block_type:?} must emit {expected_mnemonic} when limit is 0 (got {:?})",
+                state
+                    .disassembly
+                    .iter()
+                    .map(|l| &l.mnemonic)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                !state
+                    .disassembly
+                    .iter()
+                    .any(|line| line.comment.contains("Partial")),
+                "block type {block_type:?} must not degrade to Partial .byte when limit is 0"
+            );
+        }
     }
 }

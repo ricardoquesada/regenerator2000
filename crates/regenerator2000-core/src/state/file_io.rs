@@ -271,8 +271,7 @@ impl AppState {
         self.last_export_asm_filename = None;
         self.last_export_html_filename = None;
         self.undo_stack = UndoStack::new();
-        self.last_saved_pointer = 0;
-        self.last_saved_settings = self.settings.clone();
+        self.mark_clean();
     }
 
     /// Disables the `"KERNAL"` system feature when entering [`ImportProfile::C64Ultimax`] and
@@ -373,7 +372,7 @@ impl AppState {
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             return Err(CoreError::ParseFailed {
                 format: "none".to_string(),
-                message: "File has no extension.\nSupported extensions: .prg, .crt, .vsf, .t64, .d64, .d71, .d81, .bin, .raw, .regen2000proj".to_string(),
+                message: "File has no extension.\nSupported extensions: .prg, .crt, .vsf, .t64, .d64, .d71, .d81, .bin, .raw, .dis65, .regen2000proj".to_string(),
             });
         };
 
@@ -625,6 +624,7 @@ impl AppState {
             BlockType::Code
         };
         self.block_types = vec![initial_block_type; self.raw_data.len()];
+        self.mark_clean();
 
         self.load_system_assets();
         if self.settings.auto_analyze {
@@ -682,8 +682,7 @@ impl AppState {
         };
         self.block_types = vec![initial_block_type; self.raw_data.len()];
         self.undo_stack = UndoStack::new();
-        self.last_saved_pointer = 0;
-        self.last_saved_settings = self.settings.clone();
+        self.mark_clean();
         self.labels.clear();
         self.annotations.clear();
         self.cross_refs.clear();
@@ -770,7 +769,7 @@ impl AppState {
     ) -> UnpackOutcome {
         let origin = Addr(result.start_addr);
         let entry = Addr(result.entry_point);
-        self.reset_for_unpacked_binary(origin, result.data.clone(), None);
+        self.reset_for_unpacked_binary(origin, result.data.clone(), Some(entry));
         self.mark_entry_code_and_label(entry, mode);
 
         if self.settings.auto_analyze {
@@ -1685,8 +1684,8 @@ impl AppState {
         self.sanitize_loaded_annotations();
         self.enums = project.enums;
         self.settings = project.settings;
-        self.mark_clean();
         self.import_profile = project.import_profile;
+        self.mark_clean();
         self.splitters = project.splitters;
         self.user_excluded_addresses = project.user_excluded_addresses;
 
@@ -1768,6 +1767,7 @@ impl AppState {
         self.raw_data = binary_data;
         self.entropy = Some(utils::calculate_entropy(&self.raw_data));
         self.address_map = project.to_address_map(self.raw_data.len());
+        self.mark_clean();
 
         let layout = project.to_block_types_and_seeds(self.raw_data.len());
         self.block_types = layout.block_types;
@@ -2135,6 +2135,16 @@ impl AppState {
             }
         }
 
+        if new_labels_vec.is_empty() {
+            return if skipped_ambiguous > 0 {
+                Ok(format!(
+                    "No labels imported ({skipped_ambiguous} ambiguous overlay label(s) skipped)"
+                ))
+            } else {
+                Ok("No labels imported".to_string())
+            };
+        }
+
         let command = Command::ImportLabels {
             new_labels: new_labels_vec,
             old_labels: old_labels_map,
@@ -2207,9 +2217,10 @@ impl AppState {
         for region in self.address_map.regions() {
             if !exported_pre_regions.contains(&region.id)
                 && let Some(pre_label) = region.pre_label.as_ref().filter(|s| !s.is_empty())
+                && let Some(phys_addr) = self.address_map.checked_physical_addr(region.file_start)
             {
                 export_list.push(ViceLabel {
-                    address: self.address_map.physical_addr(region.file_start).0,
+                    address: phys_addr.0,
                     name: pre_label.clone(),
                 });
             }
@@ -5500,6 +5511,54 @@ mod cartridge_import_tests {
         assert_eq!(
             state.cross_refs, initial_xrefs,
             "undoing import_vice_labels must restore pre-import cross_refs atomically"
+        );
+    }
+
+    #[test]
+    fn test_import_vice_labels_empty_does_not_dirty_or_push_undo() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 8])
+            .expect("load fixture");
+        state.mark_clean();
+        assert!(!state.is_dirty());
+
+        let path = env::temp_dir().join(format!("r2000_empty_vice_lbl_{}.lbl", std::process::id()));
+        fs::write(&path, "# comment only\n\n").expect("write empty lbl");
+        let msg = state
+            .import_vice_labels(&path)
+            .expect("empty vice labels should succeed");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(msg, "No labels imported");
+        assert!(
+            state.undo_stack.active_commands().is_empty(),
+            "zero imported labels must not push an undo command"
+        );
+        assert!(
+            !state.is_dirty(),
+            "zero imported labels must not mark project dirty"
+        );
+    }
+
+    #[test]
+    fn test_skip_entry_analysis_origin_change_marks_dirty() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load fixture");
+        assert!(!state.is_dirty());
+
+        state.apply_import_context_with_profile(
+            state.settings.system.clone(),
+            Addr(0x1000),
+            Addr(0x1000),
+            EntryAnalysisMode::SkipEntryAnalysis,
+            ImportProfile::Standard,
+        );
+        assert!(
+            state.is_dirty(),
+            "changing origin/entry via SkipEntryAnalysis must mark project dirty"
         );
     }
 }

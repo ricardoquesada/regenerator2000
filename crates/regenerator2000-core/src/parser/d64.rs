@@ -164,6 +164,17 @@ fn calculate_offset(track: u8, sector: u8, disk_type: DiskType) -> Result<usize>
     }
 }
 
+/// Returns the number of sector-data bytes in `data_len`, excluding any appended D64 error-info
+/// trailer bytes on 35-track (`175_531`) and 40-track (`197_376`) images.
+#[must_use]
+const fn sector_payload_len(data_len: usize, disk_type: DiskType) -> usize {
+    match (disk_type, data_len) {
+        (DiskType::D64, D64_WITH_ERROR_INFO_SIZE) => D64_STANDARD_SIZE,
+        (DiskType::D64, D64_40_TRACK_WITH_ERROR_INFO_SIZE) => D64_40_TRACK_SIZE,
+        _ => data_len,
+    }
+}
+
 /// Parses the directory chain of a `.d64`, `.d71`, or `.d81` disk image.
 ///
 /// # Errors
@@ -199,6 +210,7 @@ pub fn parse_d64_directory(data: &[u8]) -> Result<Vec<D64FileEntry>> {
         DiskType::D64
     };
 
+    let payload_len = sector_payload_len(size, disk_type);
     let mut files = Vec::new();
     let mut visited_sectors = HashSet::new();
     let (mut current_track, mut current_sector) = if disk_type == DiskType::D81 {
@@ -213,7 +225,7 @@ pub fn parse_d64_directory(data: &[u8]) -> Result<Vec<D64FileEntry>> {
         }
 
         let offset = calculate_offset(current_track, current_sector, disk_type)?;
-        if offset + SECTOR_SIZE > data.len() {
+        if offset + SECTOR_SIZE > payload_len {
             return Err(anyhow!("Directory sector out of bounds"));
         }
 
@@ -285,6 +297,7 @@ pub fn extract_file(data: &[u8], entry: &D64FileEntry) -> Result<Vec<u8>> {
         return Err(anyhow!("Invalid D64/D71/D81 file size"));
     }
 
+    let payload_len = sector_payload_len(data.len(), entry.disk_type);
     let mut file_data = Vec::new();
     let mut visited_sectors = HashSet::new();
     let mut current_track = entry.track;
@@ -296,7 +309,7 @@ pub fn extract_file(data: &[u8], entry: &D64FileEntry) -> Result<Vec<u8>> {
         }
 
         let offset = calculate_offset(current_track, current_sector, entry.disk_type)?;
-        if offset + SECTOR_SIZE > data.len() {
+        if offset + SECTOR_SIZE > payload_len {
             return Err(anyhow!("File sector out of bounds"));
         }
 
@@ -852,6 +865,37 @@ mod tests {
         assert!(
             unpacked_count > 0,
             "At least one PRG in D64 should be unpacked"
+        );
+    }
+
+    #[test]
+    fn d64_with_error_info_rejects_track_36_trailer_access() {
+        let mut data = vec![0u8; D64_WITH_ERROR_INFO_SIZE];
+        let dir_off = calculate_offset(DIR_TRACK, DIR_SECTOR, DiskType::D64)
+            .expect("track 18 sector 1 offset");
+        data[dir_off] = 36;
+        data[dir_off + 1] = 0;
+
+        let dir_err = parse_d64_directory(&data)
+            .expect_err("35-track D64 with error-info must reject directory chain into track 36");
+        assert!(
+            dir_err.to_string().contains("out of bounds"),
+            "unexpected directory error: {dir_err}"
+        );
+
+        let fake_entry = D64FileEntry {
+            filename: "TRAILER".to_string(),
+            file_type: FileType::PRG,
+            track: 36,
+            sector: 0,
+            size_sectors: 1,
+            disk_type: DiskType::D64,
+        };
+        let file_err = extract_file(&data, &fake_entry)
+            .expect_err("35-track D64 with error-info must reject file chain into track 36");
+        assert!(
+            file_err.to_string().contains("out of bounds"),
+            "unexpected file error: {file_err}"
         );
     }
 }

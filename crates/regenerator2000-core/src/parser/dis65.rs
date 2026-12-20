@@ -254,14 +254,16 @@ impl Dis65Project {
                             kind: RegionKind::NonAddressable,
                             name: None,
                             pre_label: None,
-                            disallow_inward: frame.disallow_inward,
-                            disallow_outward: frame.disallow_outward,
+                            disallow_inward: false,
+                            disallow_outward: false,
                         });
                         next_id += 1;
                         continue;
                     }
-                    #[allow(clippy::cast_possible_truncation)]
-                    let seg_origin = Addr(seg_addr_usize as u16);
+                    let Ok(seg_addr_u16) = u16::try_from(seg_addr_usize) else {
+                        continue;
+                    };
+                    let seg_origin = Addr(seg_addr_u16);
                     // Clamp relocated spans at `$FFFF` (`0x10000 - seg_origin`) and relegate any
                     // wrap-around overflow bytes to `NonAddressable` so `AddressMap::validate` succeeds.
                     let max_valid_len = 0x10000usize.saturating_sub(seg_addr_usize);

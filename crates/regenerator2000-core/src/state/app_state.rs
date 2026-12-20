@@ -156,6 +156,12 @@ pub struct AppState {
     pub last_saved_pointer: usize,
     /// Snapshot of [`Self::settings`] recorded at the last project save or load, used by [`AppState::is_dirty`].
     pub last_saved_settings: DocumentSettings,
+    /// Snapshot of [`Self::origin`] recorded at the last project save or load, used by [`AppState::is_dirty`].
+    last_saved_origin: Addr,
+    /// Snapshot of [`Self::import_profile`] recorded at the last project save or load, used by [`AppState::is_dirty`].
+    last_saved_import_profile: ImportProfile,
+    /// Snapshot of [`Self::entry_point`] recorded at the last project save or load, used by [`AppState::is_dirty`].
+    last_saved_entry_point: Option<Addr>,
     /// Effective set of host addresses excluded from automatic label generation during analysis.
     pub excluded_addresses: HashSet<Addr>,
     /// Per-project user-defined excluded locations, always applied during analysis
@@ -264,6 +270,9 @@ impl AppState {
             undo_stack: UndoStack::new(),
             last_saved_pointer: 0,
             last_saved_settings: DocumentSettings::default(),
+            last_saved_origin: Addr::ZERO,
+            last_saved_import_profile: ImportProfile::Standard,
+            last_saved_entry_point: None,
             excluded_addresses: HashSet::new(),
             user_excluded_addresses: BTreeSet::new(),
             collapsed_blocks: Vec::new(),
@@ -1169,10 +1178,11 @@ impl AppState {
         msg
     }
 
-    /// Returns `true` if `addr` lies outside the loaded Base Space range (`origin..origin + raw_data.len()`).
+    /// Returns `true` if `addr` lies outside the loaded Base Space range (`origin..origin + raw_data.len()`),
+    /// capped to the 64 KiB 6502 address space (`0x10000`).
     #[must_use]
     pub fn is_external(&self, addr: Addr) -> bool {
-        addr.offset_from(self.origin()) >= self.raw_data.len()
+        addr.offset_from(self.origin()) >= self.raw_data.len().min(0x10000)
     }
 
     /// Returns `true` if the project has unsaved modifications since the last save or load.
@@ -1180,12 +1190,18 @@ impl AppState {
     pub fn is_dirty(&self) -> bool {
         self.undo_stack.pointer() != self.last_saved_pointer
             || self.settings != self.last_saved_settings
+            || self.origin() != self.last_saved_origin
+            || self.import_profile != self.last_saved_import_profile
+            || self.entry_point != self.last_saved_entry_point
     }
 
     /// Marks the current document state and settings as clean at the current undo stack pointer.
     pub fn mark_clean(&mut self) {
         self.last_saved_pointer = self.undo_stack.pointer();
         self.last_saved_settings = self.settings.clone();
+        self.last_saved_origin = self.origin();
+        self.last_saved_import_profile = self.import_profile;
+        self.last_saved_entry_point = self.entry_point;
     }
 
     /// Returns the cached entropy value of the binary, or calculates it from raw data if not cached.
@@ -1217,7 +1233,7 @@ impl AppState {
         }
 
         let start_addr = self.origin();
-        let end_addr = start_addr.wrapping_add(size.saturating_sub(1) as u16);
+        let end_addr = start_addr.wrapping_add(size.min(0x10000).saturating_sub(1) as u16);
 
         let mut mem = vec![0u8; 0x10000];
         let load_start = start_addr.0 as usize;
@@ -1250,7 +1266,13 @@ impl AppState {
             let sys_ep = self
                 .entry_point
                 .or_else(|| {
-                    basic::find_sys_address(&mem, usize::from(start_addr.0), None, None).map(Addr)
+                    basic::find_sys_address(
+                        &mem,
+                        usize::from(start_addr.0),
+                        None,
+                        Some(TargetMachine::from(&self.settings.system)),
+                    )
+                    .map(Addr)
                 })
                 .or_else(|| {
                     cartridge::detect_at_origin_for_system(
@@ -1365,8 +1387,10 @@ impl AppState {
         }
 
         let exists_in_pre_labels = self.address_map.regions().iter().any(|r| {
-            self.effective_pre_label(r.id)
-                .is_some_and(|pl| pl == normalized || pl == trimmed)
+            Location::PreLabel(r.id) != location
+                && self
+                    .effective_pre_label(r.id)
+                    .is_some_and(|pl| pl == normalized || pl == trimmed)
         });
         if exists_in_pre_labels {
             return Err(format!("Label '{normalized}' already exists"));
@@ -3041,6 +3065,85 @@ mod tests {
         assert!(
             state.labels.contains_key(&Location::Offset(6)),
             "redo must restore auto-generated label at $1006"
+        );
+    }
+
+    #[test]
+    fn test_file_info_and_pre_label_set_label_sync() {
+        use super::super::address_map::RegionId;
+
+        // > 64 KiB binary must not truncate `end_addr` back to `start_addr`.
+        let mut big = AppState::new();
+        big.set_origin(Addr(0x0000));
+        big.raw_data = vec![0xEA; 65537];
+        let info = big.file_info();
+        assert_eq!(info.start_addr, Addr(0x0000));
+        assert_eq!(info.end_addr, Addr(0xFFFF));
+
+        // Clearing a region PreLabel via SetLabel must clear `region.pre_label` and undo cleanly.
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0xEA; 16])
+            .expect("load fixture");
+        let add_cmd = state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 4,
+                file_end: 12,
+                kind: RegionKind::Relocated {
+                    runtime_origin: Addr(0x0400),
+                },
+                name: None,
+                pre_label: Some("orig_pre".to_string()),
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add region");
+        add_cmd.apply(&mut state);
+        state.push_command(add_cmd);
+        assert_eq!(
+            state
+                .address_map
+                .region_by_id(RegionId(1))
+                .and_then(|r| r.pre_label.as_deref()),
+            Some("orig_pre")
+        );
+
+        // Updating PreLabel with the same name must not self-collide.
+        let rename_cmd = state
+            .create_set_user_label_command_at(
+                Location::PreLabel(RegionId(1)),
+                "orig_pre",
+                LabelLocality::Global,
+            )
+            .expect("updating existing PreLabel with same name must not self-collide");
+        rename_cmd.apply(&mut state);
+
+        // Clearing via SetLabel clears both `labels` and `region.pre_label`, and undo restores both.
+        let clear_cmd = state
+            .create_set_user_label_command_at(
+                Location::PreLabel(RegionId(1)),
+                "",
+                LabelLocality::Global,
+            )
+            .expect("clear PreLabel");
+        clear_cmd.apply(&mut state);
+        assert_eq!(
+            state
+                .address_map
+                .region_by_id(RegionId(1))
+                .and_then(|r| r.pre_label.as_deref()),
+            None,
+            "clearing PreLabel via SetLabel must clear AddressRegion::pre_label"
+        );
+        clear_cmd.undo(&mut state);
+        assert_eq!(
+            state
+                .address_map
+                .region_by_id(RegionId(1))
+                .and_then(|r| r.pre_label.as_deref()),
+            Some("orig_pre"),
+            "undoing SetLabel clear must restore AddressRegion::pre_label"
         );
     }
 }

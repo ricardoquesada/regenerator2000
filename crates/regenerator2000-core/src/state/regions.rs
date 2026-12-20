@@ -295,6 +295,10 @@ impl AppState {
     ) -> Result<Command, CoreError> {
         region.pre_label = self.validate_region_pre_label(region.pre_label.as_deref(), None)?;
         region.name = Self::normalize_region_name(region.name.take());
+        if region.kind == RegionKind::NonAddressable {
+            region.disallow_inward = false;
+            region.disallow_outward = false;
+        }
 
         let mut candidate = self.address_map.clone();
         candidate.insert_region_sorted(region.clone());

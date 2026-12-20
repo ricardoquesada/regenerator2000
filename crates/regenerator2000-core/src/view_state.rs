@@ -230,6 +230,26 @@ impl CoreViewState {
         self.charset_selection_start = None;
         self.bitmap_selection_start = None;
     }
+
+    /// Resets transient navigation history, selections, and pane cursors when replacing the
+    /// active binary payload (for example after unpacking).
+    pub fn reset_for_new_binary(&mut self) {
+        self.clear_all_selections();
+        self.navigation_history.clear();
+        self.cursor_index = 0;
+        self.sub_cursor_index = 0;
+        self.scroll_index = 0;
+        self.scroll_sub_index = 0;
+        self.hex_cursor_index = 0;
+        self.hex_col_cursor = 0;
+        self.hex_scroll_index = 0;
+        self.sprites_cursor_index = 0;
+        self.sprites_scroll_index = 0;
+        self.charset_cursor_index = 0;
+        self.charset_scroll_row = 0;
+        self.bitmap_cursor_index = 0;
+        self.blocks_selected_index = None;
+    }
 }
 
 impl Default for CoreViewState {
