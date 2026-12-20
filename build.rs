@@ -4,9 +4,15 @@ use anyhow::Result;
 use vergen_gitcl::{Emitter, GitclBuilder};
 
 fn main() -> Result<()> {
-    // Emit the instructions
+    // Emit only the Git metadata consumed by the binary and silence non-Git
+    // fallback warnings (such as `cargo install` from a crates.io tarball).
+    let gitcl = GitclBuilder::default()
+        .sha(false)
+        .commit_date(true)
+        .build()?;
     Emitter::default()
-        .add_instructions(&GitclBuilder::all_git()?)?
+        .quiet()
+        .add_instructions(&gitcl)?
         .emit()?;
     Ok(())
 }

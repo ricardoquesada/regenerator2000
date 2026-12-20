@@ -191,14 +191,28 @@ fn is_valid_headless_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("regen2000proj"))
 }
 
-/// Validate that headless mode is only used with `.regen2000proj` files.
-fn validate_headless_mode(file_str: &str) {
-    if !is_valid_headless_path(Path::new(file_str)) {
-        eprintln!("Error: Headless mode only supports .regen2000proj files");
-        eprintln!("File provided: {file_str}");
-        eprintln!("Reason: Other formats require interactive UI for configuration");
-        eprintln!("Solution: Load file in UI mode, configure, then save as .regen2000proj");
-        process::exit(1);
+/// Validates headless mode arguments: requires a `.regen2000proj` file unless running as an MCP
+/// server, and rejects non-`.regen2000proj` paths whenever a file is provided.
+fn validate_headless_invocation(
+    headless: bool,
+    mcp_server: bool,
+    file_to_load: Option<&str>,
+) -> std::result::Result<(), String> {
+    if !headless {
+        return Ok(());
+    }
+    match file_to_load {
+        Some(file_str) if !is_valid_headless_path(Path::new(file_str)) => Err(format!(
+            "Error: Headless mode only supports .regen2000proj files\n\
+             File provided: {file_str}\n\
+             Reason: Other formats require interactive UI for configuration\n\
+             Solution: Load file in UI mode, configure, then save as .regen2000proj"
+        )),
+        None if !mcp_server => Err(
+            "Error: Headless mode requires a .regen2000proj input file (unless using --mcp-server or --mcp-server-stdio)"
+                .to_string(),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -952,8 +966,9 @@ fn main() -> Result<()> {
     init_logging();
 
     // Validate headless mode restrictions
-    if headless && let Some(file_str) = &file_to_load {
-        validate_headless_mode(file_str);
+    if let Err(msg) = validate_headless_invocation(headless, mcp_server, file_to_load.as_deref()) {
+        eprintln!("{msg}");
+        process::exit(1);
     }
 
     // Create Core and load the real system config from disk
@@ -979,13 +994,22 @@ fn main() -> Result<()> {
     if let Some(file_str) = &file_to_load {
         match classify_input_file(file_str) {
             InputFileType::DiskImage => {
-                disk_image_data = load_disk_image(file_str, headless);
+                let Some(img) = load_disk_image(file_str, headless) else {
+                    process::exit(1);
+                };
+                disk_image_data = Some(img);
             }
             InputFileType::TapeImage => {
-                tape_image_data = load_tape_image(file_str, headless);
+                let Some(img) = load_tape_image(file_str, headless) else {
+                    process::exit(1);
+                };
+                tape_image_data = Some(img);
             }
             InputFileType::CartImage => {
-                cart_image_data = load_cart_image(file_str, headless);
+                let Some(img) = load_cart_image(file_str, headless) else {
+                    process::exit(1);
+                };
+                cart_image_data = Some(img);
             }
             InputFileType::Other => {
                 initial_load_result = core.state.resolve_initial_load(Some(file_str));
@@ -1521,5 +1545,15 @@ mod tests {
         assert!(!is_valid_headless_path(Path::new("/tmp/demo")));
         assert!(!is_valid_headless_path(Path::new("demo.prg")));
         assert!(!is_valid_headless_path(Path::new("archive.tar.gz")));
+    }
+
+    #[test]
+    fn validate_headless_invocation_requires_project_file_unless_mcp() {
+        assert!(validate_headless_invocation(false, false, None).is_ok());
+        assert!(validate_headless_invocation(true, true, None).is_ok());
+        assert!(validate_headless_invocation(true, false, Some("demo.regen2000proj")).is_ok());
+        assert!(validate_headless_invocation(true, false, None).is_err());
+        assert!(validate_headless_invocation(true, false, Some("demo.prg")).is_err());
+        assert!(validate_headless_invocation(true, true, Some("demo.prg")).is_err());
     }
 }

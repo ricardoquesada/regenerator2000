@@ -4,7 +4,7 @@
 [![Crates.io Version](https://img.shields.io/crates/v/regenerator2000)](https://crates.io/crates/regenerator2000)
 [![discord](https://img.shields.io/discord/775177861665521725.svg)](https://discord.gg/r5aMn6Cw5q)
 
-![logo](docs/regenerator2000_logo.png)
+![logo](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_logo.png)
 
 Regenerator 2000 is an interactive 6502 disassembler for Commodore 8-bit machines. It follows the design of the original [Regenerator][regenerator].
 
@@ -57,11 +57,11 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
     - Exposes resources for binary data and views.
     - Includes skills for block classification, relocated payload mapping, routine tracing, and symbol naming.
 
-![hexdump screenshot](docs/regenerator2000_hexdump_screenshot.png)
-![charset screenshot](docs/regenerator2000_charset_screenshot.png)
-![sprites screenshot](docs/regenerator2000_sprites_screenshot.png)
-![bitmap screenshot](docs/regenerator2000_bitmap_screenshot.png)
-![debugger screenshot](docs/regenerator2000_debugger_screenshot.png)
+![hexdump screenshot](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_hexdump_screenshot.png)
+![charset screenshot](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_charset_screenshot.png)
+![sprites screenshot](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_sprites_screenshot.png)
+![bitmap screenshot](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_bitmap_screenshot.png)
+![debugger screenshot](https://raw.githubusercontent.com/ricardoquesada/regenerator2000/main/docs/regenerator2000_debugger_screenshot.png)
 
 ## Requirements
 
