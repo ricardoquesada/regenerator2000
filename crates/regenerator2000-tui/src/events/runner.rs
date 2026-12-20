@@ -121,8 +121,35 @@ pub fn run_app<B: Backend>(
 
         match event {
             AppEvent::Mcp(req) => {
+                let prev_origin = core.state.origin();
+                let prev_len = core.state.raw_data.len();
+                let is_tool_call = req.method == "tools/call";
+                let tool_name = req
+                    .params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+
                 let response = handler::handle_request(&req, &mut core.state, &mut ui_state);
                 let _ = req.response_sender.send(response);
+
+                if is_tool_call {
+                    ui_state.invalidate_bitmap_cache();
+                    let raw_data_changed = core.state.origin() != prev_origin
+                        || core.state.raw_data.len() != prev_len
+                        || matches!(
+                            tool_name.as_deref(),
+                            Some("r2000_unpack_binary" | "r2000_batch_execute")
+                        );
+                    if raw_data_changed {
+                        ui_state.bump_unpack_generation();
+                    }
+                    ui_state.sync_core_to_tui();
+                    ui_state.sync_status_message();
+                    if let Some(dialog) = ui_state.active_dialog.as_mut() {
+                        dialog.refresh(&core.state);
+                    }
+                }
                 should_render = true;
             }
             AppEvent::McpStartRequested => {
@@ -286,7 +313,8 @@ pub fn handle_unpack_complete(
         .pending_unpack_entry_mode
         .take()
         .unwrap_or_default();
-    if core.state.is_dirty() {
+    let dirty_authorized = ui_state.take_unpack_dirty_authorized(generation, &core.state);
+    if core.state.is_dirty() && !dirty_authorized {
         ui_state.set_status_message("Unpack discarded: active document has unsaved edits");
         return;
     }
@@ -296,6 +324,7 @@ pub fn handle_unpack_complete(
             let outcome = core
                 .state
                 .apply_unpack_result_with_mode(&result, EntryAnalysisMode::SkipEntryAnalysis);
+            core.view.reset_for_new_binary();
             navigation::perform_jump_to_address_no_history(
                 &core.state,
                 &mut core.view,
@@ -2212,6 +2241,52 @@ mod tests {
         assert!(
             ui_state.active_dialog.is_some(),
             "matching unpack on clean document must push ImportContextDialog"
+        );
+    }
+
+    #[test]
+    fn confirmed_dirty_unpack_applies_when_no_further_edits_occur_and_discards_on_new_edit() {
+        // Case 1: Dirty document authorized at UnpackStarted -> applies when complete.
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xEA, 0xEA])
+            .expect("load active binary");
+        core.state.settings.description = "pre-unpack dirty edit".to_string();
+        assert!(core.state.is_dirty());
+
+        let mut ui_state = UIState::new(Theme::default());
+        let gen1 = ui_state.bump_unpack_generation();
+        ui_state.authorize_unpack_for_state(gen1, &core.state);
+        let unpack_result = sample_unpack_result();
+        let expected_mem = unpack_result.data.clone();
+
+        handle_unpack_complete(gen1, Ok(unpack_result), &mut core, &mut ui_state);
+        assert_eq!(core.state.raw_data, expected_mem);
+        assert!(
+            ui_state.active_dialog.is_some(),
+            "confirmed dirty unpack without subsequent edits must apply"
+        );
+
+        // Case 2: Additional edit made while unpack runs -> discarded.
+        let mut core2 = Core::new();
+        core2
+            .state
+            .load_binary(Addr(0x1000), vec![0xEA, 0xEA])
+            .expect("load active binary");
+        core2.state.settings.description = "pre-unpack edit".to_string();
+        let original_raw = core2.state.raw_data.clone();
+
+        let mut ui_state2 = UIState::new(Theme::default());
+        let gen2 = ui_state2.bump_unpack_generation();
+        ui_state2.authorize_unpack_for_state(gen2, &core2.state);
+        // Simulate another edit occurring while background unpack is in flight.
+        core2.state.settings.description = "newer edit during unpack".to_string();
+
+        handle_unpack_complete(gen2, Ok(sample_unpack_result()), &mut core2, &mut ui_state2);
+        assert_eq!(core2.state.raw_data, original_raw);
+        assert_eq!(
+            ui_state2.status_message.as_deref(),
+            Some("Unpack discarded: active document has unsaved edits")
         );
     }
 }

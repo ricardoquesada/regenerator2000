@@ -7,6 +7,7 @@ use regenerator2000_unpacker::UnpackConfig;
 
 /// Events emitted by [`Core::apply_action`](crate::Core::apply_action) for the active frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CoreEvent {
     /// Indicates that [`AppState`](crate::state::AppState) changed after a command or analysis pass.
     StateChanged,
@@ -48,6 +49,7 @@ pub enum ExportFormat {
 
 /// Modal dialog variants that the core engine can request from a frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DialogType {
     /// Application about dialog.
     About,

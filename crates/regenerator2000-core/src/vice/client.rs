@@ -25,6 +25,7 @@ impl ViceConnectionId {
 
 /// Lifecycle or message event emitted by the [`ViceClient`] reader thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ViceEvent {
     /// The TCP socket connected to the VICE Binary Monitor.
     Connected,

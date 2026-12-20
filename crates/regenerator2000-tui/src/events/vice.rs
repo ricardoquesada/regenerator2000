@@ -79,6 +79,7 @@ pub(super) fn handle_vice_event(
         ViceEvent::Message(msg) => {
             handle_vice_message(&msg, app_state, ui_state);
         }
+        _ => {}
     }
 }
 

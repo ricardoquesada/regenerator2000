@@ -462,6 +462,7 @@ impl Widget for BlocksView {
                         BlockType::HiLoWord => ui_state.theme.block_hilo_fg,
                         BlockType::ExternalFile => ui_state.theme.block_external_file_fg,
                         BlockType::Undefined => ui_state.theme.block_undefined_fg,
+                        _ => ui_state.theme.block_undefined_fg,
                     };
 
                     let collapse_char = if *collapsed { "+" } else { " " };

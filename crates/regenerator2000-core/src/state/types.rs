@@ -21,6 +21,7 @@ use std::str::FromStr;
 
 /// Target 8-bit machine architecture identifier.
 #[derive(Debug, Clone, Eq)]
+#[non_exhaustive]
 pub enum TargetSystem {
     /// Commodore 64 computer.
     C64,
@@ -750,6 +751,7 @@ pub enum HexdumpViewMode {
 
 /// Target 6502 assembler syntax.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[non_exhaustive]
 pub enum Assembler {
     /// 64tass turbo macro assembler syntax.
     #[default]
@@ -788,6 +790,7 @@ impl Assembler {
 
 /// Interpretation mode for a range of bytes in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BlockType {
     /// Executable 6502 machine instructions.
     Code,
@@ -1507,7 +1510,55 @@ pub struct EnumDefinition {
 }
 
 impl EnumDefinition {
-    /// Parses string keys from a raw TOML map into a `BTreeMap<u16, String>`.
+    /// Parses a single numeric enum variant key in decimal, hex (`0x`/`$`), or binary (`0b`/`%`).
+    fn parse_variant_key(key: &str) -> Result<u16, String> {
+        let k_trimmed = key.trim();
+        let parsed_val = if let Some(hex) = k_trimmed
+            .strip_prefix("0x")
+            .or_else(|| k_trimmed.strip_prefix("0X"))
+        {
+            u16::from_str_radix(hex, 16)
+        } else if let Some(hex) = k_trimmed.strip_prefix('$') {
+            u16::from_str_radix(hex, 16)
+        } else if let Some(bin) = k_trimmed
+            .strip_prefix("0b")
+            .or_else(|| k_trimmed.strip_prefix("0B"))
+        {
+            u16::from_str_radix(bin, 2)
+        } else if let Some(bin) = k_trimmed.strip_prefix('%') {
+            u16::from_str_radix(bin, 2)
+        } else {
+            k_trimmed.parse::<u16>()
+        };
+
+        parsed_val.map_err(|_| {
+            format!(
+                "Invalid numeric key '{k_trimmed}' in enum variants (expected u16 decimal, 0x/$ hex, or 0b/% binary)"
+            )
+        })
+    }
+
+    /// Parses string keys from a raw map into a `BTreeMap<u16, String>`, returning an error on the
+    /// first invalid numeric key.
+    ///
+    /// Keys can use decimal (`"10"`), hexadecimal (`"0x0A"` or `"$0A"`), or
+    /// binary (`"0b0101"` or `"%0101"`) notation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when any key cannot be parsed as a 16-bit unsigned integer.
+    pub fn try_parse_variants(
+        raw: BTreeMap<String, String>,
+    ) -> Result<BTreeMap<u16, String>, String> {
+        let mut parsed = BTreeMap::new();
+        for (k, v) in raw {
+            let val = Self::parse_variant_key(&k)?;
+            parsed.insert(val, v);
+        }
+        Ok(parsed)
+    }
+
+    /// Parses string keys from a raw TOML map into a `BTreeMap<u16, String>`, skipping invalid keys.
     ///
     /// Keys can use decimal (`"10"`), hexadecimal (`"0x0A"` or `"$0A"`), or
     /// binary (`"0b0101"` or `"%0101"`) notation.
@@ -1515,31 +1566,12 @@ impl EnumDefinition {
     pub fn parse_variants(raw: BTreeMap<String, String>) -> BTreeMap<u16, String> {
         let mut parsed = BTreeMap::new();
         for (k, v) in raw {
-            let k_trimmed = k.trim();
-            let parsed_val = if let Some(hex) = k_trimmed
-                .strip_prefix("0x")
-                .or_else(|| k_trimmed.strip_prefix("0X"))
-            {
-                u16::from_str_radix(hex, 16)
-            } else if let Some(hex) = k_trimmed.strip_prefix('$') {
-                u16::from_str_radix(hex, 16)
-            } else if let Some(bin) = k_trimmed
-                .strip_prefix("0b")
-                .or_else(|| k_trimmed.strip_prefix("0B"))
-            {
-                u16::from_str_radix(bin, 2)
-            } else if let Some(bin) = k_trimmed.strip_prefix('%') {
-                u16::from_str_radix(bin, 2)
-            } else {
-                k_trimmed.parse::<u16>()
-            };
-
-            match parsed_val {
+            match Self::parse_variant_key(&k) {
                 Ok(val) => {
                     parsed.insert(val, v);
                 }
                 Err(_) => {
-                    log::warn!("Invalid numeric key in enum variants: {k_trimmed}");
+                    log::warn!("Invalid numeric key in enum variants: {}", k.trim());
                 }
             }
         }

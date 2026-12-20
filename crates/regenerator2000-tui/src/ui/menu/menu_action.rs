@@ -78,10 +78,10 @@ fn apply_core_event(
 ) {
     match event {
         CoreEvent::QuitRequested => ui_state.should_quit = true,
-        CoreEvent::OpenUrl(url) => {
-            let _ = opener::open(&url);
-            ui_state.set_status_message(format!("Opened URL: {url}"));
-        }
+        CoreEvent::OpenUrl(url) => match opener::open(&url) {
+            Ok(()) => ui_state.set_status_message(format!("Opened URL: {url}")),
+            Err(e) => ui_state.set_status_message(format!("Failed to open URL ({e}): {url}")),
+        },
         CoreEvent::StatusMessage(msg) => ui_state.set_status_message(msg),
         CoreEvent::DialogRequested(dialog_type) => {
             if !matches!(dialog_type, DialogType::JumpToOperand { .. }) {
@@ -373,6 +373,7 @@ fn apply_core_event(
                 DialogType::Unpack => {
                     ui_state.active_dialog = Some(Box::new(UnpackDialog::new()));
                 }
+                _ => {}
             }
         }
         CoreEvent::DialogDismissalRequested => {
@@ -396,6 +397,7 @@ fn apply_core_event(
             config,
         } => {
             let generation = ui_state.bump_unpack_generation();
+            ui_state.authorize_unpack_for_state(generation, &core.state);
             ui_state.set_status_message("Unpacking... $00000000");
             let tx = event_tx.clone();
             thread::spawn(move || {
@@ -423,6 +425,7 @@ fn apply_core_event(
         CoreEvent::StopMcpServerRequested => {
             let _ = event_tx.send(AppEvent::McpStopRequested);
         }
+        _ => {}
     }
 }
 

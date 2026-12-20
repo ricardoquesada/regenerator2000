@@ -78,6 +78,7 @@ impl Widget for MinimapBar {
                 BlockType::HiLoWord => ui_state.theme.block_hilo_fg,
                 BlockType::ExternalFile => ui_state.theme.block_external_file_fg,
                 BlockType::Undefined => ui_state.theme.block_undefined_fg,
+                _ => ui_state.theme.block_undefined_fg,
             };
 
             while region_idx < regions.len() && regions[region_idx].file_end <= start {

@@ -2,7 +2,8 @@
 
 use crate::events::DEFAULT_MCP_PORT;
 use crate::state::{
-    Addr, AppState, BlockItem, EntryAnalysisMode, LoadedProjectData, PROJECT_FORMAT_VERSION,
+    Addr, AppState, BlockItem, DocumentSettings, EntryAnalysisMode, LoadedProjectData,
+    PROJECT_FORMAT_VERSION,
 };
 use crate::terminal_graphics::{self, TerminalImageProtocol};
 use crate::theme::Theme;
@@ -16,6 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 use ratatui_image::picker::Picker;
 use regenerator2000_core::disassembler::DisassemblyLine;
+use regenerator2000_core::parser::cartridge::ImportProfile;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::env;
@@ -90,6 +92,17 @@ pub struct DisassemblyClickTarget {
     pub cursor_index: usize,
     /// Visual sub-line index within `cursor_index`.
     pub sub_cursor_index: usize,
+}
+
+/// Pre-unpack dirty document snapshot authorized when the user confirms an unpack action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthorizedUnpackState {
+    generation: u64,
+    undo_pointer: usize,
+    settings: DocumentSettings,
+    origin: Addr,
+    import_profile: ImportProfile,
+    entry_point: Option<Addr>,
 }
 
 /// Mutable transient TUI state wrapping [`CoreViewState`] via [`Deref`]/[`DerefMut`].
@@ -196,6 +209,9 @@ pub struct UIState {
     /// Monotonic generation token incremented whenever a new unpack starts or a new document
     /// replaces the active session so stale background unpack events are ignored.
     pub unpack_generation: u64,
+    /// Pre-unpack state snapshot authorized when the user confirms starting an unpack on a
+    /// dirty document, allowing completion only if no further edits occurred during unpacking.
+    pub(crate) authorized_unpack: Option<AuthorizedUnpackState>,
 
     /// Last terminal window title emitted via `SetTitle` to avoid redundant escape writes.
     pub last_window_title: Option<String>,
@@ -270,6 +286,7 @@ impl UIState {
             comment_textarea_area: Rect::default(),
             pending_unpack_entry_mode: None,
             unpack_generation: 0,
+            authorized_unpack: None,
             last_window_title: None,
             last_disassembly_click: ClickTracker::new(),
         }
@@ -361,7 +378,39 @@ impl UIState {
     /// Advances [`Self::unpack_generation`] and returns the new generation token.
     pub fn bump_unpack_generation(&mut self) -> u64 {
         self.unpack_generation = self.unpack_generation.wrapping_add(1);
+        self.authorized_unpack = None;
         self.unpack_generation
+    }
+
+    /// Records the pre-unpack document snapshot authorized for `generation`.
+    pub(crate) fn authorize_unpack_for_state(&mut self, generation: u64, app_state: &AppState) {
+        self.authorized_unpack = Some(AuthorizedUnpackState {
+            generation,
+            undo_pointer: app_state.undo_stack.pointer(),
+            settings: app_state.settings.clone(),
+            origin: app_state.origin(),
+            import_profile: app_state.import_profile,
+            entry_point: app_state.entry_point,
+        });
+    }
+
+    /// Consumes any unpack authorization for `generation` and returns `true` when `app_state`
+    /// has not received additional edits since the unpack was authorized.
+    #[must_use]
+    pub(crate) fn take_unpack_dirty_authorized(
+        &mut self,
+        generation: u64,
+        app_state: &AppState,
+    ) -> bool {
+        let Some(auth) = self.authorized_unpack.take() else {
+            return false;
+        };
+        auth.generation == generation
+            && auth.undo_pointer == app_state.undo_stack.pointer()
+            && auth.settings == app_state.settings
+            && auth.origin == app_state.origin()
+            && auth.import_profile == app_state.import_profile
+            && auth.entry_point == app_state.entry_point
     }
 
     /// Clears cached decoded bitmaps and marks any existing [`UIState::bitmap_protocol`] as
