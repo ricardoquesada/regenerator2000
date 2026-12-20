@@ -212,17 +212,36 @@ impl Widget for EditEnumDialog {
                 WidgetResult::Handled
             }
             // Add Variant row
-            KeyCode::Char('a') if self.active_focus == 2 => {
+            KeyCode::Char('a') if self.active_focus == 2 && key.modifiers.is_empty() => {
                 self.sub_dialog = Some(AddVariantDialog::new(None, None));
                 WidgetResult::Handled
             }
             // Edit Variant row
-            KeyCode::Char('e') | KeyCode::Enter if self.active_focus == 2 => {
+            KeyCode::Char('e') if self.active_focus == 2 && key.modifiers.is_empty() => {
+                self.open_selected_variant();
+                WidgetResult::Handled
+            }
+            KeyCode::Enter if self.active_focus == 2 => {
                 self.open_selected_variant();
                 WidgetResult::Handled
             }
             // Delete Variant row
-            KeyCode::Char('d') | KeyCode::Delete if self.active_focus == 2 => {
+            KeyCode::Char('d') if self.active_focus == 2 && key.modifiers.is_empty() => {
+                let mut list_state = self.list_state.borrow_mut();
+                if let Some(sel) = list_state.selected()
+                    && sel < self.variants.len()
+                {
+                    self.variants.remove(sel);
+                    let len = self.variants.len();
+                    if len > 0 {
+                        list_state.select(Some(sel.min(len - 1)));
+                    } else {
+                        list_state.select(None);
+                    }
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::Delete if self.active_focus == 2 => {
                 let mut list_state = self.list_state.borrow_mut();
                 if let Some(sel) = list_state.selected()
                     && sel < self.variants.len()
@@ -242,11 +261,11 @@ impl Widget for EditEnumDialog {
                 self.save_enum(app_state, ui_state)
             }
             _ => {
-                // Forward text inputs
+                // Forward text inputs (strictly single-line)
                 if self.active_focus == 0 {
-                    self.name_textarea.input(key);
+                    widget::single_line_textarea_input(&mut self.name_textarea, key);
                 } else if self.active_focus == 1 {
-                    self.desc_textarea.input(key);
+                    widget::single_line_textarea_input(&mut self.desc_textarea, key);
                 }
                 WidgetResult::Handled
             }
@@ -677,9 +696,9 @@ impl AddVariantDialog {
             }
             _ => {
                 if self.active_focus == 0 {
-                    self.key_ta.input(key);
+                    widget::single_line_textarea_input(&mut self.key_ta, key);
                 } else {
-                    self.val_ta.input(key);
+                    widget::single_line_textarea_input(&mut self.val_ta, key);
                 }
                 AddVariantResult::Handled
             }
@@ -993,5 +1012,48 @@ mod tests {
         );
         let sub = dialog.sub_dialog.as_ref().expect("AddVariantDialog opened");
         assert_eq!(sub.val_ta.lines().join(""), format!("VAL_{offset:02}"));
+    }
+
+    #[test]
+    fn edit_enum_dialog_ignores_ctrl_d_on_variants_and_ctrl_j_m_o_in_single_line_inputs() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut variants = BTreeMap::new();
+        variants.insert(0, "ZERO".to_string());
+        let def = EnumDefinition {
+            name: "TEST".to_string(),
+            description: Some("desc".to_string()),
+            variants,
+            source_file: None,
+        };
+        let mut dialog = EditEnumDialog::new(Some(def), EnumScope::Project);
+
+        // Ctrl+D on Variants focus must not delete the selected variant.
+        dialog.active_focus = 2;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            dialog.variants.len(),
+            1,
+            "Ctrl+D must not delete selected variant"
+        );
+
+        // Ctrl+J / Ctrl+M / Ctrl+O in name_textarea must not split lines.
+        dialog.active_focus = 0;
+        for ch in ['j', 'm', 'o'] {
+            dialog.handle_input(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL),
+                &mut app_state,
+                &mut ui_state,
+            );
+        }
+        assert_eq!(
+            dialog.name_textarea.lines().len(),
+            1,
+            "single-line name_textarea must remain 1 line after Ctrl+J/M/O"
+        );
     }
 }

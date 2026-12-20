@@ -116,11 +116,17 @@ impl CrtBankPickerDialog {
 impl Widget for CrtBankPickerDialog {
     fn render(&self, f: &mut Frame, area: Rect, _app_state: &AppState, ui_state: &mut UIState) {
         let theme = &ui_state.theme;
-        let file_name = self
+        let raw_file_name = self
             .file_path
             .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Unknown");
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let sanitized_file_name = widget::sanitize_terminal_text(&raw_file_name);
+        let file_name = if sanitized_file_name.is_empty() {
+            "Unknown"
+        } else {
+            sanitized_file_name.as_ref()
+        };
 
         let hardware_name = self.crt_header.hardware_name();
         let title =

@@ -434,7 +434,7 @@ impl Widget for ApplyEnumDialog {
             KeyCode::Enter => self.apply_selected(),
             _ => {
                 // Send input to dynamic filter textarea
-                if self.search_textarea.input(key) {
+                if widget::single_line_textarea_input(&mut self.search_textarea, key) {
                     self.recalculate_filtered_items(app_state);
                     // Focus the first matching enum (or <None> when no enum matches the filter)
                     let default_idx = self.default_selected_index();

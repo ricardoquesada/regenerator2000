@@ -359,7 +359,7 @@ impl Widget for SearchDialog {
             // Delegate all other keys to the TextArea (handles cursor movement,
             // home/end, backspace, delete, character input, etc.)
             _ => {
-                self.textarea.input(key);
+                widget::single_line_textarea_input(&mut self.textarea, key);
                 self.validate_regex();
                 WidgetResult::Handled
             }

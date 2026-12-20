@@ -296,7 +296,7 @@ impl Widget for UnpackDialog {
         } else if dep_selected {
             Some((
                 layout[2],
-                23u16.saturating_add(self.dep_input.chars().count() as u16),
+                24u16.saturating_add(self.dep_input.chars().count() as u16),
             ))
         } else if max_selected {
             Some((
@@ -609,6 +609,29 @@ mod tests {
         assert_eq!(
             dialog.handle_mouse(click(0, 0), &mut app_state, &mut ui_state),
             WidgetResult::Close
+        );
+    }
+
+    #[test]
+    fn depacker_address_cursor_sits_after_dollar_sign() {
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = UnpackDialog::new();
+        dialog.active_field = 2; // Depacker Address
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw UnpackDialog");
+
+        let dep_row = dialog.field_areas.get()[2];
+        let cursor = terminal
+            .get_cursor_position()
+            .expect("cursor position should be set");
+        assert_eq!(
+            cursor.x,
+            dep_row.x + 24,
+            "cursor must sit right after 'Depacker Address (Hex):$' (column +24)"
         );
     }
 }

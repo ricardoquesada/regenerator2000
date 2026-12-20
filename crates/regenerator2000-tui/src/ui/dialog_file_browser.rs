@@ -885,7 +885,7 @@ impl Widget for FileBrowserDialog {
                         }
                     }
                 } else {
-                    self.textarea.input(key);
+                    widget::single_line_textarea_input(&mut self.textarea, key);
                     WidgetResult::Handled
                 }
             }

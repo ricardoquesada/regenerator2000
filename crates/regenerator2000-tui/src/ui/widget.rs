@@ -4,7 +4,7 @@ use crate::state::AppState;
 use crate::state::actions::AppAction;
 use crate::theme::Theme;
 use crate::ui_state::UIState;
-use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -150,6 +150,23 @@ pub(crate) fn handle_sub_dialog_close(sub_dialog: &mut Option<Box<dyn Widget>>) 
     } else {
         WidgetResult::Close
     }
+}
+
+/// Forwards `key` to a single-line [`TextArea`], ignoring `Ctrl+J`, `Ctrl+M`, and `Ctrl+O`
+/// so the editor never inserts embedded newlines.
+pub(crate) fn single_line_textarea_input(textarea: &mut TextArea<'_>, key: KeyEvent) -> bool {
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('j' | 'J' | 'm' | 'M' | 'o' | 'O'))
+    {
+        return false;
+    }
+    textarea.input(key)
+}
+
+/// Returns the terminal display column width of `text` (accounting for wide Unicode glyphs).
+#[must_use]
+pub(crate) fn display_width(text: &str) -> usize {
+    Span::raw(text).width()
 }
 
 /// Builds a bordered modal dialog block with a right-aligned `[x]` close affordance.

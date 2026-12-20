@@ -1056,7 +1056,7 @@ impl Widget for DocumentSettingsDialog {
                     self.is_editing_description = false;
                 }
                 _ => {
-                    self.description_input.input(key);
+                    widget::single_line_textarea_input(&mut self.description_input, key);
                 }
             }
             return WidgetResult::Handled;

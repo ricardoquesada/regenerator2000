@@ -649,10 +649,10 @@ impl Widget for AddressRegionDialog {
             layout[row],
         );
         if self.active_field == AddressRegionField::Name {
-            let len = u16::try_from(self.name_input.chars().count()).unwrap_or(64);
+            let width = u16::try_from(widget::display_width(&self.name_input)).unwrap_or(u16::MAX);
             cursor_target = Some(CursorTarget {
                 row_area: layout[row],
-                col_offset: 17u16.saturating_add(len),
+                col_offset: 17u16.saturating_add(width),
             });
         }
         row += 1;
@@ -791,7 +791,7 @@ impl Widget for AddressRegionDialog {
                 if self.accepts_char(c) {
                     let max_len = self.max_field_len();
                     if let Some(buf) = self.active_text_buffer_mut()
-                        && buf.len() < max_len
+                        && buf.chars().count() < max_len
                     {
                         buf.push(c);
                         self.error_message = None;
@@ -1486,5 +1486,26 @@ mod tests {
             h.mouse(click(save_btn.x, save_btn.y)),
             WidgetResult::Action(AppAction::UpdateAddressRegion(_))
         ));
+    }
+
+    #[test]
+    fn address_region_name_caps_by_chars_not_bytes() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 32])
+            .expect("load fixture");
+        let mut h = DialogHarness::new(
+            AddressRegionDialog::new(None, 0, 16, Addr(0x0800)),
+            app_state,
+        );
+        h.dialog.active_field = AddressRegionField::Name;
+        for _ in 0..70 {
+            h.key(KeyCode::Char('é'));
+        }
+        assert_eq!(
+            h.dialog.name_input.chars().count(),
+            64,
+            "Name field should cap at 64 Unicode characters, not 64 UTF-8 bytes"
+        );
     }
 }

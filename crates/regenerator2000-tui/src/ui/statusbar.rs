@@ -195,15 +195,15 @@ impl Widget for StatusBar {
 
         let sanitized_status = widget::sanitize_terminal_text(&ui_state.status_bar.message);
         let sanitized_search = widget::sanitize_terminal_text(&ui_state.vim_search_input);
-        let status_char_len = if ui_state.vim_search_active {
+        let status_display_width = if ui_state.vim_search_active {
             // `'/'` + input + trailing block cursor cell
-            sanitized_search.chars().count() + 2
+            widget::display_width(&sanitized_search) + 2
         } else {
             // `' '` + status message
-            sanitized_status.chars().count() + 1
+            widget::display_width(&sanitized_status) + 1
         };
-        let status_len_u16 = u16::try_from(status_char_len).unwrap_or(u16::MAX);
-        let info_width = u16::try_from(info.chars().count()).unwrap_or(u16::MAX);
+        let status_len_u16 = u16::try_from(status_display_width).unwrap_or(u16::MAX);
+        let info_width = u16::try_from(widget::display_width(&info)).unwrap_or(u16::MAX);
         let half_width = area.width / 2;
         let min_left = if ui_state.vim_search_active {
             status_len_u16.saturating_add(2).min(area.width)
@@ -244,7 +244,7 @@ impl Widget for StatusBar {
             f.render_widget(status_msg, chunks[0]);
             if chunks[0].width > 0 && chunks[0].height > 0 {
                 let input_cols =
-                    u16::try_from(sanitized_search.chars().count()).unwrap_or(u16::MAX);
+                    u16::try_from(widget::display_width(&sanitized_search)).unwrap_or(u16::MAX);
                 let cursor_x = chunks[0]
                     .x
                     .saturating_add(1)

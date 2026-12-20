@@ -314,11 +314,17 @@ impl ContainerPickerDialog {
 impl Widget for ContainerPickerDialog {
     fn render(&self, f: &mut Frame, area: Rect, _app_state: &AppState, ui_state: &mut UIState) {
         let theme = &ui_state.theme;
-        let container_name = self
+        let raw_container_name = self
             .container_path
             .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Unknown");
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let sanitized_container_name = widget::sanitize_terminal_text(&raw_container_name);
+        let container_name = if sanitized_container_name.is_empty() {
+            "Unknown"
+        } else {
+            sanitized_container_name.as_ref()
+        };
 
         let noun = match self.kind {
             ContainerKind::D64 => "PRG",

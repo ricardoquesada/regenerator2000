@@ -263,10 +263,12 @@ impl Widget for CommentDialog {
                 WidgetResult::Handled
             }
             _ => {
-                // Determine if key is editing key or navigation
-                // tui-textarea handles input(key) and returns true if changed.
-                // We just pass it through.
-                self.textarea.input(key);
+                // Side comments are single-line; line comments allow multiline editing.
+                if self.comment_type == CommentType::Side {
+                    widget::single_line_textarea_input(&mut self.textarea, key);
+                } else {
+                    self.textarea.input(key);
+                }
                 WidgetResult::Handled
             }
         }

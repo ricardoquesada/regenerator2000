@@ -49,7 +49,7 @@ static CUSTOM_THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
 #[must_use]
 pub fn parse_hex_color(s: &str) -> Option<Color> {
     let hex = s.strip_prefix('#').unwrap_or(s);
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -984,5 +984,16 @@ background = "#112233"
 
         // Cleanup
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_hex_color_rejects_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_hex_color("#€123"), None);
+        assert_eq!(parse_hex_color("€123"), None);
+        assert_eq!(parse_hex_color("#éé12"), None);
+        assert_eq!(
+            parse_hex_color("#12ABcd"),
+            Some(Color::Rgb(0x12, 0xAB, 0xCD))
+        );
     }
 }

@@ -235,7 +235,11 @@ impl Widget for GoToSymbolDialog {
         f.render_widget(input_widget, layout[0]);
 
         if layout[0].width > 2 && layout[0].height > 1 {
-            let cursor_x = (layout[0].x + 1 + self.input.chars().count() as u16)
+            let input_width = u16::try_from(widget::display_width(&self.input)).unwrap_or(u16::MAX);
+            let cursor_x = layout[0]
+                .x
+                .saturating_add(1)
+                .saturating_add(input_width)
                 .min(layout[0].right().saturating_sub(2));
             f.set_cursor_position((cursor_x, layout[0].y + 1));
         }

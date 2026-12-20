@@ -7,7 +7,7 @@ use crate::theme::Theme;
 use crate::ui::widget::{self, DialogButton, Widget, WidgetResult};
 use crate::ui_state::UIState;
 use crate::utils;
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -825,7 +825,11 @@ impl Widget for ImportContextDialog {
                     | ImportDialogField::Unpack => self.execute_confirm(app_state, ui_state),
                 }
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 if c.is_ascii_hexdigit() {
                     if self.active_field == ImportDialogField::Origin && self.origin_input.len() < 4
                     {

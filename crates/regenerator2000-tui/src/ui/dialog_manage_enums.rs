@@ -202,15 +202,15 @@ impl Widget for ManageEnumsDialog {
                 ui_state.set_status_message("Ready");
                 WidgetResult::Close
             }
-            KeyCode::Char('1') => {
+            KeyCode::Char('1') if key.modifiers.is_empty() => {
                 self.switch_tab(0);
                 WidgetResult::Handled
             }
-            KeyCode::Char('2') => {
+            KeyCode::Char('2') if key.modifiers.is_empty() => {
                 self.switch_tab(1);
                 WidgetResult::Handled
             }
-            KeyCode::Char('3') => {
+            KeyCode::Char('3') if key.modifiers.is_empty() => {
                 self.switch_tab(2);
                 WidgetResult::Handled
             }
@@ -227,7 +227,7 @@ impl Widget for ManageEnumsDialog {
                 WidgetResult::Handled
             }
             // Add/Create Enum
-            KeyCode::Char('a') if self.active_tab < 2 => {
+            KeyCode::Char('a') if self.active_tab < 2 && key.modifiers.is_empty() => {
                 let scope = if self.active_tab == 1 {
                     EnumScope::Global
                 } else {
@@ -237,12 +237,16 @@ impl Widget for ManageEnumsDialog {
                 WidgetResult::Handled
             }
             // Edit Enum
-            KeyCode::Char('e') | KeyCode::Enter if self.active_tab < 2 => {
+            KeyCode::Char('e') if self.active_tab < 2 && key.modifiers.is_empty() => {
+                self.open_edit_selected(app_state);
+                WidgetResult::Handled
+            }
+            KeyCode::Enter if self.active_tab < 2 => {
                 self.open_edit_selected(app_state);
                 WidgetResult::Handled
             }
             // Copy System/Global to Project
-            KeyCode::Char('c') if self.active_tab > 0 => {
+            KeyCode::Char('c') if self.active_tab > 0 && key.modifiers.is_empty() => {
                 if let Some(name) = self.selected_enum_name() {
                     let source_def = if self.active_tab == 1 {
                         app_state.user_global_enums.get(name).cloned()
@@ -270,7 +274,44 @@ impl Widget for ManageEnumsDialog {
                 WidgetResult::Handled
             }
             // Delete Enum
-            KeyCode::Char('d') | KeyCode::Delete if self.active_tab < 2 => {
+            KeyCode::Char('d') if self.active_tab < 2 && key.modifiers.is_empty() => {
+                if let Some(name) = self.selected_enum_name() {
+                    let name_str = name.to_string();
+                    let is_global = self.active_tab == 1;
+
+                    // Check precomputed usage count
+                    let usage_count = self.usage_counts.get(&name_str).copied().unwrap_or(0);
+
+                    let mut warning_msg = String::new();
+                    if usage_count > 0 {
+                        warning_msg = format!(
+                            "Warning: Enum is applied at {usage_count} addresses. Reverts to raw hex. "
+                        );
+                    }
+
+                    let confirm_action = if is_global {
+                        AppAction::ApplyGlobalEnumDefinition {
+                            name: name_str.clone(),
+                            definition: None,
+                            rename_from: None,
+                        }
+                    } else {
+                        AppAction::ApplyEnumDefinition {
+                            name: name_str.clone(),
+                            definition: None,
+                            rename_from: None,
+                        }
+                    };
+
+                    self.sub_dialog = Some(Box::new(ConfirmationDialog::new(
+                        "Delete Enum",
+                        format!("{warning_msg}Delete enum '{name_str}'?"),
+                        confirm_action,
+                    )));
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::Delete if self.active_tab < 2 => {
                 if let Some(name) = self.selected_enum_name() {
                     let name_str = name.to_string();
                     let is_global = self.active_tab == 1;
