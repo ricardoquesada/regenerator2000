@@ -19,9 +19,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-// Re-export core modules for convenience
-pub use regenerator2000_core::state;
-pub use regenerator2000_core::*;
+// Re-export core crate namespace at root; keep wildcard re-export crate-internal.
+pub use regenerator2000_core;
+pub(crate) use regenerator2000_core::*;
 
 pub mod events;
 pub mod terminal_graphics;

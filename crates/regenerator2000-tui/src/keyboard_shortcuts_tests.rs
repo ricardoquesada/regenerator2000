@@ -38,10 +38,19 @@ use regenerator2000_core::Core;
 use regenerator2000_core::disassembler::DisassemblyLineKind;
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
+use std::path::Path;
 use std::sync::mpsc;
 
-const KEYBOARD_SHORTCUTS_DOC: &str = include_str!("../../../docs/keyboard_shortcuts.md");
-const VIEWS_DOC: &str = include_str!("../../../docs/views.md");
+fn load_workspace_doc(filename: &str) -> Option<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs")
+        .join(filename);
+    if !path.is_file() {
+        return None;
+    }
+    Some(fs::read_to_string(&path).expect("workspace docs markdown file should be readable"))
+}
 
 const ALL_PANES: [ActivePane; 7] = [
     ActivePane::Disassembly,
@@ -3412,7 +3421,10 @@ fn test_normalize_and_expand_plus_minus_shortcut_tokens() {
 fn test_shortcut_layers_synchronization() {
     let menu = MenuState::new();
     let dialog_shortcuts = ShortcutsDialog::shortcuts();
-    let doc_tokens = parse_markdown_shortcut_tokens(KEYBOARD_SHORTCUTS_DOC);
+    let keyboard_shortcuts_doc = load_workspace_doc("keyboard_shortcuts.md");
+    let doc_tokens = keyboard_shortcuts_doc
+        .as_deref()
+        .map(parse_markdown_shortcut_tokens);
 
     // 1. Specific anti-drift regression assertions in ShortcutsDialog::shortcuts()
     assert!(
@@ -3473,12 +3485,14 @@ fn test_shortcut_layers_synchronization() {
             entry.description
         );
         for token in expanded {
-            assert!(
-                doc_tokens.contains(&token),
-                "ShortcutsDialog entry ({:?}, {:?}) token '{token}' is missing from docs/keyboard_shortcuts.md",
-                entry.key,
-                entry.description
-            );
+            if let Some(ref doc_tokens) = doc_tokens {
+                assert!(
+                    doc_tokens.contains(&token),
+                    "ShortcutsDialog entry ({:?}, {:?}) token '{token}' is missing from docs/keyboard_shortcuts.md",
+                    entry.key,
+                    entry.description
+                );
+            }
             all_dialog_tokens.push(token);
         }
     }
@@ -3486,11 +3500,14 @@ fn test_shortcut_layers_synchronization() {
     // 3. Verify every documented token in docs/keyboard_shortcuts.md is represented in ShortcutsDialog
     // (or is a menu/column navigation key: up, down, left, right, h, l, enter, esc)
     let menu_nav_tokens = ["up", "down", "left", "right", "h", "l", "enter", "esc"];
-    for doc_token in &doc_tokens {
-        assert!(
-            all_dialog_tokens.contains(doc_token) || menu_nav_tokens.contains(&doc_token.as_str()),
-            "docs/keyboard_shortcuts.md token '{doc_token}' is missing from ShortcutsDialog::shortcuts()"
-        );
+    if let Some(ref doc_tokens) = doc_tokens {
+        for doc_token in doc_tokens {
+            assert!(
+                all_dialog_tokens.contains(doc_token)
+                    || menu_nav_tokens.contains(&doc_token.as_str()),
+                "docs/keyboard_shortcuts.md token '{doc_token}' is missing from ShortcutsDialog::shortcuts()"
+            );
+        }
     }
 
     // 4. Verify MenuState::new() completeness, External File / Apply Enum / Symbolic Offset shortcuts, and parity with ShortcutsDialog & docs
@@ -3604,14 +3621,16 @@ fn test_shortcut_layers_synchronization() {
                     shortcut,
                     norm
                 );
-                assert!(
-                    doc_tokens.contains(&norm),
-                    "Menu item '{} -> {}' shortcut '{}' (normalized '{}') is missing from docs/keyboard_shortcuts.md",
-                    category.name,
-                    item.name,
-                    shortcut,
-                    norm
-                );
+                if let Some(ref doc_tokens) = doc_tokens {
+                    assert!(
+                        doc_tokens.contains(&norm),
+                        "Menu item '{} -> {}' shortcut '{}' (normalized '{}') is missing from docs/keyboard_shortcuts.md",
+                        category.name,
+                        item.name,
+                        shortcut,
+                        norm
+                    );
+                }
             }
         }
     }
@@ -3644,41 +3663,43 @@ fn test_shortcut_layers_synchronization() {
         "MenuState::new() must contain 'Decrement Symbolic Offset'"
     );
 
-    // 5. Verify docs/views.md shortcut tokens and anti-drift invariants
-    let views_tokens = parse_markdown_shortcut_tokens(VIEWS_DOC);
-    let views_allowed_extra = ["up", "down", "left", "right", "h", "l", "enter", "esc"];
-    for view_token in &views_tokens {
+    // 5. Verify docs/views.md shortcut tokens and anti-drift invariants (when workspace docs exist)
+    if let Some(views_doc) = load_workspace_doc("views.md") {
+        let views_tokens = parse_markdown_shortcut_tokens(&views_doc);
+        let views_allowed_extra = ["up", "down", "left", "right", "h", "l", "enter", "esc"];
+        for view_token in &views_tokens {
+            assert!(
+                all_dialog_tokens.contains(view_token)
+                    || views_allowed_extra.contains(&view_token.as_str()),
+                "docs/views.md token '{view_token}' is missing from ShortcutsDialog::shortcuts()"
+            );
+        }
         assert!(
-            all_dialog_tokens.contains(view_token)
-                || views_allowed_extra.contains(&view_token.as_str()),
-            "docs/views.md token '{view_token}' is missing from ShortcutsDialog::shortcuts()"
+            views_doc.contains("++shift+e++") && views_doc.contains("**Apply Enum**"),
+            "docs/views.md must document ++shift+e++ for External File and ++e++ for Apply Enum"
         );
-    }
-    assert!(
-        VIEWS_DOC.contains("++shift+e++") && VIEWS_DOC.contains("**Apply Enum**"),
-        "docs/views.md must document ++shift+e++ for External File and ++e++ for Apply Enum"
-    );
-    assert!(
-        VIEWS_DOC.contains("++o++")
-            && VIEWS_DOC.contains("++plus++")
-            && VIEWS_DOC.contains("++minus++"),
-        "docs/views.md must document ++o++ and ++plus++ / ++minus++ for Symbolic Offsets"
-    );
+        assert!(
+            views_doc.contains("++o++")
+                && views_doc.contains("++plus++")
+                && views_doc.contains("++minus++"),
+            "docs/views.md must document ++o++ and ++plus++ / ++minus++ for Symbolic Offsets"
+        );
 
-    let bitmap_start = VIEWS_DOC
-        .find("## Bitmap View")
-        .expect("docs/views.md must contain '## Bitmap View'");
-    let bitmap_end = VIEWS_DOC[bitmap_start..]
-        .find("## Debugger View")
-        .map(|rel| bitmap_start + rel)
-        .expect("docs/views.md must contain '## Debugger View' after Bitmap View");
-    let bitmap_section = &VIEWS_DOC[bitmap_start..bitmap_end];
-    let bitmap_tokens = parse_markdown_shortcut_tokens(bitmap_section);
-    for expected in ["shift+v", "shift+up", "shift+down", "esc"] {
-        assert!(
-            bitmap_tokens.contains(&expected.to_string()),
-            "docs/views.md Bitmap View section is missing shortcut token '{expected}'"
-        );
+        let bitmap_start = views_doc
+            .find("## Bitmap View")
+            .expect("docs/views.md must contain '## Bitmap View'");
+        let bitmap_end = views_doc[bitmap_start..]
+            .find("## Debugger View")
+            .map(|rel| bitmap_start + rel)
+            .expect("docs/views.md must contain '## Debugger View' after Bitmap View");
+        let bitmap_section = &views_doc[bitmap_start..bitmap_end];
+        let bitmap_tokens = parse_markdown_shortcut_tokens(bitmap_section);
+        for expected in ["shift+v", "shift+up", "shift+down", "esc"] {
+            assert!(
+                bitmap_tokens.contains(&expected.to_string()),
+                "docs/views.md Bitmap View section is missing shortcut token '{expected}'"
+            );
+        }
     }
 }
 
