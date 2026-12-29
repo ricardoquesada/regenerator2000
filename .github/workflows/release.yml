@@ -9,9 +9,77 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Verify Release Metadata
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify tag matches workspace versions and internal dependencies
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          SEMVER="${TAG#v}"
+          python3 - "${SEMVER}" <<'EOF'
+          import json
+          import subprocess
+          import sys
+
+          expected = sys.argv[1]
+          raw = subprocess.check_output(
+              ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"],
+              text=True,
+          )
+          meta = json.loads(raw)
+          publishable = [pkg for pkg in meta["packages"] if pkg.get("publish") is None]
+          if not publishable:
+              sys.exit("ERROR: No publishable workspace packages found")
+
+          publishable_names = {pkg["name"] for pkg in publishable}
+          errors = []
+          for pkg in publishable:
+              name = pkg["name"]
+              version = pkg["version"]
+              if version != expected:
+                  errors.append(
+                      f"{name}: package version is '{version}', expected '{expected}'"
+                  )
+              for dep in pkg["dependencies"]:
+                  if dep["name"] in publishable_names and dep["req"] != f"^{expected}":
+                      errors.append(
+                          f"{name} -> {dep['name']} ({dep['kind'] or 'normal'}): "
+                          f"dependency req is '{dep['req']}', expected '^{expected}'"
+                      )
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Verified tag v{expected} matches {len(publishable)} publishable crates: "
+              + ", ".join(sorted(publishable_names))
+          )
+          EOF
+
+      - name: Verify crate packaging
+        shell: bash
+        run: |
+          for pkg in regenerator2000-unpacker regenerator2000-core regenerator2000-tui regenerator2000; do
+            echo "Checking package manifest for ${pkg}..."
+            cargo package --no-verify --locked --list -p "${pkg}" > /dev/null
+          done
+
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    needs: verify
     strategy:
       matrix:
         include:
@@ -240,21 +308,21 @@ jobs:
       - name: Publish regenerator2000-unpacker
         run: |
           cargo publish -p regenerator2000-unpacker --no-verify
-          sleep 20
+          sleep 30
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       - name: Publish regenerator2000-core
         run: |
           cargo publish -p regenerator2000-core --no-verify
-          sleep 20
+          sleep 30
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       - name: Publish regenerator2000-tui
         run: |
           cargo publish -p regenerator2000-tui --no-verify
-          sleep 20
+          sleep 30
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
