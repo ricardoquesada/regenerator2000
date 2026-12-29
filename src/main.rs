@@ -33,7 +33,6 @@ use reqwest::Client;
 use serde_json::Value;
 use simplelog::{Config, ConfigBuilder, LevelFilter, WriteLogger};
 use std::cmp::Ordering;
-use std::env;
 use std::fs::{self, File};
 use std::io;
 use std::panic;
@@ -45,12 +44,12 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 
 /// Normalizes an optional `vergen-gitcl` compile-time variable into a displayable
-/// string, falling back to `"unknown"` when absent, empty, or idempotent.
+/// string, falling back to [`BuildInfo::UNKNOWN`] when absent, empty, or idempotent.
 #[must_use]
 fn clean_vergen_env(value: Option<&'static str>) -> &'static str {
     match value {
         Some(v) if !v.is_empty() && v != "VERGEN_IDEMPOTENT_OUTPUT" => v,
-        _ => "unknown",
+        _ => BuildInfo::UNKNOWN,
     }
 }
 
@@ -98,7 +97,7 @@ struct Cli {
     mcp_port: u16,
 
     /// Run MCP server (stdio, headless)
-    #[arg(long = "mcp-server-stdio")]
+    #[arg(long = "mcp-server-stdio", conflicts_with = "mcp_server")]
     mcp_server_stdio: bool,
 
     /// Auto-connect to VICE binary monitor at HOST:PORT (e.g. localhost:6502)
@@ -164,13 +163,19 @@ fn build_logger_config() -> Config {
         .build()
 }
 
-/// Initialize the global logger on a best-effort basis, writing to a temp-dir log file.
+/// Initializes the global logger on a best-effort basis, writing to [`assets::user_log_path`].
 ///
 /// Uses [`LevelFilter::Info`] so third-party crates (in particular `mos6502::cpu`,
 /// which emits a `log::debug!` on every executed 6502 instruction) short-circuit at
 /// the inline `log::max_level()` check without formatting strings or locking the log file.
 fn init_logging() {
-    let log_path = env::temp_dir().join("regenerator2000.log");
+    let log_path = assets::user_log_path();
+    if let Some(parent) = log_path.parent()
+        && !parent.as_os_str().is_empty()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
     let Ok(log_file) = File::create(&log_path) else {
         return;
     };
@@ -214,6 +219,37 @@ fn validate_headless_invocation(
         ),
         _ => Ok(()),
     }
+}
+
+/// Validates that CLI batch label/export flags have an already-loaded document to operate on.
+///
+/// Container images (`.d64`/`.d71`/`.d81`, `.t64`, `.crt`) defer entry/bank selection to
+/// interactive TUI dialogs, and invoking batch flags without any loaded file or recent project
+/// would otherwise silently export an empty document.
+fn validate_batch_operations_have_document(
+    has_batch_ops: bool,
+    loaded_ok: bool,
+    file_to_load: Option<&str>,
+) -> std::result::Result<(), String> {
+    if !has_batch_ops || loaded_ok {
+        return Ok(());
+    }
+    if let Some(file_str) = file_to_load
+        && matches!(
+            classify_input_file(file_str),
+            InputFileType::DiskImage | InputFileType::TapeImage | InputFileType::CartImage
+        )
+    {
+        return Err(format!(
+            "Error: Batch label/export flags (--import-lbl, --export-lbl, --export-asm, --export-html) cannot run directly on container image '{file_str}'.\n\
+             Reason: Disk (.d64/.d71/.d81), tape (.t64), and cartridge (.crt) images require interactive selection before a document is loaded.\n\
+             Solution: Open the image in the TUI, select an entry or bank, save as .regen2000proj, and run the flags on that project file."
+        ));
+    }
+    Err(
+        "Error: Batch label/export flags (--import-lbl, --export-lbl, --export-asm, --export-html) require a loaded file or project."
+            .to_string(),
+    )
 }
 
 /// Parse an assembler name string into the corresponding `Assembler` enum variant.
@@ -908,8 +944,9 @@ fn main() -> Result<()> {
         || "(could not determine)".to_string(),
         |p| p.display().to_string(),
     );
+    let log_file_display = assets::user_log_path().display().to_string();
     let after_help = format!(
-        "Supported file types: .prg, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj\n\nConfig directory: {config_dir_display}"
+        "Supported file types: .prg, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj\n\nConfig directory: {config_dir_display}\nLog file: {log_file_display}"
     );
 
     let matches = <Cli as CommandFactory>::command()
@@ -975,8 +1012,7 @@ fn main() -> Result<()> {
     let mut core = Core::new();
     core.state.system_config = SystemConfig::load();
     if headless {
-        core.state.system_config.config_path_override =
-            Some(env::temp_dir().join("regenerator2000_headless_config.toml"));
+        core.state.system_config.disable_persistence = true;
     }
 
     // Load built-in and global enums
@@ -1034,6 +1070,18 @@ fn main() -> Result<()> {
             eprintln!("Error loading file: {e}");
             // Don't exit — just proceed without a loaded file
         }
+    }
+
+    let has_batch_ops = labels_to_import.is_some()
+        || export_lbl_path.is_some()
+        || export_asm_path.is_some()
+        || export_html_path.is_some();
+    let loaded_ok = matches!(initial_load_result, Some(Ok(_)));
+    if let Err(msg) =
+        validate_batch_operations_have_document(has_batch_ops, loaded_ok, file_to_load.as_deref())
+    {
+        eprintln!("{msg}");
+        process::exit(1);
     }
 
     // 2. Import labels
@@ -1155,12 +1203,14 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::error::ErrorKind;
     use log::{Level, Log, Metadata, Record};
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Cell;
     use regenerator2000_core::parser::cartridge::ImportProfile;
     use regenerator2000_core::parser::crt::{CrtChip, CrtHeader, CrtMachine};
     use regenerator2000_core::state::{Addr, System};
+    use std::env;
     use std::sync::{Arc, Mutex};
 
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);
@@ -1555,5 +1605,61 @@ mod tests {
         assert!(validate_headless_invocation(true, false, None).is_err());
         assert!(validate_headless_invocation(true, false, Some("demo.prg")).is_err());
         assert!(validate_headless_invocation(true, true, Some("demo.prg")).is_err());
+    }
+
+    #[test]
+    fn cli_debug_assert_and_mcp_transport_conflict() {
+        <Cli as CommandFactory>::command().debug_assert();
+
+        let err = Cli::try_parse_from(["regenerator2000", "--mcp-server", "--mcp-server-stdio"])
+            .err()
+            .expect("--mcp-server and --mcp-server-stdio must conflict");
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+
+        let headless_http = Cli::try_parse_from(["regenerator2000", "--headless", "--mcp-server"])
+            .expect("--headless --mcp-server should parse");
+        assert!(headless_http.headless);
+        assert!(headless_http.mcp_server);
+        assert!(!headless_http.mcp_server_stdio);
+    }
+
+    #[test]
+    fn validate_batch_operations_rejects_containers_and_missing_document() {
+        // Without batch ops, any load state is permitted (TUI picker or empty workspace).
+        assert!(validate_batch_operations_have_document(false, false, None).is_ok());
+        assert!(validate_batch_operations_have_document(false, false, Some("disk.d64")).is_ok());
+
+        // With a loaded document, batch ops are permitted.
+        assert!(validate_batch_operations_have_document(true, true, Some("demo.prg")).is_ok());
+        assert!(validate_batch_operations_have_document(true, true, None).is_ok());
+
+        // With batch ops and no loaded document, containers get a tailored message.
+        for container in ["disk.d64", "disk.D71", "disk.d81", "tape.t64", "cart.crt"] {
+            let err = validate_batch_operations_have_document(true, false, Some(container))
+                .expect_err("container image with batch ops must be rejected");
+            assert!(
+                err.contains("container image") && err.contains(container),
+                "unexpected error for {container}: {err}"
+            );
+        }
+
+        // With batch ops and no file / failed recent load, emit a generic document-required error.
+        let err = validate_batch_operations_have_document(true, false, None)
+            .expect_err("missing document with batch ops must be rejected");
+        assert!(
+            err.contains("require a loaded file or project"),
+            "unexpected error for missing doc: {err}"
+        );
+    }
+
+    #[test]
+    fn clean_vergen_env_falls_back_to_build_info_unknown() {
+        assert_eq!(clean_vergen_env(None), BuildInfo::UNKNOWN);
+        assert_eq!(clean_vergen_env(Some("")), BuildInfo::UNKNOWN);
+        assert_eq!(
+            clean_vergen_env(Some("VERGEN_IDEMPOTENT_OUTPUT")),
+            BuildInfo::UNKNOWN
+        );
+        assert_eq!(clean_vergen_env(Some("abc1234")), "abc1234");
     }
 }
