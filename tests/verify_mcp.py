@@ -323,6 +323,9 @@ EXPECTED_TOOLS: frozenset[str] = frozenset({
     "r2000_save_project",
     "r2000_batch_execute",
     "r2000_add_scope",
+    "r2000_update_scope",
+    "r2000_remove_scope",
+    "r2000_list_enums",
     "r2000_create_project_enum",
     "r2000_update_project_enum",
     "r2000_delete_project_enum",
@@ -1015,7 +1018,7 @@ def test_toggle_splitter(client: MCPClient) -> None:
 
 
 def test_add_scope(client: MCPClient) -> None:
-    print("\nTesting r2000_add_scope...")
+    print("\nTesting r2000_add_scope / r2000_update_scope / r2000_remove_scope...")
     res = client.rpc("tools/call", {
         "name": "r2000_add_scope",
         "arguments": {"start_address": BASE_ADDR, "end_address": BASE_ADDR + 0x10}
@@ -1031,6 +1034,43 @@ def test_add_scope(client: MCPClient) -> None:
         print(f"FAIL: {res['error']['message']}")
     else:
         print(f"FAIL: {res}")
+        return
+
+    upd = client.rpc("tools/call", {
+        "name": "r2000_update_scope",
+        "arguments": {
+            "address": BASE_ADDR + 2,
+            "end_address": BASE_ADDR + 0x14,
+            "label": "mcp_scope_test",
+        }
+    })
+    if upd and "result" in upd:
+        text = upd["result"].get("content", [{}])[0].get("text", "")
+        if "Updated scope" in text:
+            print(f"PASS (update_scope): {text}")
+        else:
+            print(f"FAIL (update_scope): unexpected response: {text}")
+    else:
+        print(f"FAIL (update_scope): {upd}")
+
+    rm = client.rpc("tools/call", {
+        "name": "r2000_remove_scope",
+        "arguments": {"address": BASE_ADDR + 2}
+    })
+    if rm and "result" in rm:
+        text = rm["result"].get("content", [{}])[0].get("text", "")
+        if "Removed scope" in text:
+            print(f"PASS (remove_scope): {text}")
+        else:
+            print(f"FAIL (remove_scope): unexpected response: {text}")
+    else:
+        print(f"FAIL (remove_scope): {rm}")
+
+    # Re-add scope so subsequent undo/redo tests still have a scope command on top.
+    client.rpc("tools/call", {
+        "name": "r2000_add_scope",
+        "arguments": {"start_address": BASE_ADDR, "end_address": BASE_ADDR + 0x10}
+    })
 
 
 def test_undo_redo(client: MCPClient) -> None:
@@ -1410,6 +1450,23 @@ def test_project_enums_crud(client: MCPClient) -> None:
     else:
         print(f"  FAIL: Create enum request failed: {res}")
         return
+
+    # 1a. List enums and confirm both built-in and newly created project enums appear
+    print("- Listing enums via r2000_list_enums")
+    list_res = client.rpc("tools/call", {
+        "name": "r2000_list_enums",
+        "arguments": {}
+    })
+    if list_res and "result" in list_res:
+        list_text = list_res["result"].get("content", [{}])[0].get("text", "")
+        entries = json.loads(list_text)
+        by_name = {entry["name"]: entry for entry in entries}
+        if "my_test_enum" in by_name and by_name["my_test_enum"].get("source") == "project" and by_name["my_test_enum"].get("mutable") is True:
+            print(f"  PASS: r2000_list_enums returned {len(entries)} enum(s) including project enum 'my_test_enum'")
+        else:
+            print(f"  FAIL: r2000_list_enums missing 'my_test_enum' metadata: {by_name.get('my_test_enum')}")
+    else:
+        print(f"  FAIL: r2000_list_enums failed: {list_res}")
 
     # 1b. Apply enum usage
     print(f"- Applying enum 'my_test_enum' to ${BASE_ADDR:04X}")

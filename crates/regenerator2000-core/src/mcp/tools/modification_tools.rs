@@ -28,7 +28,8 @@ use crate::state::types::{
     OffsetAddressing, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
 use crate::state::{
-    AddressRegion, AppState, ExternalSpace, Location, RegionKind, ResolutionTarget, TargetSpace,
+    AddressRegion, AppState, ExternalSpace, Location, RegionKind, RemoveScopeCommand,
+    ResolutionTarget, ScopeLabelUpdate, TargetSpace, UpdateScopeCommand,
 };
 #[cfg(test)]
 use rmcp::model::ListToolsResult;
@@ -277,6 +278,35 @@ pub fn tool_schemas() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "r2000_update_scope",
+            "description": "Resize, move, or relabel an existing lexical scope within its current address space (undoable). Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "address": { "type": "integer", "description": "Any 6502 address inside the existing scope (decimal)." },
+                    "offset": { "type": "integer", "description": "Optional 0-based byte offset inside the existing scope." },
+                    "region_id": { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." },
+                    "start_address": { "type": ["integer", "string"], "description": "Optional new inclusive start address in the same address space (decimal or hex string)." },
+                    "end_address": { "type": ["integer", "string"], "description": "Optional new inclusive end address in the same address space (decimal or hex string)." },
+                    "start_offset": { "type": "integer", "description": "Optional new inclusive 0-based start byte offset in raw_data." },
+                    "end_offset": { "type": "integer", "description": "Optional new inclusive 0-based end byte offset in raw_data." },
+                    "label": { "type": ["string", "null"], "description": "Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear." }
+                }
+            }
+        }),
+        json!({
+            "name": "r2000_remove_scope",
+            "description": "Remove the lexical scope containing the specified address or byte offset (undoable). Preserves any existing label at the scope start.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "address": { "type": "integer", "description": "Any 6502 address inside the scope to remove (decimal)." },
+                    "offset": { "type": "integer", "description": "Optional 0-based byte offset inside the scope to remove." },
+                    "region_id": { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." }
+                }
+            }
+        }),
     ]
 }
 
@@ -304,8 +334,153 @@ pub fn handle_call(
         "r2000_set_region" => Some(set_region_impl(app_state, args)),
         "r2000_remove_region" => Some(remove_region_impl(app_state, args)),
         "r2000_set_target_region" => Some(set_target_region_impl(app_state, args)),
+        "r2000_update_scope" => Some(update_scope_impl(app_state, args)),
+        "r2000_remove_scope" => Some(remove_scope_impl(app_state, args)),
         _ => None,
     }
+}
+
+/// Resizes, moves, or relabels the lexical scope containing the specified address or byte offset.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if the anchor is invalid or not inside a scope, if conflicting
+/// start/end parameters are provided, or if the updated bounds or label fail validation.
+fn update_scope_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpError> {
+    let resolved = resolve_mcp_location(
+        app_state,
+        args,
+        OffsetKeyName::Offset,
+        ExternalPolicy::Reject,
+    )?;
+    let anchor_off = resolved.offset.ok_or_else(|| {
+        make_mcp_error(-32602, "Scope target must resolve to an in-binary offset")
+    })?;
+    let old_span = app_state
+        .enclosing_scope_for_offset(anchor_off)
+        .ok_or_else(|| {
+            make_mcp_error(
+                -32602,
+                format!("No scope contains {}", resolved.display_label()),
+            )
+        })?;
+
+    let start_offset_arg = parse_optional_usize_arg(args, "start_offset")?;
+    let end_offset_arg = parse_optional_usize_arg(args, "end_offset")?;
+    let start_addr_arg = parse_optional_address_arg(args, "start_address")?;
+    let end_addr_arg = parse_optional_address_arg(args, "end_address")?;
+
+    if start_offset_arg.is_some() && start_addr_arg.is_some() {
+        return Err(make_mcp_error(
+            -32602,
+            "Cannot specify both 'start_offset' and 'start_address'",
+        ));
+    }
+    if end_offset_arg.is_some() && end_addr_arg.is_some() {
+        return Err(make_mcp_error(
+            -32602,
+            "Cannot specify both 'end_offset' and 'end_address'",
+        ));
+    }
+
+    let new_start = if let Some(off) = start_offset_arg {
+        off
+    } else if let Some(addr) = start_addr_arg {
+        app_state
+            .resolve_addr_in_same_space(old_span.start, addr)
+            .map_err(|msg| make_mcp_error(-32602, msg))?
+    } else {
+        old_span.start
+    };
+
+    let new_end = if let Some(off) = end_offset_arg {
+        off
+    } else if let Some(addr) = end_addr_arg {
+        app_state
+            .resolve_addr_in_same_space(old_span.start, addr)
+            .map_err(|msg| make_mcp_error(-32602, msg))?
+    } else {
+        old_span.end
+    };
+
+    let label_update = match args.get("label") {
+        None => ScopeLabelUpdate::Unchanged,
+        Some(Value::Null) => ScopeLabelUpdate::Set(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                ScopeLabelUpdate::Set(None)
+            } else {
+                ScopeLabelUpdate::Set(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => {
+            return Err(make_mcp_error(
+                -32602,
+                "Invalid 'label' (expected a string or null)",
+            ));
+        }
+    };
+
+    let UpdateScopeCommand {
+        command,
+        start_addr,
+        end_addr,
+    } = app_state
+        .create_update_scope_command(old_span.start, new_start, new_end, &label_update)
+        .map_err(|msg| make_mcp_error(-32602, msg))?;
+
+    let text = if let Some(cmd) = command {
+        let outcome = app_state.apply_command_with_analysis(cmd);
+        format!(
+            "Updated scope to {start_addr}..={end_addr}. {}",
+            outcome.status_message
+        )
+    } else {
+        format!("No changes made to scope at {start_addr}..={end_addr}.")
+    };
+
+    Ok(json!({
+        "content": [{
+            "type": "text",
+            "text": text
+        }]
+    }))
+}
+
+/// Removes the lexical scope containing the specified address or byte offset.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if the location is invalid or not inside an active scope.
+fn remove_scope_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpError> {
+    let resolved = resolve_mcp_location(
+        app_state,
+        args,
+        OffsetKeyName::Offset,
+        ExternalPolicy::Reject,
+    )?;
+    let anchor_off = resolved.offset.ok_or_else(|| {
+        make_mcp_error(-32602, "Scope target must resolve to an in-binary offset")
+    })?;
+    let RemoveScopeCommand {
+        command,
+        start_addr,
+        end_addr,
+    } = app_state
+        .create_remove_scope_command(anchor_off)
+        .map_err(|msg| make_mcp_error(-32602, msg))?;
+    let outcome = app_state.apply_command_with_analysis(command);
+
+    Ok(json!({
+        "content": [{
+            "type": "text",
+            "text": format!(
+                "Removed scope {start_addr}..={end_addr}. {}",
+                outcome.status_message
+            )
+        }]
+    }))
 }
 
 /// Runs recursive flow disassembly from `args["address"]` / `args["offset"]` and records an
@@ -3787,5 +3962,101 @@ mod tests {
             .expect("region persisted");
         assert!(!region.disallow_inward);
         assert!(!region.disallow_outward);
+    }
+
+    #[test]
+    fn mcp_update_and_remove_scope_support_resize_relabel_no_change_and_undo() {
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 32])
+            .expect("load fixture");
+
+        // Create initial scope $0800..=$080F.
+        let add_cmd = app_state
+            .create_add_scope_command(0, 15)
+            .expect("add initial scope");
+        app_state.apply_command_with_analysis(add_cmd.command);
+        assert_eq!(app_state.annotations.scopes().get(&0), Some(&15));
+
+        // No-op update succeeds cleanly without pushing an empty command.
+        let ptr_before = app_state.undo_stack.pointer();
+        let noop_res =
+            update_scope_impl(&mut app_state, &json!({ "address": 0x0804 })).expect("noop update");
+        assert!(
+            noop_res["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("No changes made")
+        );
+        assert_eq!(app_state.undo_stack.pointer(), ptr_before);
+
+        // Resize end to $0817 and rename start label to `my_routine`.
+        let upd_res = update_scope_impl(
+            &mut app_state,
+            &json!({
+                "address": 0x0804,
+                "end_address": "$0817",
+                "label": "my_routine"
+            }),
+        )
+        .expect("resize and relabel scope");
+        assert!(
+            upd_res["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Updated scope")
+        );
+        assert_eq!(app_state.annotations.scopes().get(&0), Some(&23));
+        assert!(
+            app_state
+                .labels
+                .get(&Location::Offset(0))
+                .is_some_and(|ls| ls.iter().any(|l| l.name == "my_routine"))
+        );
+
+        // Conflicting start_offset + start_address is rejected with -32602.
+        assert_eq!(
+            update_scope_impl(
+                &mut app_state,
+                &json!({
+                    "address": 0x0804,
+                    "start_offset": 0,
+                    "start_address": 0x0800
+                })
+            )
+            .expect_err("conflicting start args must fail")
+            .code,
+            -32602
+        );
+
+        // Remove scope by an interior address; preserves the `my_routine` label.
+        let rm_res =
+            remove_scope_impl(&mut app_state, &json!({ "address": 0x0810 })).expect("remove scope");
+        assert!(
+            rm_res["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Removed scope")
+        );
+        assert!(app_state.annotations.scopes().is_empty());
+        assert!(
+            app_state
+                .labels
+                .get(&Location::Offset(0))
+                .is_some_and(|ls| ls.iter().any(|l| l.name == "my_routine")),
+            "removing scope must preserve the existing start label"
+        );
+
+        // Removing where no scope exists returns -32602.
+        assert_eq!(
+            remove_scope_impl(&mut app_state, &json!({ "address": 0x0810 }))
+                .expect_err("missing scope removal must fail")
+                .code,
+            -32602
+        );
+
+        // Undo restores the removed scope.
+        app_state.undo_last_command();
+        assert_eq!(app_state.annotations.scopes().get(&0), Some(&23));
     }
 }

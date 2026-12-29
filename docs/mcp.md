@@ -383,6 +383,8 @@ Return a list of addresses that reference the given address or byte offset (for 
 | [`r2000_set_immediate_format`](#r2000_set_immediate_format) | Set the operand format for an immediate instruction at a specific address or byte offset.                                                                                 |
 | [`r2000_set_symbolic_offset`](#r2000_set_symbolic_offset)   | Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS target-1 tables), or target address as a symbolic offset (e.g. 'zp_ptr + 1', 'sub_C100 - 1'). |
 | [`r2000_add_scope`](#r2000_add_scope)                       | Add a lexical scope that covers the specified memory range within a single address space.                                                                                 |
+| [`r2000_update_scope`](#r2000_update_scope)                 | Resize, move, or relabel an existing lexical scope within its current address space (undoable).                                                                           |
+| [`r2000_remove_scope`](#r2000_remove_scope)                 | Remove the lexical scope containing the specified address or byte offset (undoable).                                                                                      |
 | [`r2000_toggle_splitter`](#r2000_toggle_splitter)           | Toggle a block splitter at a specific address or byte offset.                                                                                                             |
 
 /// details | `r2000_disassemble` — Run recursive flow disassembly starting at a specified address or byte offset.
@@ -497,6 +499,37 @@ Add a lexical scope that covers the specified memory range within a single addre
 | `start_offset`  | `integer` |    No    | Optional inclusive start 0-based byte offset in raw_data.             |
 ///
 
+/// details | `r2000_update_scope` — Resize, move, or relabel an existing lexical scope within its current address space (undoable).
+    type: abstract
+    attrs: {id: r2000_update_scope}
+
+Resize, move, or relabel an existing lexical scope within its current address space (undoable). Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.
+
+| Argument        | Type                | Required | Description                                                                                        |
+| :-------------- | :------------------ | :------: | :------------------------------------------------------------------------------------------------- |
+| `address`       | `integer`           |    No    | Any 6502 address inside the existing scope (decimal).                                              |
+| `end_address`   | `integer \| string` |    No    | Optional new inclusive end address in the same address space (decimal or hex string).              |
+| `end_offset`    | `integer`           |    No    | Optional new inclusive 0-based end byte offset in raw_data.                                        |
+| `label`         | `string \| null`    |    No    | Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear. |
+| `offset`        | `integer`           |    No    | Optional 0-based byte offset inside the existing scope.                                            |
+| `region_id`     | `integer`           |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses.                              |
+| `start_address` | `integer \| string` |    No    | Optional new inclusive start address in the same address space (decimal or hex string).            |
+| `start_offset`  | `integer`           |    No    | Optional new inclusive 0-based start byte offset in raw_data.                                      |
+///
+
+/// details | `r2000_remove_scope` — Remove the lexical scope containing the specified address or byte offset (undoable).
+    type: abstract
+    attrs: {id: r2000_remove_scope}
+
+Remove the lexical scope containing the specified address or byte offset (undoable). Preserves any existing label at the scope start.
+
+| Argument    | Type      | Required | Description                                                           |
+| :---------- | :-------- | :------: | :-------------------------------------------------------------------- |
+| `address`   | `integer` |    No    | Any 6502 address inside the scope to remove (decimal).                |
+| `offset`    | `integer` |    No    | Optional 0-based byte offset inside the scope to remove.              |
+| `region_id` | `integer` |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
+///
+
 /// details | `r2000_toggle_splitter` — Toggle a block splitter at a specific address or byte offset.
     type: abstract
     attrs: {id: r2000_toggle_splitter}
@@ -512,12 +545,24 @@ Toggle a block splitter at a specific address or byte offset. Splitters prevent 
 
 ### Enums
 
-| Tool                                                      | Summary                                                                                                |
-| :-------------------------------------------------------- | :----------------------------------------------------------------------------------------------------- |
-| [`r2000_create_project_enum`](#r2000_create_project_enum) | Create a new project-specific enum definition in the project state.                                    |
-| [`r2000_update_project_enum`](#r2000_update_project_enum) | Update or rename an existing project-specific enum.                                                    |
-| [`r2000_delete_project_enum`](#r2000_delete_project_enum) | Delete a project-specific enum definition.                                                             |
-| [`r2000_apply_enum_usage`](#r2000_apply_enum_usage)       | Apply or clear an enum usage annotation for an immediate operand at a specific address or byte offset. |
+| Tool                                                      | Summary                                                                                                          |
+| :-------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
+| [`r2000_list_enums`](#r2000_list_enums)                   | List all available enums (project, global, and built-in) with effective precedence (project > global > builtin). |
+| [`r2000_create_project_enum`](#r2000_create_project_enum) | Create a new project-specific enum definition in the project state.                                              |
+| [`r2000_update_project_enum`](#r2000_update_project_enum) | Update or rename an existing project-specific enum.                                                              |
+| [`r2000_delete_project_enum`](#r2000_delete_project_enum) | Delete a project-specific enum definition.                                                                       |
+| [`r2000_apply_enum_usage`](#r2000_apply_enum_usage)       | Apply or clear an enum usage annotation for an immediate operand at a specific address or byte offset.           |
+
+/// details | `r2000_list_enums` — List all available enums (project, global, and built-in) with effective precedence (project > global > builtin).
+    type: abstract
+    attrs: {id: r2000_list_enums}
+
+List all available enums (project, global, and built-in) with effective precedence (project > global > builtin). Only enums with source 'project' (mutable: true) can be updated or deleted via MCP.
+
+| Argument | Type     | Required | Description                                                      |
+| :------- | :------- | :------: | :--------------------------------------------------------------- |
+| `source` | `string` |    No    | Optional source tier filter ('project', 'global', or 'builtin'). |
+///
 
 /// details | `r2000_create_project_enum` — Create a new project-specific enum definition in the project state.
     type: abstract

@@ -39,12 +39,15 @@ TOOL_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
             "r2000_set_immediate_format",
             "r2000_set_symbolic_offset",
             "r2000_add_scope",
+            "r2000_update_scope",
+            "r2000_remove_scope",
             "r2000_toggle_splitter",
         ),
     ),
     (
         "Enums",
         (
+            "r2000_list_enums",
             "r2000_create_project_enum",
             "r2000_update_project_enum",
             "r2000_delete_project_enum",

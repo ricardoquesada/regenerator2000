@@ -228,6 +228,58 @@ pub struct UpdateScopeCommand {
     pub end_addr: Addr,
 }
 
+/// Undoable command and resolved runtime start address returned by [`AppState::create_remove_scope_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct RemoveScopeCommand {
+    /// Undoable [`Command::RemoveScope`] removing the enclosing lexical scope.
+    pub command: Command,
+    /// Resolved runtime start [`Addr`] of the removed scope.
+    pub start_addr: Addr,
+    /// Resolved runtime end [`Addr`] of the removed scope.
+    pub end_addr: Addr,
+}
+
+/// Origin tier of an enum definition returned by [`AppState::list_enums`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumSource {
+    /// Project-local enum stored in `.regen2000proj` (mutable).
+    Project,
+    /// User-global enum loaded from the user configuration directory (read-only via MCP).
+    Global,
+    /// Built-in enum embedded in `regenerator2000-core` (read-only).
+    Builtin,
+}
+
+impl EnumSource {
+    /// Returns the canonical lowercase source label (`"project"`, `"global"`, or `"builtin"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Global => "global",
+            Self::Builtin => "builtin",
+        }
+    }
+
+    /// Returns `true` when enums from this source can be updated or deleted in the active project.
+    #[must_use]
+    pub const fn is_mutable(self) -> bool {
+        matches!(self, Self::Project)
+    }
+}
+
+/// Catalog entry returned by [`AppState::list_enums`] with effective precedence resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumCatalogEntry<'app> {
+    /// Unique enum identifier.
+    pub name: &'app str,
+    /// Effective source tier (`Project > Global > Builtin`).
+    pub source: EnumSource,
+    /// Enum definition from the winning source tier.
+    pub definition: &'app EnumDefinition,
+}
+
 impl AppState {
     /// Creates a new [`AppState`] with default document settings and a temporary configuration path.
     ///
@@ -797,6 +849,35 @@ impl AppState {
 
         Ok(UpdateScopeCommand {
             command,
+            start_addr,
+            end_addr,
+        })
+    }
+
+    /// Validates and builds an undoable [`Command::RemoveScope`] for the lexical scope containing `offset`.
+    ///
+    /// Preserves any existing label at the scope's start offset, matching TUI removal semantics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when `offset` is not inside any active lexical scope.
+    pub fn create_remove_scope_command(&self, offset: usize) -> Result<RemoveScopeCommand, String> {
+        let Some(span) = self.enclosing_scope_for_offset(offset) else {
+            return Err(format!("No scope contains byte offset +${offset:04X}"));
+        };
+        let start_addr = self
+            .address_map
+            .offset_to_addr(span.start)
+            .unwrap_or_else(|| self.address_map.physical_addr(span.start));
+        let end_addr = self
+            .address_map
+            .offset_to_addr(span.end)
+            .unwrap_or_else(|| self.address_map.physical_addr(span.end));
+        Ok(RemoveScopeCommand {
+            command: Command::RemoveScope {
+                start: span.start,
+                old_end: span.end,
+            },
             start_addr,
             end_addr,
         })
@@ -1670,6 +1751,30 @@ impl AppState {
             .get(name)
             .or_else(|| self.user_global_enums.get(name))
             .or_else(|| self.builtin_enums.get(name))
+    }
+
+    /// Returns all available enums sorted deterministically by name, applying the same
+    /// `Project > Global > Builtin` precedence as [`Self::enum_definition`].
+    #[must_use]
+    pub fn list_enums(&self) -> Vec<EnumCatalogEntry<'_>> {
+        let mut by_name: BTreeMap<&str, (EnumSource, &EnumDefinition)> = BTreeMap::new();
+        for (name, def) in &self.builtin_enums {
+            by_name.insert(name.as_str(), (EnumSource::Builtin, def));
+        }
+        for (name, def) in &self.user_global_enums {
+            by_name.insert(name.as_str(), (EnumSource::Global, def));
+        }
+        for (name, def) in &self.enums {
+            by_name.insert(name.as_str(), (EnumSource::Project, def));
+        }
+        by_name
+            .into_iter()
+            .map(|(name, (source, definition))| EnumCatalogEntry {
+                name,
+                source,
+                definition,
+            })
+            .collect()
     }
 
     /// Resolves a stopped VICE `pc` against non-`disallow_outward` candidates using `live_mem`

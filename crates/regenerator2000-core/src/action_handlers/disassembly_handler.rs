@@ -20,8 +20,8 @@ use crate::state::{
     AddScopeCommand, Addr, AddressMapError, AddressRegion, AppState, BlockItem, BlockType,
     ExternalSpace, ImmediateFormat, LabelKind, LabelLocality, LabelType, Location,
     OffsetAddressing, OffsetRadix, OffsetSpan, OperandTargetSite, RegionId, RegionKind,
-    ResolutionTarget, ScopeLabelUpdate, SymbolicOffset, SymbolicOffsetBase, SymbolicOffsetUpdate,
-    TargetSpace, UpdateScopeCommand,
+    RemoveScopeCommand, ResolutionTarget, ScopeLabelUpdate, SymbolicOffset, SymbolicOffsetBase,
+    SymbolicOffsetUpdate, TargetSpace, UpdateScopeCommand,
 };
 pub use crate::state::{SymbolicOffsetSubmission, validate_symbolic_offset_submission};
 use crate::view_state::ActivePane;
@@ -423,33 +423,34 @@ fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
 
 /// Removes the lexical scope that contains the current cursor line or offset.
 fn handle_remove_scope(ctx: &mut ActionContext<'_>) {
-    if let Some(scope_span) = active_scope_at_cursor(ctx) {
-        let (start_off, end_off) = (scope_span.start, scope_span.end);
-        let start_addr = ctx
-            .state
-            .address_map
-            .offset_to_addr(start_off)
-            .unwrap_or_else(|| ctx.state.address_map.physical_addr(start_off));
-        let cmd_scope = Command::RemoveScope {
-            start: start_off,
-            old_end: end_off,
-        };
-
-        ctx.preserve_cursor(|c| {
-            c.state.apply_command_with_analysis(cmd_scope);
-        });
-
-        ctx.events.push(CoreEvent::StatusMessage(format!(
-            "Removed scope at ${:04X}",
-            start_addr.0
-        )));
-        ctx.events.push(CoreEvent::StateChanged);
-        ctx.events.push(CoreEvent::ViewChanged);
-    } else {
+    let Some(scope_span) = active_scope_at_cursor(ctx) else {
         ctx.events.push(CoreEvent::StatusMessage(
             "No scope to remove at cursor".to_string(),
         ));
-    }
+        return;
+    };
+    let Ok(RemoveScopeCommand {
+        command: cmd_scope,
+        start_addr,
+        ..
+    }) = ctx.state.create_remove_scope_command(scope_span.start)
+    else {
+        ctx.events.push(CoreEvent::StatusMessage(
+            "No scope to remove at cursor".to_string(),
+        ));
+        return;
+    };
+
+    ctx.preserve_cursor(|c| {
+        c.state.apply_command_with_analysis(cmd_scope);
+    });
+
+    ctx.events.push(CoreEvent::StatusMessage(format!(
+        "Removed scope at ${:04X}",
+        start_addr.0
+    )));
+    ctx.events.push(CoreEvent::StateChanged);
+    ctx.events.push(CoreEvent::ViewChanged);
 }
 
 /// Validates and atomically applies bounds and start-label updates to an existing scope.

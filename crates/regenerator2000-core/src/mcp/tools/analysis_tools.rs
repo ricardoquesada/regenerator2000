@@ -275,6 +275,20 @@ pub fn tool_schemas(system_config: &SystemConfig) -> Vec<Value> {
             "description": "List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
+        json!({
+            "name": "r2000_list_enums",
+            "description": "List all available enums (project, global, and built-in) with effective precedence (project > global > builtin). Only enums with source 'project' (mutable: true) can be updated or deleted via MCP.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "enum": ["project", "global", "builtin"],
+                        "description": "Optional source tier filter ('project', 'global', or 'builtin')."
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -354,6 +368,7 @@ pub fn handle_call(
         "r2000_read_region" => Some(read_region_impl(app_state, args)),
         "r2000_read_selected" => Some(read_selected_impl(app_state, view_state, args)),
         "r2000_list_regions" => Some(Ok(list_regions_impl(app_state))),
+        "r2000_list_enums" => Some(list_enums_impl(app_state, args)),
         _ => None,
     }
 }
@@ -1393,6 +1408,51 @@ pub(crate) fn get_address_details_impl(
 ) -> Result<Value, McpError> {
     let loc = app_state.addr_to_location_fallback(address);
     get_address_details_at(app_state, loc)
+}
+
+/// Lists available enums (project, global, and built-in) with optional source filtering.
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `"source"` is present and not one of
+/// `"project"`, `"global"`, or `"builtin"`.
+fn list_enums_impl(app_state: &AppState, args: &Value) -> Result<Value, McpError> {
+    let source_filter = match parse_optional_str_arg(args, "source")? {
+        None => None,
+        Some(s) if s.eq_ignore_ascii_case("project") => Some("project"),
+        Some(s) if s.eq_ignore_ascii_case("global") => Some("global"),
+        Some(s) if s.eq_ignore_ascii_case("builtin") => Some("builtin"),
+        Some(other) => {
+            return Err(make_mcp_error(
+                -32602,
+                format!(
+                    "Invalid 'source' filter '{other}'. Expected 'project', 'global', or 'builtin'"
+                ),
+            ));
+        }
+    };
+
+    let entries: Vec<Value> = app_state
+        .list_enums()
+        .into_iter()
+        .filter(|entry| source_filter.is_none_or(|f| entry.source.as_str() == f))
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "source": entry.source.as_str(),
+                "mutable": entry.source.is_mutable(),
+                "description": entry.definition.description,
+                "variants": entry.definition.variants,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(&entries).unwrap_or_default()
+        }]
+    }))
 }
 
 /// Adds a lexical scope over `start_address..=end_address` (or `start_offset..=end_offset`)
@@ -3076,5 +3136,92 @@ mod tests {
                 .code,
             -32602
         );
+        assert_eq!(
+            list_enums_impl(&app_state, &json!({ "source": "invalid" }))
+                .expect_err("invalid source filter must fail")
+                .code,
+            -32602
+        );
+        assert_eq!(
+            list_enums_impl(&app_state, &json!({ "source": 123 }))
+                .expect_err("non-string source filter must fail")
+                .code,
+            -32602
+        );
+    }
+
+    #[test]
+    fn test_r2000_list_enums_precedence_and_source_filtering() {
+        use crate::state::EnumDefinition;
+        use std::collections::BTreeMap;
+
+        let mut app_state = AppState::new();
+        app_state.builtin_enums.insert(
+            "VIC_COLORS".to_string(),
+            EnumDefinition {
+                name: "VIC_COLORS".to_string(),
+                description: Some("Built-in colors".to_string()),
+                variants: BTreeMap::from([(0, "BLACK".to_string())]),
+                source_file: None,
+            },
+        );
+        app_state.builtin_enums.insert(
+            "SHARED".to_string(),
+            EnumDefinition {
+                name: "SHARED".to_string(),
+                description: Some("Builtin version".to_string()),
+                variants: BTreeMap::from([(1, "B_ONE".to_string())]),
+                source_file: None,
+            },
+        );
+        app_state.user_global_enums.insert(
+            "GLOBAL_ONLY".to_string(),
+            EnumDefinition {
+                name: "GLOBAL_ONLY".to_string(),
+                description: Some("Global enum".to_string()),
+                variants: BTreeMap::from([(2, "G_TWO".to_string())]),
+                source_file: None,
+            },
+        );
+        app_state.enums.insert(
+            "SHARED".to_string(),
+            EnumDefinition {
+                name: "SHARED".to_string(),
+                description: Some("Project override".to_string()),
+                variants: BTreeMap::from([(1, "P_ONE".to_string())]),
+                source_file: None,
+            },
+        );
+
+        let all_res = list_enums_impl(&app_state, &json!({})).expect("list all enums");
+        let all_text = all_res["content"][0]["text"].as_str().expect("text");
+        let all: Vec<Value> = serde_json::from_str(all_text).expect("valid json array");
+        assert_eq!(all.len(), 3);
+
+        let shared = all
+            .iter()
+            .find(|e| e["name"] == "SHARED")
+            .expect("SHARED enum present");
+        assert_eq!(shared["source"], "project");
+        assert_eq!(shared["mutable"], true);
+        assert_eq!(shared["description"], "Project override");
+        assert_eq!(shared["variants"]["1"], "P_ONE");
+
+        let builtin = all
+            .iter()
+            .find(|e| e["name"] == "VIC_COLORS")
+            .expect("VIC_COLORS present");
+        assert_eq!(builtin["source"], "builtin");
+        assert_eq!(builtin["mutable"], false);
+
+        let global_res =
+            list_enums_impl(&app_state, &json!({ "source": "global" })).expect("filter global");
+        let globals: Vec<Value> =
+            serde_json::from_str(global_res["content"][0]["text"].as_str().expect("text"))
+                .expect("valid json");
+        assert_eq!(globals.len(), 1);
+        assert_eq!(globals[0]["name"], "GLOBAL_ONLY");
+        assert_eq!(globals[0]["source"], "global");
+        assert_eq!(globals[0]["mutable"], false);
     }
 }

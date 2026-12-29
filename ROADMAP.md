@@ -36,7 +36,7 @@ _Current stage: `v1.0.0-rc2` (next: `1.0.0` GA)_
 - [x] Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
 - [x] Address Regions (`Shift+R`) for relocated overlays, gaps, physical pre-labels, and secondary-CPU spaces, plus Routine Scopes (`r`).
 - [x] Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
-- [x] MCP server for automated AI agent collaboration (stdio and HTTP transports, 33 tools, 6 resources).
+- [x] MCP server for automated AI agent collaboration (stdio and HTTP transports, 36 tools, 6 resources).
 - [x] Roundtrip assembler verification (`--verify`) across 64tass, ACME, KickAssembler, and ca65.
 - [ ] Final QA and `v1.0.0` release.
 
