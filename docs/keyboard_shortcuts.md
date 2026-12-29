@@ -198,11 +198,12 @@ Regenerator 2000 is keyboard-first. Single keys and chords drive edits and jumps
 
 ## Menus
 
-| Action            | Shortcut                                                      |
-| :---------------- | :------------------------------------------------------------ |
-| **Navigate Menu** | ++arrow-up++, ++arrow-down++, ++arrow-left++, ++arrow-right++ |
-| **Select Item**   | ++enter++                                                     |
-| **Close Menu**    | ++escape++                                                    |
+| Action                   | Shortcut                                                                                                      |
+| :----------------------- | :------------------------------------------------------------------------------------------------------------ |
+| **Navigate Menu**        | ++arrow-up++, ++arrow-down++, ++arrow-left++, ++arrow-right++ or ++j++ / ++k++ / ++h++ / ++l++, Mouse Scroll  |
+| **First / Last / Page**  | ++home++, ++end++, ++page-up++, ++page-down++                                                                 |
+| **Select Item**          | ++enter++ or Left-Click                                                                                       |
+| **Close Menu**           | ++escape++ or Left-Click Outside                                                                              |
 | **File Menu**     | ++alt+f++                                                     |
 | **Edit Menu**     | ++alt+t++                                                     |
 | **Jump Menu**     | ++alt+j++                                                     |

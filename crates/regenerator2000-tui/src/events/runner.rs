@@ -603,12 +603,13 @@ fn handle_mouse_views(
     let col = mouse.column;
     let row = mouse.row;
 
+    let menu_was_active = ui_state.menu.active;
     let mut widget_result = WidgetResult::Ignored;
     let is_inside = |rect: Rect, col: u16, row: u16| {
         col >= rect.x && col < rect.x + rect.width && row >= rect.y && row < rect.y + rect.height
     };
 
-    if is_inside(ui_state.menu_area, col, row) || ui_state.menu.active {
+    if is_inside(ui_state.menu_area, col, row) || menu_was_active {
         widget_result = Menu.handle_mouse(mouse, &mut core.state, ui_state);
 
         // If the menu ignored a left click (e.g. click outside both bar and popup), close the menu.
@@ -624,7 +625,9 @@ fn handle_mouse_views(
 
     let prev_active_pane = ui_state.active_pane;
 
-    if widget_result == WidgetResult::Ignored {
+    // While a dropdown menu was active on entry, keep mouse routing strictly modal so
+    // pointer moves, wheel events, or non-left clicks never leak into background panes.
+    if !menu_was_active && widget_result == WidgetResult::Ignored {
         if is_inside(ui_state.minimap_area, col, row) {
             widget_result = MinimapBar.handle_mouse(mouse, &mut core.state, ui_state);
         } else if is_inside(ui_state.disassembly_area, col, row) {
@@ -2288,5 +2291,62 @@ mod tests {
             ui_state2.status_message.as_deref(),
             Some("Unpack discarded: active document has unsaved edits")
         );
+    }
+
+    #[test]
+    fn open_menu_blocks_background_mouse_scroll_move_and_right_click() {
+        let mut core = Core::new();
+        core.state
+            .load_binary(Addr(0x1000), vec![0xEA; 64])
+            .expect("load fixture");
+        core.state.disassemble();
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.dismiss_logo = true;
+        ui_state.menu_area = Rect::new(0, 0, 80, 1);
+        ui_state.disassembly_area = Rect::new(0, 1, 40, 22);
+        ui_state.right_pane_area = Rect::new(40, 1, 40, 22);
+        ui_state.status_bar_area = Rect::new(0, 23, 80, 1);
+        ui_state.right_pane = RightPane::HexDump16;
+        ui_state.active_pane = ActivePane::Disassembly;
+        ui_state.cursor_index = 0;
+
+        ui_state.menu.active = true;
+        ui_state.menu.selected_category = 1; // Edit menu
+        ui_state.menu.select_first_enabled_item();
+
+        let (tx, _rx) = mpsc::channel();
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::ScrollDown,
+        ] {
+            let mut should_render = false;
+            handle_mouse_event(
+                MouseEvent {
+                    kind,
+                    column: 60, // over right_pane_area (outside popup)
+                    row: 10,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mut core,
+                &mut ui_state,
+                &tx,
+                &mut should_render,
+            );
+            assert_eq!(
+                ui_state.active_pane,
+                ActivePane::Disassembly,
+                "open menu must not switch active_pane on {kind:?}"
+            );
+            assert!(
+                ui_state.menu.active,
+                "non-left mouse event {kind:?} should keep menu open"
+            );
+            assert!(
+                !should_render,
+                "swallowed {kind:?} outside popup should not force a redraw"
+            );
+        }
     }
 }

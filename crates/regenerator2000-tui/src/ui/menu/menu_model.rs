@@ -267,7 +267,7 @@ impl MenuState {
                         ),
                         MenuItem::new(
                             "Find References...",
-                            Some("Ctrl+x"),
+                            Some("Ctrl+X"),
                             Some(AppAction::FindReferences),
                         ),
                     ],
@@ -479,10 +479,50 @@ impl MenuState {
         }
     }
 
+    /// Moves item selection to the next enabled, non-separator item without wrapping.
+    pub fn next_item_clamped(&mut self) {
+        let items = &self.categories[self.selected_category].items;
+        let start = self.selected_item.map_or(0, |cur| cur + 1);
+        for (idx, item) in items.iter().enumerate().skip(start) {
+            if !item.is_separator && !item.disabled {
+                self.selected_item = Some(idx);
+                return;
+            }
+        }
+    }
+
+    /// Moves item selection to the previous enabled, non-separator item without wrapping.
+    pub fn previous_item_clamped(&mut self) {
+        let items = &self.categories[self.selected_category].items;
+        let Some(current) = self.selected_item else {
+            self.select_first_enabled_item();
+            return;
+        };
+        for idx in (0..current).rev() {
+            let item = &items[idx];
+            if !item.is_separator && !item.disabled {
+                self.selected_item = Some(idx);
+                return;
+            }
+        }
+    }
+
     /// Selects the first enabled, non-separator item in the active category, if any.
     pub fn select_first_enabled_item(&mut self) {
         let items = &self.categories[self.selected_category].items;
         for (i, item) in items.iter().enumerate() {
+            if !item.is_separator && !item.disabled {
+                self.selected_item = Some(i);
+                return;
+            }
+        }
+        self.selected_item = None;
+    }
+
+    /// Selects the last enabled, non-separator item in the active category, if any.
+    pub fn select_last_enabled_item(&mut self) {
+        let items = &self.categories[self.selected_category].items;
+        for (i, item) in items.iter().enumerate().rev() {
             if !item.is_separator && !item.disabled {
                 self.selected_item = Some(i);
                 return;
@@ -547,7 +587,9 @@ impl MenuState {
         for category in &mut self.categories {
             for item in &mut category.items {
                 if let Some(action) = &item.action {
-                    if action.requires_document() && !has_document {
+                    if (action.requires_document() && !has_document)
+                        || !action.is_available_in_pane(active_pane)
+                    {
                         item.disabled = true;
                     } else {
                         // Context-specific checks
@@ -558,6 +600,7 @@ impl MenuState {
                             AppAction::PackLoHiAddress | AppAction::PackHiLoAddress => {
                                 let mut is_valid = false;
                                 if has_document
+                                    && active_pane == ActivePane::Disassembly
                                     && let Some(line) = app_state.disassembly.get(cursor_index)
                                     && let Some(opcode) = &line.opcode
                                     && opcode.mode == AddressingMode::Immediate
@@ -572,6 +615,7 @@ impl MenuState {
                             AppAction::NextImmediateFormat | AppAction::PreviousImmediateFormat => {
                                 let mut is_immediate = false;
                                 if has_document
+                                    && active_pane == ActivePane::Disassembly
                                     && let Some(line) = app_state.disassembly.get(cursor_index)
                                     && let Some(opcode) = &line.opcode
                                     && opcode.mode == AddressingMode::Immediate
@@ -579,29 +623,6 @@ impl MenuState {
                                     is_immediate = true;
                                 }
                                 item.disabled = !is_immediate;
-                            }
-                            AppAction::HexdumpViewModeNext | AppAction::HexdumpViewModePrev => {
-                                item.disabled = active_pane != ActivePane::HexDump;
-                            }
-                            AppAction::ToggleSpriteMulticolor => {
-                                item.disabled = active_pane != ActivePane::Sprites;
-                            }
-                            AppAction::ToggleCharsetMulticolor => {
-                                item.disabled = active_pane != ActivePane::Charset;
-                            }
-                            AppAction::ToggleBitmapMulticolor => {
-                                item.disabled = active_pane != ActivePane::Bitmap;
-                            }
-                            // Enable region, label, symbolic-offset, reference, bookmark, and enum
-                            // actions only when Disassembly holds focus.
-                            AppAction::OpenAddressRegionDialog
-                            | AppAction::SetLabel
-                            | AppAction::SymbolicOffsetDialog
-                            | AppAction::NudgeSymbolicOffset { .. }
-                            | AppAction::FindReferences
-                            | AppAction::ToggleBookmark
-                            | AppAction::ApplyEnumDialog => {
-                                item.disabled = active_pane != ActivePane::Disassembly;
                             }
                             AppAction::Undo => {
                                 item.disabled = !app_state.undo_stack.can_undo();

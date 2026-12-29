@@ -76,6 +76,7 @@ impl FileBrowserMode {
         match self {
             Self::OpenProjectOrFile => [
                 "bin",
+                "raw",
                 "prg",
                 "crt",
                 "vsf",
@@ -1708,5 +1709,31 @@ mod tests {
         );
         assert_eq!(res, WidgetResult::Handled);
         assert_eq!(dialog.focus, FileBrowserFocus::Filename);
+    }
+
+    #[test]
+    fn test_file_browser_open_includes_raw_files() {
+        let dir = std::env::temp_dir().join(format!("r2000_fb_raw_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(dir.join("dump.raw"), [0xEA; 4]).expect("write dump.raw");
+        fs::write(dir.join("ignore.txt"), b"hi").expect("write ignore.txt");
+
+        let dialog = FileBrowserDialog::new_open(dir.clone());
+        let names: Vec<String> = dialog
+            .files
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "dump.raw"),
+            "Open File dialog must list .raw files, found: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "ignore.txt"),
+            "Open File dialog must filter out .txt files"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

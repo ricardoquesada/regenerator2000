@@ -34,13 +34,38 @@ impl Widget for Menu {
         _app_state: &mut AppState,
         ui_state: &mut UIState,
     ) -> WidgetResult {
-        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return WidgetResult::Ignored;
-        }
-
         let area = ui_state.menu_area;
         let col = mouse.column;
         let row = mouse.row;
+
+        // Handle scroll wheel over an open dropdown popup without wrapping.
+        if ui_state.menu.active
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            let term_area = ui_state.terminal_area();
+            let bar_area = Rect::new(area.x, area.y, area.width, 1);
+            let popup_area = ui_state.menu.popup_rect(bar_area, term_area);
+            if col >= popup_area.x
+                && col < popup_area.x.saturating_add(popup_area.width)
+                && row >= popup_area.y
+                && row < popup_area.y.saturating_add(popup_area.height)
+            {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => ui_state.menu.previous_item_clamped(),
+                    MouseEventKind::ScrollDown => ui_state.menu.next_item_clamped(),
+                    _ => {}
+                }
+                return WidgetResult::Handled;
+            }
+            return WidgetResult::Ignored;
+        }
+
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return WidgetResult::Ignored;
+        }
 
         // 1. Check Menu Bar
         if row == area.y && col >= area.x && col < area.x + area.width {
@@ -116,7 +141,15 @@ impl Widget for Menu {
                 ui_state.menu.next_category();
                 WidgetResult::Handled
             }
+            KeyCode::Char('l') if key.modifiers.is_empty() => {
+                ui_state.menu.next_category();
+                WidgetResult::Handled
+            }
             KeyCode::Left => {
+                ui_state.menu.previous_category();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('h') if key.modifiers.is_empty() => {
                 ui_state.menu.previous_category();
                 WidgetResult::Handled
             }
@@ -130,8 +163,36 @@ impl Widget for Menu {
                 ui_state.menu.next_item();
                 WidgetResult::Handled
             }
+            KeyCode::Char('j') if key.modifiers.is_empty() => {
+                ui_state.menu.next_item();
+                WidgetResult::Handled
+            }
             KeyCode::Up => {
                 ui_state.menu.previous_item();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('k') if key.modifiers.is_empty() => {
+                ui_state.menu.previous_item();
+                WidgetResult::Handled
+            }
+            KeyCode::Home if key.modifiers.is_empty() => {
+                ui_state.menu.select_first_enabled_item();
+                WidgetResult::Handled
+            }
+            KeyCode::End if key.modifiers.is_empty() => {
+                ui_state.menu.select_last_enabled_item();
+                WidgetResult::Handled
+            }
+            KeyCode::PageDown if key.modifiers.is_empty() => {
+                for _ in 0..5 {
+                    ui_state.menu.next_item_clamped();
+                }
+                WidgetResult::Handled
+            }
+            KeyCode::PageUp if key.modifiers.is_empty() => {
+                for _ in 0..5 {
+                    ui_state.menu.previous_item_clamped();
+                }
                 WidgetResult::Handled
             }
             KeyCode::Enter => {
@@ -532,5 +593,118 @@ mod tests {
             !narrow_row.contains("New version"),
             "narrow row must skip overlapping update badge: {narrow_row}"
         );
+    }
+
+    #[test]
+    fn test_menu_popup_scroll_wheel_indicators_and_vim_keys() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.menu_area = Rect::new(0, 0, 80, 1);
+        ui_state.status_bar_area = Rect::new(0, 23, 80, 1);
+        ui_state.menu.active = true;
+        ui_state.menu.selected_category = 1; // Edit (44 items, overflows 24-row terminal)
+        ui_state.menu.select_first_enabled_item();
+        let first_idx = ui_state.menu.selected_item.expect("first enabled item");
+
+        // Top of scrolled menu shows bottom indicator `▼` and not top `▲`.
+        let mut term_top = Terminal::new(TestBackend::new(80, 24)).expect("create terminal");
+        term_top
+            .draw(|f| render_menu_popup(f, ui_state.menu_area, &ui_state.menu, &ui_state.theme))
+            .expect("draw top of Edit popup");
+        let popup_rect = ui_state
+            .menu
+            .popup_rect(ui_state.menu_area, Rect::new(0, 0, 80, 24));
+        let top_border: String = (popup_rect.x..popup_rect.right())
+            .map(|x| term_top.backend().buffer()[(x, popup_rect.y)].symbol())
+            .collect();
+        let bottom_border: String = (popup_rect.x..popup_rect.right())
+            .map(|x| term_top.backend().buffer()[(x, popup_rect.bottom() - 1)].symbol())
+            .collect();
+        assert!(
+            !top_border.contains('▲'),
+            "top border should not show ▲ at offset 0: {top_border}"
+        );
+        assert!(
+            bottom_border.contains('▼'),
+            "bottom border should show ▼ when clipped: {bottom_border}"
+        );
+
+        let mut menu = Menu;
+        // Mouse wheel up at top does not wrap to the bottom.
+        let scroll_up = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: popup_rect.x + 2,
+            row: popup_rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            menu.handle_mouse(scroll_up, &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert_eq!(ui_state.menu.selected_item, Some(first_idx));
+
+        // Mouse wheel down advances selection.
+        let scroll_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: popup_rect.x + 2,
+            row: popup_rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            menu.handle_mouse(scroll_down, &mut app_state, &mut ui_state),
+            WidgetResult::Handled
+        );
+        assert!(ui_state.menu.selected_item > Some(first_idx));
+
+        // Vim `End` jumps to bottom (shows `▲`, hides `▼`), `Home` returns to top, `l`/`h` switch categories.
+        assert_eq!(
+            menu.handle_input(
+                KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        let mut term_bot = Terminal::new(TestBackend::new(80, 24)).expect("create terminal");
+        term_bot
+            .draw(|f| render_menu_popup(f, ui_state.menu_area, &ui_state.menu, &ui_state.theme))
+            .expect("draw bottom of Edit popup");
+        let top_border_bot: String = (popup_rect.x..popup_rect.right())
+            .map(|x| term_bot.backend().buffer()[(x, popup_rect.y)].symbol())
+            .collect();
+        let bot_border_bot: String = (popup_rect.x..popup_rect.right())
+            .map(|x| term_bot.backend().buffer()[(x, popup_rect.bottom() - 1)].symbol())
+            .collect();
+        assert!(top_border_bot.contains('▲'));
+        assert!(!bot_border_bot.contains('▼'));
+
+        assert_eq!(
+            menu.handle_input(
+                KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert_eq!(ui_state.menu.selected_item, Some(first_idx));
+
+        assert_eq!(
+            menu.handle_input(
+                KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert_eq!(ui_state.menu.selected_category, 2);
+        assert_eq!(
+            menu.handle_input(
+                KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+                &mut app_state,
+                &mut ui_state
+            ),
+            WidgetResult::Handled
+        );
+        assert_eq!(ui_state.menu.selected_category, 1);
     }
 }

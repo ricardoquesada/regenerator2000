@@ -283,18 +283,19 @@ impl Widget for AboutDialog {
         }
 
         let text_area = chunks[1];
-        let text = format!(
-            "Regenerator 2000 v{}\nCommit: {} ({})\n(c) Ricardo Quesada 2026\nriq / L.I.A\nA tribute to the original Regenerator, by Tom-Cat / Nostalgia",
-            env!("CARGO_PKG_VERSION"),
-            ui_state.build_info.git_sha,
-            ui_state.build_info.git_commit_date
-        );
-        let text_height = 5u16.min(text_area.height);
+        let mut lines = vec![format!("Regenerator 2000 v{}", env!("CARGO_PKG_VERSION"))];
+        if let Some(commit_line) = ui_state.build_info.formatted_commit() {
+            lines.push(commit_line);
+        }
+        lines.push("(c) Ricardo Quesada 2026".to_string());
+        lines.push("riq / L.I.A".to_string());
+        lines.push("A tribute to the original Regenerator, by Tom-Cat / Nostalgia".to_string());
+        let text_height = (lines.len() as u16).min(text_area.height);
         if text_area.width > 0 && text_height > 0 {
             let text_y = text_area.y + (text_area.height.saturating_sub(text_height)) / 2;
             let centered_text_area = Rect::new(text_area.x, text_y, text_area.width, text_height);
             f.render_widget(
-                Paragraph::new(text)
+                Paragraph::new(lines.join("\n"))
                     .alignment(Alignment::Center)
                     .block(Block::default()),
                 centered_text_area,
@@ -849,6 +850,34 @@ mod tests {
         assert!(
             rendered.contains("Commit: deadbeef (2026-12-05)"),
             "expected BuildInfo commit metadata in AboutDialog, got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn test_about_dialog_omits_commit_line_when_git_metadata_is_unknown() {
+        let app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.logo = None;
+        ui_state.picker = None;
+        let (tx, _rx) = mpsc::channel();
+        let dialog = AboutDialog::new(&mut ui_state, tx);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("create test terminal");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("draw AboutDialog with default unknown BuildInfo");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(Cell::symbol)
+            .collect();
+        assert!(rendered.contains("Regenerator 2000"));
+        assert!(
+            !rendered.contains("Commit:"),
+            "AboutDialog must omit Commit line when Git metadata is unknown, got:\n{rendered}"
         );
     }
 

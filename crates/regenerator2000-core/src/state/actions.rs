@@ -5,6 +5,7 @@ use super::address_map::{AddressRegion, Location, RegionId, TargetSpace};
 use super::app_state::ScopeLabelUpdate;
 use super::types::{Addr, CommentKind, EnumDefinition, OffsetSpan};
 use crate::vice::state::BreakpointKind;
+use crate::view_state::ActivePane;
 use regenerator2000_unpacker::UnpackConfig;
 
 /// Semantic application action produced by the UI or programmatic clients.
@@ -379,6 +380,51 @@ impl AppAction {
         )
     }
 
+    /// Returns `true` if this action is meaningful when `pane` holds input focus.
+    #[must_use]
+    pub fn is_available_in_pane(&self, pane: ActivePane) -> bool {
+        let action = match self {
+            AppAction::Confirmed(a) => a.as_ref(),
+            other => other,
+        };
+        match action {
+            AppAction::HexdumpViewModeNext | AppAction::HexdumpViewModePrev => {
+                pane == ActivePane::HexDump
+            }
+            AppAction::ToggleSpriteMulticolor => pane == ActivePane::Sprites,
+            AppAction::ToggleCharsetMulticolor => pane == ActivePane::Charset,
+            AppAction::ToggleBitmapMulticolor => pane == ActivePane::Bitmap,
+            AppAction::OpenAddressRegionDialog
+            | AppAction::SetLabel
+            | AppAction::SymbolicOffsetDialog
+            | AppAction::NudgeSymbolicOffset { .. }
+            | AppAction::FindReferences
+            | AppAction::ToggleBookmark
+            | AppAction::ApplyEnumDialog
+            | AppAction::Scope
+            | AppAction::SideComment
+            | AppAction::LineComment
+            | AppAction::DisassembleAddress => pane == ActivePane::Disassembly,
+            AppAction::ToggleSplitter | AppAction::ToggleCollapsedBlock => {
+                matches!(pane, ActivePane::Disassembly | ActivePane::Blocks)
+            }
+            AppAction::JumpToOperand
+            | AppAction::Code
+            | AppAction::Byte
+            | AppAction::Word
+            | AppAction::Address
+            | AppAction::PetsciiText
+            | AppAction::ScreencodeText
+            | AppAction::Undefined
+            | AppAction::SetLoHiAddress
+            | AppAction::SetHiLoAddress
+            | AppAction::SetLoHiWord
+            | AppAction::SetHiLoWord
+            | AppAction::SetExternalFile => pane != ActivePane::Debugger,
+            _ => true,
+        }
+    }
+
     /// Returns `true` if this action must check for unsaved changes before execution.
     #[must_use]
     pub fn is_destructive(&self) -> bool {
@@ -448,5 +494,87 @@ impl AppAction {
                 | AppAction::UnpackBinary
                 | AppAction::UnpackBinaryWithConfig(_)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_PANES: [ActivePane; 7] = [
+        ActivePane::Disassembly,
+        ActivePane::HexDump,
+        ActivePane::Sprites,
+        ActivePane::Charset,
+        ActivePane::Bitmap,
+        ActivePane::Blocks,
+        ActivePane::Debugger,
+    ];
+
+    #[test]
+    fn test_action_pane_availability_matrix() {
+        let disasm_only = [
+            AppAction::OpenAddressRegionDialog,
+            AppAction::SetLabel,
+            AppAction::SymbolicOffsetDialog,
+            AppAction::NudgeSymbolicOffset { delta: 1 },
+            AppAction::FindReferences,
+            AppAction::ToggleBookmark,
+            AppAction::ApplyEnumDialog,
+            AppAction::Scope,
+            AppAction::SideComment,
+            AppAction::LineComment,
+            AppAction::DisassembleAddress,
+        ];
+        for action in &disasm_only {
+            for pane in ALL_PANES {
+                assert_eq!(
+                    action.is_available_in_pane(pane),
+                    pane == ActivePane::Disassembly,
+                    "{action:?} in {pane:?}"
+                );
+            }
+        }
+
+        for action in [AppAction::ToggleSplitter, AppAction::ToggleCollapsedBlock] {
+            for pane in ALL_PANES {
+                assert_eq!(
+                    action.is_available_in_pane(pane),
+                    matches!(pane, ActivePane::Disassembly | ActivePane::Blocks),
+                    "{action:?} in {pane:?}"
+                );
+            }
+        }
+
+        let non_debugger = [
+            AppAction::JumpToOperand,
+            AppAction::Code,
+            AppAction::Byte,
+            AppAction::Word,
+            AppAction::Address,
+            AppAction::PetsciiText,
+            AppAction::ScreencodeText,
+            AppAction::Undefined,
+            AppAction::SetLoHiAddress,
+            AppAction::SetHiLoAddress,
+            AppAction::SetLoHiWord,
+            AppAction::SetHiLoWord,
+            AppAction::SetExternalFile,
+        ];
+        for action in &non_debugger {
+            for pane in ALL_PANES {
+                assert_eq!(
+                    action.is_available_in_pane(pane),
+                    pane != ActivePane::Debugger,
+                    "{action:?} in {pane:?}"
+                );
+            }
+        }
+
+        assert!(AppAction::HexdumpViewModeNext.is_available_in_pane(ActivePane::HexDump));
+        assert!(!AppAction::HexdumpViewModeNext.is_available_in_pane(ActivePane::Disassembly));
+        assert!(AppAction::ToggleSpriteMulticolor.is_available_in_pane(ActivePane::Sprites));
+        assert!(AppAction::ToggleCharsetMulticolor.is_available_in_pane(ActivePane::Charset));
+        assert!(AppAction::ToggleBitmapMulticolor.is_available_in_pane(ActivePane::Bitmap));
     }
 }

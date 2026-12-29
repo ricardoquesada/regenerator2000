@@ -66,21 +66,43 @@ pub struct DebuggerDisasmCache {
 
 /// Compile-time Git metadata displayed in the About dialog.
 ///
-/// Populated by the binary crate's `build.rs` (`vergen-gitcl`), or `"unknown"` when
+/// Populated by the binary crate's `build.rs` (`vergen-gitcl`), or [`BuildInfo::UNKNOWN`] when
 /// built without Git metadata (such as from a `crates.io` tarball or in unit tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildInfo {
-    /// Git commit SHA (or `"unknown"` when unavailable).
+    /// Git commit SHA (or [`BuildInfo::UNKNOWN`] when unavailable).
     pub git_sha: &'static str,
-    /// Git commit date (or `"unknown"` when unavailable).
+    /// Git commit date (or [`BuildInfo::UNKNOWN`] when unavailable).
     pub git_commit_date: &'static str,
+}
+
+impl BuildInfo {
+    /// Sentinel value used when compile-time Git metadata is unavailable.
+    pub const UNKNOWN: &'static str = "unknown";
+
+    /// Formats the commit metadata line for display in the About dialog, returning `None`
+    /// when Git metadata was not available at build time (such as crates.io tarball installs).
+    #[must_use]
+    pub fn formatted_commit(&self) -> Option<String> {
+        if self.git_sha.is_empty() || self.git_sha == Self::UNKNOWN {
+            return None;
+        }
+        if self.git_commit_date.is_empty() || self.git_commit_date == Self::UNKNOWN {
+            Some(format!("Commit: {}", self.git_sha))
+        } else {
+            Some(format!(
+                "Commit: {} ({})",
+                self.git_sha, self.git_commit_date
+            ))
+        }
+    }
 }
 
 impl Default for BuildInfo {
     fn default() -> Self {
         Self {
-            git_sha: "unknown",
-            git_commit_date: "unknown",
+            git_sha: Self::UNKNOWN,
+            git_commit_date: Self::UNKNOWN,
         }
     }
 }

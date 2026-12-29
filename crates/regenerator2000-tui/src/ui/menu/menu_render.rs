@@ -3,7 +3,7 @@
 use super::menu_model::{MenuCategory, MenuState};
 use crate::theme::Theme;
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
@@ -184,15 +184,24 @@ pub fn render_menu_popup(f: &mut Frame, top_area: Rect, menu_state: &MenuState, 
         })
         .collect();
 
-    let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.dialog_border))
-            .style(Style::default().bg(theme.menu_bg).fg(theme.menu_fg)),
-    );
-
     let inner_height = (area.height as usize).saturating_sub(2);
     let offset = menu_state.popup_scroll_offset(inner_height);
+    let has_more_above = offset > 0;
+    let has_more_below = offset.saturating_add(inner_height) < category.items.len();
+
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.dialog_border))
+        .style(Style::default().bg(theme.menu_bg).fg(theme.menu_fg));
+    if has_more_above {
+        block = block.title_top(Line::from(" ▲ ").alignment(Alignment::Center));
+    }
+    if has_more_below {
+        block = block.title_bottom(Line::from(" ▼ ").alignment(Alignment::Center));
+    }
+
+    let list = List::new(items).block(block);
+
     let mut state = ListState::default()
         .with_offset(offset)
         .with_selected(menu_state.selected_item);
