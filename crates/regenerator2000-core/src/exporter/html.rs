@@ -34,11 +34,13 @@ use std::path::Path;
 //   mld = mid-label-def   sr = separator-row   bh = block-header
 //   as = assignment
 
-const HTML_START: &str = r#"<!DOCTYPE html>
+const HTML_HEAD_PREFIX: &str = r#"<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>Regenerator 2000 Disassembly</title>
+<title>"#;
+
+const HTML_HEAD_SUFFIX: &str = r#"</title>
 <style>
 :root {
   --bg-color: #ffffff;
@@ -101,6 +103,23 @@ tr:target td:first-child { border-left: 3px solid var(--highlight-border); }
 <button id="theme-toggle">Toggle Theme</button>
 <table>
 "#;
+
+/// Builds the HTML document preamble with an escaped page `<title>`.
+#[must_use]
+fn render_html_start(subject: Option<&str>) -> String {
+    let title = match subject.map(str::trim) {
+        Some(name) if !name.is_empty() && name != "unknown" => {
+            format!("{} — Regenerator 2000 Disassembly", html_escape(name))
+        }
+        _ => "Regenerator 2000 Disassembly".to_string(),
+    };
+    let mut out =
+        String::with_capacity(HTML_HEAD_PREFIX.len() + title.len() + HTML_HEAD_SUFFIX.len());
+    out.push_str(HTML_HEAD_PREFIX);
+    out.push_str(&title);
+    out.push_str(HTML_HEAD_SUFFIX);
+    out
+}
 
 const HTML_END: &str = r"</table>
 <script>
@@ -296,9 +315,10 @@ fn render_rows_html(
                     sidecars,
                     &mut ext_anchors,
                 );
+                let ext_start = render_html_start(Some(html_filename.as_str()));
                 let mut ext_doc =
-                    String::with_capacity(HTML_START.len() + inner_html.len() + HTML_END.len());
-                ext_doc.push_str(HTML_START);
+                    String::with_capacity(ext_start.len() + inner_html.len() + HTML_END.len());
+                ext_doc.push_str(&ext_start);
                 ext_doc.push_str(&inner_html);
                 ext_doc.push_str(HTML_END);
 
@@ -448,7 +468,7 @@ pub fn render_html_document(doc: &ExportDocument, path: &Path) -> ExportBundle {
     let mut sidecars = Vec::new();
     let mut emitted_anchors = HashSet::new();
 
-    output.push_str(HTML_START);
+    output.push_str(&render_html_start(Some(&doc.header.source_name)));
 
     let comment = html_escape(&doc.header.comment_prefix);
     let separator = format!(
@@ -1616,5 +1636,50 @@ mod tests {
                 bundle.primary_content
             );
         }
+    }
+
+    #[test]
+    fn test_html_title_uses_escaped_source_name_sidecar_name_and_unknown_fallback() {
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0800), vec![0x11, 0x22, 0x60])
+            .expect("load fixture");
+        state.block_types = vec![
+            BlockType::ExternalFile,
+            BlockType::ExternalFile,
+            BlockType::Code,
+        ];
+        state.perform_analysis();
+
+        // Unknown / unset source name keeps default static title.
+        let opts_unknown =
+            ExportOptions::for_assembler(&state, Path::new("demo.asm"), Assembler::Tass64);
+        let doc_unknown = build_export_document(&state, &opts_unknown);
+        let bundle_unknown = render_html_document(&doc_unknown, Path::new("demo.html"));
+        assert!(
+            bundle_unknown
+                .primary_content
+                .contains("<title>Regenerator 2000 Disassembly</title>")
+        );
+
+        // Known source name (including HTML metacharacters) is escaped in <title>.
+        state.file_path = Some(Path::new("/tmp/a<b&c>.prg").to_path_buf());
+        let opts_named =
+            ExportOptions::for_assembler(&state, Path::new("demo.asm"), Assembler::Tass64);
+        let doc_named = build_export_document(&state, &opts_named);
+        let bundle_named = render_html_document(&doc_named, Path::new("demo.html"));
+        assert!(
+            bundle_named
+                .primary_content
+                .contains("<title>a&lt;b&amp;c&gt;.prg — Regenerator 2000 Disassembly</title>")
+        );
+
+        // Sidecar gets its own filename in <title>.
+        let sidecar_html =
+            String::from_utf8(bundle_named.sidecars[0].bytes.clone()).expect("UTF-8 sidecar");
+        assert!(
+            sidecar_html.contains("<title>demo_0800.html — Regenerator 2000 Disassembly</title>"),
+            "sidecar HTML missing dynamic title:\n{sidecar_html}"
+        );
     }
 }

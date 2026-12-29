@@ -39,6 +39,9 @@ pub struct SystemConfig {
     /// Optional path that overrides the default user configuration file location.
     #[serde(skip)]
     pub config_path_override: Option<PathBuf>,
+    /// When `true`, [`SystemConfig::save`] becomes a no-op so headless/test runs never touch disk.
+    #[serde(skip)]
+    pub disable_persistence: bool,
     /// Ordered list of recently opened `.regen2000proj` file paths (newest first).
     #[serde(default)]
     pub recent_projects: Vec<PathBuf>,
@@ -87,6 +90,7 @@ impl Default for SystemConfig {
             sync_bitmap_view: false,
             entropy_threshold: Self::DEFAULT_ENTROPY_THRESHOLD,
             config_path_override: None,
+            disable_persistence: false,
             recent_projects: Vec::new(),
             check_for_updates: true,
             default_is_unexplored: true,
@@ -224,6 +228,9 @@ impl SystemConfig {
     /// Returns an error if no target configuration directory can be resolved, TOML serialization fails,
     /// the parent directory cannot be created, or the configuration file cannot be written.
     pub fn save(&self) -> anyhow::Result<()> {
+        if self.disable_persistence {
+            return Ok(());
+        }
         let target_path = if let Some(path) = &self.config_path_override {
             path.clone()
         } else if let Some(proj_dirs) = ProjectDirs::from("", "", "regenerator2000") {
@@ -421,5 +428,32 @@ mod tests {
             1,
             "clean_recent_projects must keep uppercase .REGEN2000PROJ entries"
         );
+    }
+
+    #[test]
+    fn test_disable_persistence_skips_disk_writes_and_serialization() {
+        let dir = make_temp_dir("disable_persistence");
+        let target = dir.join("config.toml");
+        let config = SystemConfig {
+            config_path_override: Some(target.clone()),
+            disable_persistence: true,
+            ..SystemConfig::default()
+        };
+
+        config
+            .save()
+            .expect("save with disable_persistence should succeed as no-op");
+        assert!(
+            !target.exists(),
+            "disable_persistence must not create or write config file"
+        );
+
+        let serialized = toml::to_string_pretty(&config).expect("serialize config");
+        assert!(
+            !serialized.contains("disable_persistence"),
+            "disable_persistence must be skipped in serialization"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

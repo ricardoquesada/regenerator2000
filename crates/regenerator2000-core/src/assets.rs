@@ -9,7 +9,8 @@ use include_dir::{Dir, include_dir};
 use regenerator2000_unpacker::roms;
 pub use regenerator2000_unpacker::roms::{C64_BASIC_ROM, C64_CHAR_ROM, C64_KERNAL_ROM};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -100,6 +101,14 @@ fn is_default_feature(feature_id: &str) -> bool {
 #[must_use]
 pub fn user_config_systems_dir() -> Option<PathBuf> {
     ProjectDirs::from("", "", "regenerator2000").map(|d| d.config_dir().to_path_buf())
+}
+
+/// Returns the per-user log file path (`regenerator2000.log`), falling back to `env::temp_dir()`.
+#[must_use]
+pub fn user_log_path() -> PathBuf {
+    ProjectDirs::from("", "", "regenerator2000")
+        .map_or_else(env::temp_dir, |d| d.data_local_dir().to_path_buf())
+        .join("regenerator2000.log")
 }
 
 /// Reads the raw configuration file content for `system`, checking `config_dir` before embedded assets.
@@ -306,7 +315,7 @@ pub struct PlatformLabel {
 #[must_use]
 pub fn load_labels(
     system: &str,
-    enabled_features: Option<&HashMap<String, bool>>,
+    enabled_features: Option<&BTreeMap<String, bool>>,
 ) -> Vec<PlatformLabel> {
     let mut labels = Vec::new();
 
