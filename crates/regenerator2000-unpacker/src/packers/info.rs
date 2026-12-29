@@ -3,6 +3,7 @@
 use super::spec::{AddrSource, LoadedImage, SignatureMatch};
 
 /// Information about a detected packer.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackerInfo {
     /// Human-readable name of the packer.

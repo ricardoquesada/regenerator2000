@@ -13,7 +13,7 @@ This crate unpacks Commodore 8-bit programs and detects 26 packer families throu
 
 ## Cargo Features
 
-- **`embedded-roms`** *(enabled by default)*: Embeds default C64 BASIC, KERNAL, and Character ROM images as zero-copy `Cow<'static, [u8]>` slices. Disable `embedded-roms` with `default-features = false` if you pass ROM slices via `UnpackConfig` or omit C64 ROMs.
+- **`embedded-roms`** *(enabled by default)*: Embeds default C64 BASIC, KERNAL, and Character ROM images as zero-copy `Cow<'static, [u8]>` slices. These binary images are original Commodore 64 ROMs and are not covered by the crate's MIT or Apache-2.0 source license (see [License](#license)). Disable `embedded-roms` with `default-features = false` if you pass ROM slices via `UnpackConfig` or require a strictly MIT/Apache-2.0 dependency tree.
 
 ## Quick Start
 
@@ -36,10 +36,7 @@ let prg = [
     0x8D, 0x00, 0x09, // STA $0900
     0x4C, 0xD5, 0xFF, // JMP $FFD5 (KERNAL LOAD exit trap)
 ];
-let config = UnpackConfig {
-    target_machine: Some(TargetMachine::C64),
-    ..Default::default()
-};
+let config = UnpackConfig::default().with_target_machine(TargetMachine::C64);
 let result = unpack(&prg, 0x0801, &config, None).expect("unpack succeeds");
 assert_eq!(result.start_addr, 0x0801);
 assert_eq!(result.end_addr, 0x0900);
@@ -56,4 +53,6 @@ assert_eq!(result.end_addr, 0x0900);
 
 ## License
 
-This crate uses a dual license under MIT and Apache 2.0.
+The Rust source code in this crate is dual-licensed under MIT and Apache 2.0.
+
+The optional `embedded-roms` feature bundles original Commodore 64 system ROM images (`assets/roms/c64/basic-901226-01.bin`, `kernal-901227-03.bin`, and `characters-901225-01.bin`, copyright Commodore Business Machines / Microsoft for BASIC). Those ROM binaries are **not** covered by the MIT or Apache 2.0 license. Disable `embedded-roms` (`default-features = false`) to exclude them from your build.

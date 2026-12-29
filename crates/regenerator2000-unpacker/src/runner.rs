@@ -8,6 +8,7 @@ use crate::system::TargetMachine;
 use std::borrow::Cow;
 
 /// Configuration for the unpacker.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpackConfig {
     /// Force a specific entry point (skip BASIC `SYS` parsing and packer `forced_entry` hints).
@@ -42,6 +43,77 @@ pub struct UnpackConfig {
     /// Record the last [`crate::engine::TRACE_TAIL_CAPACITY`] program counters before exit in
     /// [`UnpackReport::trace_tail`] (default: `false`).
     pub trace: bool,
+}
+
+impl UnpackConfig {
+    /// Creates a default [`UnpackConfig`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forces a specific 16-bit entry point, bypassing BASIC `SYS` parsing and packer hints.
+    #[must_use]
+    pub const fn with_forced_entry(mut self, addr: u16) -> Self {
+        self.forced_entry = Some(addr);
+        self
+    }
+
+    /// Forces the depacker address recorded when entering [`crate::machine::Phase::Decompress`].
+    #[must_use]
+    pub const fn with_forced_dep_addr(mut self, addr: u16) -> Self {
+        self.forced_dep_addr = Some(addr);
+        self
+    }
+
+    /// Forces the return address boundary.
+    #[must_use]
+    pub const fn with_forced_ret_addr(mut self, addr: u16) -> Self {
+        self.forced_ret_addr = Some(addr);
+        self
+    }
+
+    /// Sets the maximum instruction budget across both emulation phases.
+    #[must_use]
+    pub const fn with_max_instructions(mut self, max_instructions: u64) -> Self {
+        self.max_instructions = max_instructions;
+        self
+    }
+
+    /// Supplies a custom 8 KB BASIC ROM image (`$A000`–`$BFFF` on C64).
+    #[must_use]
+    pub fn with_basic_rom(mut self, rom: impl Into<Cow<'static, [u8]>>) -> Self {
+        self.basic_rom = Some(rom.into());
+        self
+    }
+
+    /// Supplies a custom 8 KB KERNAL ROM image (`$E000`–`$FFFF` on C64).
+    #[must_use]
+    pub fn with_kernal_rom(mut self, rom: impl Into<Cow<'static, [u8]>>) -> Self {
+        self.kernal_rom = Some(rom.into());
+        self
+    }
+
+    /// Supplies a custom 4 KB Character ROM image (`$D000`–`$DFFF` on C64).
+    #[must_use]
+    pub fn with_char_rom(mut self, rom: impl Into<Cow<'static, [u8]>>) -> Self {
+        self.char_rom = Some(rom.into());
+        self
+    }
+
+    /// Selects the [`TargetMachine`] hardware profile for emulation.
+    #[must_use]
+    pub const fn with_target_machine(mut self, machine: TargetMachine) -> Self {
+        self.target_machine = Some(machine);
+        self
+    }
+
+    /// Enables or disables recording the recent PC ring buffer in [`UnpackReport::trace_tail`].
+    #[must_use]
+    pub const fn with_trace(mut self, trace: bool) -> Self {
+        self.trace = trace;
+        self
+    }
 }
 
 impl Default for UnpackConfig {
@@ -149,12 +221,36 @@ pub(crate) fn find_sys_address(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::UnpackerMemory;
     use crate::engine::UnpackEngine;
     use crate::system::default_machine;
-    use crate::{BoundSource, ExitReason, UnpackerMemory};
+    use crate::{BoundSource, ExitReason};
     use std::fmt::Debug;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn unpack_config_builders_set_fields() {
+        let cfg = UnpackConfig::new()
+            .with_forced_entry(0x0810)
+            .with_forced_dep_addr(0x033C)
+            .with_forced_ret_addr(0x0800)
+            .with_max_instructions(123_456)
+            .with_basic_rom(vec![1u8; 4])
+            .with_kernal_rom(&[2u8; 4][..])
+            .with_char_rom(vec![3u8; 4])
+            .with_target_machine(TargetMachine::C128)
+            .with_trace(true);
+        assert_eq!(cfg.forced_entry, Some(0x0810));
+        assert_eq!(cfg.forced_dep_addr, Some(0x033C));
+        assert_eq!(cfg.forced_ret_addr, Some(0x0800));
+        assert_eq!(cfg.max_instructions, 123_456);
+        assert_eq!(cfg.basic_rom.as_deref(), Some(&[1u8; 4][..]));
+        assert_eq!(cfg.kernal_rom.as_deref(), Some(&[2u8; 4][..]));
+        assert_eq!(cfg.char_rom.as_deref(), Some(&[3u8; 4][..]));
+        assert_eq!(cfg.target_machine, Some(TargetMachine::C128));
+        assert!(cfg.trace);
+    }
 
     #[test]
     fn unpack_config_implements_expected_traits() {

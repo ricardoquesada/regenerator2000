@@ -78,12 +78,9 @@ struct FuzzInput {
 /// Runs [`unpack`] on `input` and returns a description of the input if the
 /// call panicked. A typed `Err` is a valid outcome and is not reported.
 fn unpack_panics(input: &FuzzInput) -> Option<String> {
-    let config = UnpackConfig {
-        forced_entry: input.forced_entry,
-        max_instructions: FUZZ_MAX_INSTRUCTIONS,
-        target_machine: input.system,
-        ..UnpackConfig::default()
-    };
+    let mut config = UnpackConfig::default().with_max_instructions(FUZZ_MAX_INSTRUCTIONS);
+    config.forced_entry = input.forced_entry;
+    config.target_machine = input.system;
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // The result value is irrelevant here: `Ok` and every typed `Err` are
         // acceptable outcomes. Only a panic is a failure.
@@ -301,11 +298,9 @@ fn jmp_self_returns_phase1_timeout_within_budget() {
     let [lo, hi] = load_addr.to_le_bytes();
     let stub = [OPCODE_JMP_ABS, lo, hi];
 
-    let config = UnpackConfig {
-        forced_entry: Some(load_addr),
-        max_instructions: BUDGET,
-        ..UnpackConfig::default()
-    };
+    let config = UnpackConfig::default()
+        .with_forced_entry(load_addr)
+        .with_max_instructions(BUDGET);
     let highest_progress = Cell::new(0u64);
     let progress = |count: u64| highest_progress.set(highest_progress.get().max(count));
 

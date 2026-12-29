@@ -87,6 +87,7 @@ pub fn find_entry_by_name(packer_name: &str) -> Option<&'static PackerSpec> {
 }
 
 /// Matched packer specification paired with its resolved signature match.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct DetectedPacker {
     /// Registry entry that matched the image.
@@ -154,6 +155,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::bus::UnpackerMemory;
     use crate::machine::Phase;
     use crate::packers::PackerInfo;
     use crate::packers::spec::{
@@ -162,7 +164,7 @@ mod tests {
         system_matches,
     };
     use crate::system::TargetMachine;
-    use crate::{BoundSource, UnpackConfig, UnpackResult, UnpackerMemory, unpack};
+    use crate::{BoundSource, UnpackConfig, UnpackResult, unpack};
     use std::fs;
     use std::thread;
 

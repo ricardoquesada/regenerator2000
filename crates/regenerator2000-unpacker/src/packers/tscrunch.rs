@@ -247,7 +247,7 @@ mod tests {
     use mos6502::cpu::CPU;
     use mos6502::instruction::Nmos6502;
 
-    use crate::UnpackerMemory;
+    use crate::bus::UnpackerMemory;
 
     use super::*;
 

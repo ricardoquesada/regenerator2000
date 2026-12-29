@@ -97,7 +97,11 @@ type: info
 
 ## Using as a Standalone Rust Crate
 
-We publish the unpacker as `regenerator2000-unpacker`. External Rust tools can reuse the 6502 sandbox and packer detectors without `regenerator2000-core`. Public enums and result structs (`TargetMachine`, `UnpackResult`, `UnpackReport`, `BoundSource`, `ExitReason`) are `#[non_exhaustive]`. `UnpackResult` includes detected `packer` info and execution `report` diagnostics.
+We publish the unpacker as `regenerator2000-unpacker`. External Rust tools can reuse the 6502 sandbox and packer detectors without `regenerator2000-core`. Public configuration, result, report, and specification types (`TargetMachine`, `UnpackConfig`, `UnpackResult`, `UnpackReport`, `BoundSource`, `ExitReason`, `UnpackError`) are `#[non_exhaustive]`. `UnpackResult` includes detected `packer` info and execution `report` diagnostics.
+
+!!! note "Embedded C64 ROM Licensing"
+
+    The default `embedded-roms` feature bundles original Commodore 64 system ROM images (`basic-901226-01.bin`, `kernal-901227-03.bin`, and `characters-901225-01.bin`, copyright Commodore Business Machines / Microsoft for BASIC). Those binary images are **not** covered by the project's MIT or Apache-2.0 source license. Disable `embedded-roms` with `default-features = false` and supply your own ROM slices via `UnpackConfig` if you require a strictly MIT/Apache-2.0 build.
 
 ```toml title="Cargo.toml"
 [dependencies]
@@ -117,10 +121,7 @@ let prg = [
     0x8D, 0x00, 0x09, // STA $0900
     0x4C, 0xD5, 0xFF, // JMP $FFD5 (KERNAL LOAD exit trap)
 ];
-let config = UnpackConfig {
-    target_machine: Some(TargetMachine::C64),
-    ..Default::default()
-};
+let config = UnpackConfig::default().with_target_machine(TargetMachine::C64);
 let result = unpack(&prg, 0x0801, &config, None).expect("unpack succeeds");
 assert_eq!(result.start_addr, 0x0801);
 assert_eq!(result.end_addr, 0x0900);

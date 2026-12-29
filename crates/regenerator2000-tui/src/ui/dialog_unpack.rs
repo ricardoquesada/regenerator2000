@@ -495,10 +495,7 @@ mod tests {
             &mut ui_state,
         );
 
-        let expected = UnpackConfig {
-            forced_entry: Some(0x0810),
-            ..Default::default()
-        };
+        let expected = UnpackConfig::default().with_forced_entry(0x0810);
 
         assert_eq!(
             res,
@@ -584,10 +581,7 @@ mod tests {
         }
 
         let unpack_btn = dialog.unpack_btn_area.get();
-        let expected = UnpackConfig {
-            forced_entry: Some(0x0810),
-            ..Default::default()
-        };
+        let expected = UnpackConfig::default().with_forced_entry(0x0810);
         assert_eq!(
             dialog.handle_mouse(
                 click(unpack_btn.x, unpack_btn.y),

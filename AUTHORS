@@ -21,3 +21,13 @@ Unpacker module based on:
 
 Hexdump colors based on:
  https://simonomi.dev/blog/color-code-your-bytes/ by Alice Pellerin
+
+Bundled Commodore 64 System ROMs:
+ crates/regenerator2000-unpacker/assets/roms/c64/
+  * basic-901226-01.bin (BASIC v2 ROM)
+  * kernal-901227-03.bin (KERNAL r3 ROM)
+  * characters-901225-01.bin (Character Generator ROM)
+ Copyright Commodore Business Machines (and Microsoft for BASIC). These
+ original ROM images are NOT covered by the MIT / Apache-2.0 source license
+ and can be excluded at build time via `default-features = false` on
+ `regenerator2000-unpacker`.

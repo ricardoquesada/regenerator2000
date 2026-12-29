@@ -33,10 +33,7 @@ pub enum Schedule {
 /// case without `max_instructions` uses [`super::DEFAULT_MAX_INSTRUCTIONS`].
 #[must_use]
 pub fn unpack_config_for(case: &Case) -> UnpackConfig {
-    UnpackConfig {
-        max_instructions: case.effective_max_instructions(),
-        ..UnpackConfig::default()
-    }
+    UnpackConfig::default().with_max_instructions(case.effective_max_instructions())
 }
 
 /// Unpacks the fixture of `case` with R2000.

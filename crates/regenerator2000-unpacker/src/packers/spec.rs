@@ -23,7 +23,7 @@ use std::ops::RangeInclusive;
 use mos6502::cpu::CPU;
 use mos6502::instruction::Nmos6502;
 
-use crate::UnpackerMemory;
+use crate::bus::UnpackerMemory;
 use crate::machine::Phase;
 use crate::system::TargetMachine;
 
@@ -78,6 +78,7 @@ pub fn is_valid_packer_id(id: &str) -> bool {
 // ===========================================================================
 
 /// One element of a [`Signature`] byte pattern.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pat {
     /// Matches only the exact byte value.
@@ -175,6 +176,7 @@ macro_rules! sig {
 pub use crate::sig;
 
 /// Search location for a [`Signature`] in a [`LoadedImage`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anchor {
     /// Non-negative offset from [`TargetMachine::default_basic_start`] (for example, `$0801 + offset` on C64).
@@ -296,6 +298,7 @@ impl Anchor {
 }
 
 /// A byte pattern anchored by an [`Anchor`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     /// Search location for `pattern` in memory.
@@ -346,6 +349,7 @@ impl Signature {
 ///
 /// Named variants keep [`AddrSource`] and [`Hints`] `PartialEq + Eq` without comparing
 /// function pointers.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerGuard {
     /// Accepts the adjusted pointer value unconditionally.
@@ -413,6 +417,7 @@ impl CpuReg {
 }
 
 /// Declarative source for a 16-bit address hint in [`Hints`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddrSource {
     /// Fixed 16-bit constant address.
@@ -642,6 +647,7 @@ impl AddrSource {
 }
 
 /// Address and execution hints from a [`PackerSpec`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hints {
     /// Depacker stub start address ([`Phase::FindDepacker`] to [`Phase::Decompress`] trigger).
@@ -678,6 +684,7 @@ impl Default for Hints {
 }
 
 /// Target address for a pre-emulation [`MemoryPatch`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchAddr {
     /// Fixed absolute 16-bit memory address.
@@ -702,6 +709,7 @@ impl PatchAddr {
 }
 
 /// A pre-emulation RAM modification declared by a [`PackerSpec`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryPatch {
     /// Target address for `bytes`.
@@ -750,6 +758,7 @@ impl MemoryPatch {
 // ===========================================================================
 
 /// Read-only view of a loaded binary image inspected during packer detection.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct LoadedImage<'mem> {
     /// Memory buffer (typically a 64 KB system memory image).
@@ -827,6 +836,7 @@ impl<'mem> LoadedImage<'mem> {
 }
 
 /// Detection-time output from a [`PackerSpec`] (either static or via [`PackerSpec::resolve`]).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedSpec {
     /// Optional display-name override (when `None`, [`PackerSpec::name`] applies).
@@ -874,6 +884,7 @@ impl ResolvedSpec {
 }
 
 /// Result of matching a [`PackerSpec`] against a [`LoadedImage`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureMatch {
     /// Identifier of the matched [`PackerSpec`].
@@ -889,8 +900,7 @@ pub struct SignatureMatch {
 /// Returns `true` if `actual` matches the allowed system entry `allowed`.
 ///
 /// [`TargetMachine::Custom`] is distinct from [`TargetMachine::C64`] under derived equality,
-/// matching [`RomTrapTable::for_system`](crate::machine::RomTrapTable::for_system) and
-/// [`C64Bus`](crate::C64Bus).
+/// matching the sandbox's internal ROM trap table and memory bus.
 #[must_use]
 pub fn system_matches(allowed: TargetMachine, actual: TargetMachine) -> bool {
     allowed == actual
@@ -1061,6 +1071,7 @@ pub(crate) struct FixtureMemory {
 // ===========================================================================
 
 /// Value copy of the 6502 CPU registers exposed to [`StepContext`] and [`RefineContext`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Registers {
     /// Accumulator (`A`).
@@ -1100,8 +1111,14 @@ impl Debug for StepContext<'_> {
 
 impl<'emu> StepContext<'emu> {
     /// Creates a [`StepContext`] from `bus`, `pc`, `phase`, and `registers`.
+    #[cfg(test)]
     #[must_use]
-    pub fn new(bus: &'emu mut UnpackerMemory, pc: u16, phase: Phase, registers: Registers) -> Self {
+    pub(crate) fn new(
+        bus: &'emu mut UnpackerMemory,
+        pc: u16,
+        phase: Phase,
+        registers: Registers,
+    ) -> Self {
         Self {
             pc,
             phase,
@@ -1112,7 +1129,7 @@ impl<'emu> StepContext<'emu> {
 
     /// Creates a [`StepContext`] snapshot from the live `cpu` and `phase`.
     #[must_use]
-    pub fn from_cpu(cpu: &'emu mut CPU<UnpackerMemory, Nmos6502>, phase: Phase) -> Self {
+    pub(crate) fn from_cpu(cpu: &'emu mut CPU<UnpackerMemory, Nmos6502>, phase: Phase) -> Self {
         let pc = cpu.registers.program_counter;
         let registers = Registers {
             a: cpu.registers.accumulator,
@@ -1128,8 +1145,8 @@ impl<'emu> StepContext<'emu> {
         }
     }
 
-    /// Reads the raw RAM byte at `addr` directly from [`UnpackerMemory`] without calling
-    /// `Bus::get_byte`.
+    /// Reads the raw RAM byte at `addr` directly from emulator memory without invoking
+    /// the memory bus.
     ///
     /// Does not advance `total_cycles` or CIA timers, and reads underlying RAM at ROM
     /// and I/O addresses.
@@ -1138,8 +1155,8 @@ impl<'emu> StepContext<'emu> {
         self.bus.mem.get(usize::from(addr)).copied().unwrap_or(0)
     }
 
-    /// Clears combined write-tracking flags in [`UnpackerMemory`] (`written`) for every address
-    /// in `range`. Does not modify `written_phase2`.
+    /// Clears combined write-tracking flags (`written`) for every address in `range`.
+    /// Does not modify `written_phase2`.
     pub fn forget_writes(&mut self, range: RangeInclusive<u16>) {
         let start = usize::from(*range.start());
         let end = usize::from(*range.end());
@@ -1159,6 +1176,7 @@ impl<'emu> StepContext<'emu> {
 }
 
 /// Read-only post-emulation state passed to [`PackerHooks::refine`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct RefineContext<'emu> {
     /// Final 64 KB emulated RAM image.
@@ -1174,6 +1192,7 @@ pub struct RefineContext<'emu> {
 }
 
 /// Mutable output range bounds and entry point refined by [`PackerHooks::refine`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
     /// Inclusive start address of the unpacked output range.
@@ -1188,6 +1207,7 @@ pub struct Bounds {
 ///
 /// Returning [`StepFilter::Never`] or [`StepFilter::OpcodePair`] lets the hot emulation loop
 /// skip [`StepContext`] construction and dynamic dispatch on non-matching instructions.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StepFilter {
     /// Never invoke [`PackerHooks::on_step`] in this phase.

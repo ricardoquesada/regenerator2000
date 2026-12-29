@@ -33,16 +33,7 @@ fn bin_uses_case_max_instructions() {
     );
     // Every other field stays at the engine default.
     let config = unpack_config_for(&bare_case("a.prg", Some(7)));
-    assert_eq!(
-        UnpackConfig {
-            max_instructions: 7,
-            ..config
-        },
-        UnpackConfig {
-            max_instructions: 7,
-            ..UnpackConfig::default()
-        }
-    );
+    assert_eq!(config, UnpackConfig::default().with_max_instructions(7));
 }
 
 /// Checks that `run_case` reports a missing fixture or a fixture shorter than

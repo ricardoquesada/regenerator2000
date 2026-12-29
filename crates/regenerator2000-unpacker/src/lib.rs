@@ -17,9 +17,11 @@
 //! # Cargo Features
 //!
 //! - `embedded-roms` *(enabled by default)*: Embeds the C64 BASIC, KERNAL, and Character ROM
-//!   images in [`roms`] for zero-copy `Cow::Borrowed` fallback during C64 emulation. Disable
-//!   with `default-features = false` if you supply custom ROM slices via [`UnpackConfig`] or do
-//!   not need default C64 ROMs.
+//!   images in [`roms`] for zero-copy `Cow::Borrowed` fallback during C64 emulation. These three
+//!   binary images are original Commodore 64 ROMs and are not covered by the crate's MIT or
+//!   Apache-2.0 source license (see [`roms`] and `AUTHORS`). Disable with
+//!   `default-features = false` if you supply custom ROM slices via [`UnpackConfig`] or require a
+//!   strictly MIT/Apache-2.0 dependency tree.
 //!
 //! # Examples
 //!
@@ -33,10 +35,7 @@
 //!     0x8D, 0x00, 0x09, // STA $0900
 //!     0x4C, 0xD5, 0xFF, // JMP $FFD5 (KERNAL LOAD exit trap)
 //! ];
-//! let config = UnpackConfig {
-//!     target_machine: Some(TargetMachine::C64),
-//!     ..Default::default()
-//! };
+//! let config = UnpackConfig::default().with_target_machine(TargetMachine::C64);
 //! let result = unpack(&prg, 0x0801, &config, None).expect("unpack succeeds");
 //! assert_eq!(result.start_addr, 0x0801);
 //! assert_eq!(result.end_addr, 0x0900);
@@ -46,7 +45,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod basic;
-pub mod bus;
+pub(crate) mod bus;
 mod cia;
 pub(crate) mod detector;
 pub mod engine;
@@ -57,7 +56,6 @@ pub mod roms;
 mod runner;
 pub mod system;
 
-pub use bus::{C64Bus, UnpackerMemory};
 pub use engine::{BoundSource, ExitReason, TRACE_TAIL_CAPACITY, UnpackEngine, UnpackReport};
 pub use error::UnpackError;
 pub use packers::PackerId;

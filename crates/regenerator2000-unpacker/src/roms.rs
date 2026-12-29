@@ -6,6 +6,15 @@
 //! and [`default_char_rom`] still compile and return `None` so callers can avoid
 //! sprinkling `#[cfg(feature = "embedded-roms")]` gates. Each lookup returns a static
 //! byte slice (`&'static [u8]`) for zero-copy `Cow::Borrowed` injection.
+//!
+//! # ROM Provenance & Licensing
+//!
+//! The bundled binaries (`basic-901226-01.bin`, `kernal-901227-03.bin`, and
+//! `characters-901225-01.bin`) are original Commodore 64 system ROM images
+//! (copyright Commodore Business Machines / Microsoft for BASIC). They are **not**
+//! covered by this crate's MIT or Apache-2.0 source code license. Disable the
+//! default `embedded-roms` feature (`default-features = false`) and supply your own
+//! ROM slices via [`crate::UnpackConfig`] if you need a strictly MIT/Apache-2.0 build.
 
 use crate::system::TargetMachine;
 

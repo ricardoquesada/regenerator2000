@@ -1,24 +1,8 @@
 //! Machine profile of the unpacker sandbox.
 //!
-//! This module owns the platform knowledge that the emulation engine needs,
-//! keyed by [`TargetMachine`]:
-//!
-//! - [`RomTrapTable`]: the BASIC and KERNAL ROM addresses the sandbox
-//!   intercepts instead of executing, and what each one does.
-//! - [`KernalRoutine`]: the emulated effects of the trapped KERNAL routines.
-//! - [`basic_start`]: where the BASIC program of a loaded PRG starts.
-//!
-//! The engine keeps the *control flow* around a trap: ROM banking, the
-//! `written` bitmap, the forced `RTS`, and what an exit means for the result.
-//!
-//! # Behavior contract
-//!
-//! The tables reproduce the engine's historical behavior exactly, for every
-//! [`TargetMachine`]. In particular, the
-//! generic KERNAL traps apply to every system, including the drives and
-//! `Custom` systems, and the BASIC start convention does not depend on the
-//! system. Any system-specific improvement is a deliberate, separately
-//! reviewed behavior change.
+//! This module exposes the [`Phase`] state machine enum and [`basic_start`] helper
+//! used by the 6502 unpacker engine and corpus verifier, while keeping internal ROM
+//! trap tables crate-private.
 
 use std::ops::RangeInclusive;
 
@@ -54,7 +38,7 @@ pub enum Phase {
 /// The effects are minimal. They provide only the register and memory state
 /// that depackers need to continue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KernalRoutine {
+pub(crate) enum KernalRoutine {
     /// GETIN: returns the next simulated key press in A
     /// ([`GETIN_RESPONSES`], cycling).
     Getin,
@@ -76,7 +60,7 @@ pub enum KernalRoutine {
 
 /// What a trapped KERNAL address does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KernalTrap {
+pub(crate) enum KernalTrap {
     /// Emulate the routine, then return to the caller.
     Routine(KernalRoutine),
     /// Stop emulating: the program left the depacker through an exit vector
@@ -91,11 +75,11 @@ pub enum KernalTrap {
 /// `KernalTrapEntry { addr: 0xFFD2, trap: KernalTrap::Routine(KernalRoutine::Chrout) }`
 /// emulates every call to CHROUT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KernalTrapEntry {
+pub(crate) struct KernalTrapEntry {
     /// Trapped program counter value.
-    pub addr: u16,
+    pub(crate) addr: u16,
     /// What happens when execution reaches [`Self::addr`].
-    pub trap: KernalTrap,
+    pub(crate) trap: KernalTrap,
 }
 
 // ===========================================================================
@@ -106,7 +90,7 @@ pub struct KernalTrapEntry {
 ///
 /// Key presses alternate with "no key" (`$00`) so that "press any key" loops
 /// and "wait for release" loops both make progress.
-pub const GETIN_RESPONSES: [u8; 14] = [
+pub(crate) const GETIN_RESPONSES: [u8; 14] = [
     0x20, // SPACE
     0x00, 0x4E, // N
     0x00, 0x03, // RUN/STOP
@@ -118,10 +102,10 @@ pub const GETIN_RESPONSES: [u8; 14] = [
 ];
 
 /// PETSCII "clear screen" control code. CHROUT clears the screen for it.
-pub const PETSCII_CLEAR_SCREEN: u8 = 0x93;
+pub(crate) const PETSCII_CLEAR_SCREEN: u8 = 0x93;
 
 /// Screen code of a space, which fills a cleared screen.
-pub const SCREEN_CODE_SPACE: u8 = 0x20;
+pub(crate) const SCREEN_CODE_SPACE: u8 = 0x20;
 
 /// Zero-page address of the file name length (SETNAM's A).
 const ZP_FILE_NAME_LEN: usize = 0xB7;
@@ -205,44 +189,27 @@ impl KernalRoutine {
 /// The engine consults the table only for program counters inside a mapped
 /// BASIC or KERNAL ROM (see `engine::handle_rom_entry` for the full order).
 /// A ROM address with no entry gets a forced `RTS`.
-///
-/// # Example
-///
-/// ```
-/// use regenerator2000_unpacker::TargetMachine;
-/// use regenerator2000_unpacker::machine::{KernalRoutine, KernalTrap, Phase, RomTrapTable};
-///
-/// let c64 = RomTrapTable::for_system(TargetMachine::C64);
-/// assert!(c64.is_basic_run_entry(0xA7AE)); // BASIC RUN
-/// assert_eq!(
-///     c64.kernal_trap(0xFFD2, Phase::FindDepacker),
-///     Some(KernalTrap::Routine(KernalRoutine::Chrout))
-/// );
-/// // The IRQ handler only ends decompression.
-/// assert_eq!(c64.kernal_trap(0xEA31, Phase::FindDepacker), None);
-/// assert_eq!(c64.kernal_trap(0xEA31, Phase::Decompress), Some(KernalTrap::Exit));
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RomTrapTable {
+pub(crate) struct RomTrapTable {
     /// BASIC interpreter entries that run the BASIC program. The engine then
     /// reads the entry point from the SYS line. Checked before the banking
     /// and `written` checks because packers jump here when RAM is mapped.
-    pub basic_run_entries: &'static [u16],
+    pub(crate) basic_run_entries: &'static [u16],
     /// BASIC ROM range that ends decompression ([`Phase::Decompress`] only).
-    pub basic_exit_range: Option<RangeInclusive<u16>>,
+    pub(crate) basic_exit_range: Option<RangeInclusive<u16>>,
     /// Single BASIC ROM addresses that end decompression, outside
     /// [`Self::basic_exit_range`] ([`Phase::Decompress`] only).
-    pub basic_exit_addrs: &'static [u16],
+    pub(crate) basic_exit_addrs: &'static [u16],
     /// Trapped KERNAL addresses, searched in layer order. Addresses are
     /// unique across layers, so search order does not change the result.
     /// Every table includes [`GENERIC_KERNAL_TRAPS`].
-    pub kernal_traps: &'static [&'static [KernalTrapEntry]],
+    pub(crate) kernal_traps: &'static [&'static [KernalTrapEntry]],
     /// KERNAL IRQ handler range that ends decompression
     /// ([`Phase::Decompress`] only).
-    pub irq_handler: Option<RangeInclusive<u16>>,
+    pub(crate) irq_handler: Option<RangeInclusive<u16>>,
     /// Whether the clear-screen traps fill [`TargetMachine::screen_ram`] with
     /// [`SCREEN_CODE_SPACE`]. Only the C64 table does.
-    pub clears_screen_ram: bool,
+    pub(crate) clears_screen_ram: bool,
 }
 
 /// KERNAL traps shared by every system, at their KERNAL jump table
@@ -250,7 +217,7 @@ pub struct RomTrapTable {
 /// and LOAD `$FFD5` (exit vector).
 ///
 /// The engine traps these addresses on every [`TargetMachine`].
-pub const GENERIC_KERNAL_TRAPS: [KernalTrapEntry; 5] = [
+pub(crate) const GENERIC_KERNAL_TRAPS: [KernalTrapEntry; 5] = [
     KernalTrapEntry {
         addr: 0xFFE4,
         trap: KernalTrap::Routine(KernalRoutine::Getin),
@@ -275,7 +242,7 @@ pub const GENERIC_KERNAL_TRAPS: [KernalTrapEntry; 5] = [
 
 /// C64-only KERNAL traps: routine bodies that depackers call directly,
 /// bypassing the jump table, and the reset entry.
-pub const C64_KERNAL_TRAPS: [KernalTrapEntry; 7] = [
+pub(crate) const C64_KERNAL_TRAPS: [KernalTrapEntry; 7] = [
     // GETIN body.
     KernalTrapEntry {
         addr: 0xF13E,
@@ -314,7 +281,7 @@ pub const C64_KERNAL_TRAPS: [KernalTrapEntry; 7] = [
 
 /// C64 BASIC entries that run the BASIC program (RUN at `$A7AE` and the
 /// interpreter loop and statement dispatch addresses packers jump to).
-pub const C64_BASIC_RUN_ENTRIES: [u16; 9] = [
+pub(crate) const C64_BASIC_RUN_ENTRIES: [u16; 9] = [
     0xA7AE, 0xA7B1, 0xA7EA, 0xA474, 0xA483, 0xA533, 0xA871, 0xA888, 0xA8BC,
 ];
 
@@ -346,7 +313,7 @@ impl RomTrapTable {
     /// including disk drives and `Custom` systems, uses the generic profile
     /// ([`GENERIC_KERNAL_TRAPS`]).
     #[must_use]
-    pub fn for_system(system: TargetMachine) -> &'static Self {
+    pub(crate) fn for_system(system: TargetMachine) -> &'static Self {
         if system.is_c64() {
             &C64_TRAPS
         } else {
@@ -356,14 +323,14 @@ impl RomTrapTable {
 
     /// Returns `true` if `pc` is a BASIC entry that runs the BASIC program.
     #[must_use]
-    pub fn is_basic_run_entry(&self, pc: u16) -> bool {
+    pub(crate) fn is_basic_run_entry(&self, pc: u16) -> bool {
         self.basic_run_entries.contains(&pc)
     }
 
     /// Returns `true` if reaching BASIC ROM address `pc` in `phase` ends
     /// emulation.
     #[must_use]
-    pub fn is_basic_exit(&self, pc: u16, phase: Phase) -> bool {
+    pub(crate) fn is_basic_exit(&self, pc: u16, phase: Phase) -> bool {
         if phase != Phase::Decompress {
             return false;
         }
@@ -376,7 +343,7 @@ impl RomTrapTable {
     /// Returns what reaching KERNAL ROM address `pc` in `phase` does, or
     /// `None` if it is not trapped (the engine then forces an `RTS`).
     #[must_use]
-    pub fn kernal_trap(&self, pc: u16, phase: Phase) -> Option<KernalTrap> {
+    pub(crate) fn kernal_trap(&self, pc: u16, phase: Phase) -> Option<KernalTrap> {
         let listed = self
             .kernal_traps
             .iter()
@@ -396,7 +363,7 @@ impl RomTrapTable {
     /// If [`Self::clears_screen_ram`] is `true`, fills `system`'s screen RAM
     /// in `mem` with [`SCREEN_CODE_SPACE`]. Otherwise, or if the system has no
     /// screen RAM, leaves `mem` unchanged.
-    pub fn clear_screen(&self, mem: &mut [u8], system: TargetMachine) {
+    pub(crate) fn clear_screen(&self, mem: &mut [u8], system: TargetMachine) {
         if !self.clears_screen_ram {
             return;
         }

@@ -80,13 +80,11 @@ pub fn handle_call(
 /// Builds an [`UnpackConfig`] from `app_state` and MCP `args`, clamping `max_instructions`
 /// to [`MAX_MCP_UNPACK_INSTRUCTIONS`].
 fn build_unpack_config(app_state: &AppState, args: &Value) -> Result<UnpackConfig, McpError> {
-    let mut config = UnpackConfig {
-        target_machine: Some(TargetMachine::from(&app_state.settings.system)),
-        forced_entry: parse_optional_address_arg(args, "entry_point")?.map(|a| a.0),
-        forced_ret_addr: parse_optional_address_arg(args, "return_address")?.map(|a| a.0),
-        forced_dep_addr: parse_optional_address_arg(args, "depacker_address")?.map(|a| a.0),
-        ..UnpackConfig::default()
-    };
+    let mut config = UnpackConfig::default()
+        .with_target_machine(TargetMachine::from(&app_state.settings.system));
+    config.forced_entry = parse_optional_address_arg(args, "entry_point")?.map(|a| a.0);
+    config.forced_ret_addr = parse_optional_address_arg(args, "return_address")?.map(|a| a.0);
+    config.forced_dep_addr = parse_optional_address_arg(args, "depacker_address")?.map(|a| a.0);
 
     if let Some(max_inst) = parse_optional_u64_arg(args, "max_instructions")? {
         config.max_instructions = max_inst.min(MAX_MCP_UNPACK_INSTRUCTIONS);
