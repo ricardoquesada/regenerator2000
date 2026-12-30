@@ -16,7 +16,7 @@ const CART_MIN_ROM_SIZE: usize = 8_192;
 pub struct VsfData {
     /// 64 KiB system RAM image extracted from `C64MEM` (with optional `CARTGENERIC` overlay).
     pub memory: Vec<u8>,
-    /// CPU `PC` register extracted from the `MAINCPU` module, if present.
+    /// CPU `PC` register extracted from the `MAINCPU` or `MAINC64CPU` module, if present.
     pub start_address: Option<u16>,
     /// Trimmed machine name from the VSF header (such as `"C64"` or `"C128"`).
     pub machine_name: String,
@@ -95,7 +95,7 @@ pub fn parse_vsf(data: &[u8]) -> Result<VsfData> {
                 // Byte 0: CPUDATA ($01), Byte 1: CPUDIR ($00), Byte 2: EXROM, Byte 3: GAME, Bytes 4..: 64 KiB RAM.
                 c64mem_ram = Some(&module_data[4..4 + C64_RAM_SIZE]);
             }
-            "MAINCPU" if module_data.len() >= 14 => {
+            "MAINCPU" | "MAINC64CPU" if module_data.len() >= 14 => {
                 // Offset 12..=13 holds the little-endian 16-bit program counter (`PC`).
                 pc = Some(u16::from_le_bytes([module_data[12], module_data[13]]));
             }
@@ -189,6 +189,24 @@ mod tests {
         let vsf = parse_vsf(&data).expect("VSF with MAINCPU must parse");
         assert_eq!(vsf.start_address, Some(0x1234));
         assert_eq!(vsf.machine_name, "C64");
+    }
+
+    #[test]
+    fn test_parse_vsf_with_mainc64cpu_pc() {
+        let mut data = make_vsf_header(b"C64SC");
+        // VICE 3.11+ emits a 21-byte VICE Version record and names the CPU module `MAINC64CPU`.
+        data.extend_from_slice(VSF_VERSION_MAGIC);
+        data.extend_from_slice(&[3, 11, 0, 0]);
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        let mut cpu_data = vec![0u8; 14];
+        cpu_data[12] = 0x77;
+        cpu_data[13] = 0xA3;
+        append_module(&mut data, b"MAINC64CPU", &cpu_data);
+        append_module(&mut data, b"C64MEM", &make_c64mem_payload(0xEA));
+
+        let vsf = parse_vsf(&data).expect("VSF with MAINC64CPU must parse");
+        assert_eq!(vsf.start_address, Some(0xA377));
+        assert_eq!(vsf.machine_name, "C64SC");
     }
 
     #[test]
