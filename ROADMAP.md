@@ -28,9 +28,9 @@ Full native support for the entire Commodore 8-bit machine family is **100% Ship
 
 ---
 
-### 📦 v1.0 - Polishing & Stability (`v1.0.0-rc2`)
+### ✅ Shipped: v1.0 - Polishing & Stability (`v1.0.0`)
 
-_Current stage: `v1.0.0-rc2` (next: `1.0.0` GA)_
+_Current stage: `v1.0.0` GA_
 
 - [x] Standalone `regenerator2000-unpacker` crate with 26-family packer detection and optional `embedded-roms`.
 - [x] Cartridge and `.crt` v1.0–v2.0 support across C64, VIC-20, C128, and Plus/4.
@@ -38,7 +38,7 @@ _Current stage: `v1.0.0-rc2` (next: `1.0.0` GA)_
 - [x] Project Format v2 with automatic `.v1.bak` backups and atomic project saves.
 - [x] MCP server for automated AI agent collaboration (stdio and HTTP transports, 36 tools, 6 resources).
 - [x] Roundtrip assembler verification (`--verify`) across 64tass, ACME, KickAssembler, and ca65.
-- [ ] Final QA and `v1.0.0` release.
+- [x] Final QA and `v1.0.0` release.
 
 ---
 

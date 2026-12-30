@@ -6,6 +6,75 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-30
+
+### Features
+
+- **MCP Enum & Scope Tools**: Add `r2000_list_enums`, `r2000_update_scope`, and
+  `r2000_remove_scope` MCP tools (36 tools total). Filter enums by project,
+  global, or built-in source with precedence details. Edit or delete routine
+  scopes by address, offset, or region with undo support.
+- **File Browser & Menu Navigation**: Show `.raw` files in the `Open` dialog.
+  Add scroll wheel support, scroll indicators, and Vim keys (`h`/`j`/`k`/`l`,
+  `Home`, `End`, `PageUp`, `PageDown`) to top menu popups. Disable menu items
+  that do not apply to the active pane. Block background mouse clicks while a
+  menu stays open.
+- **HTML Export Titles & Deterministic Projects**: Show the source filename or
+  external sidecar filename in the page title of HTML exports. Save document
+  feature toggles in sorted order inside `.regen2000proj` files.
+- **User Log Location & Headless Safety**: Write `regenerator2000.log` to the
+  per-user data directory, and show its path in `--help`. Skip configuration
+  disk writes in `--headless` mode.
+- **Stable 1.0 Unpacker Crate API**: Mark extensible public types
+  `#[non_exhaustive]` and add builder methods on `UnpackConfig` in
+  `regenerator2000-unpacker`. Hide internal emulator bus and trap tables from
+  the public crate API.
+
+### Fixes
+
+- **CLI Validation & Container Exit Codes**: Reject `--mcp-server` with
+  `--mcp-server-stdio`. Reject `--import-lbl`, `--export-lbl`, `--export-asm`,
+  and `--export-html` without an input document. Also reject those flags for
+  `.d64`, `.d71`, `.d81`, `.t64`, and `.crt` container images. Exit with status
+  1 when an explicit container file fails to load. Require a `.regen2000proj`
+  file for `--headless` and `--verify` outside MCP mode.
+- **Unpacker Non-BASIC Targets & Dirty Reloads**: Skip Commodore BASIC
+  zero-page setup and `SYS` stub scans on non-BASIC targets (`1541`, `1571`,
+  `1581`, `Custom`). Apply confirmed unpacks on modified documents unless new
+  edits occur during unpack. Reset stale selections, navigation history, and
+  right-pane cursors after TUI or MCP unpacks replace the binary.
+- **MCP Protocol & Live TUI Sync**: Return JSON-RPC `-32700` and `-32600`
+  errors for malformed stdio lines, and stop on broken stdout pipes. Reject
+  nested `r2000_batch_execute` calls, batches over 256 calls, invalid enum
+  variant keys, and wrong-typed optional arguments. Accept integer and hex
+  string addresses in `r2000_unpack_binary`. Refresh the Bitmap pane, status bar,
+  and active dialogs after live MCP edits.
+- **Disassembly, D64, & Project State**: Clamp word-per-line and text-width
+  settings to at least 1. Ignore appended 35-track and 40-track D64 error-info
+  trailers during sector bounds checks. Fix `File Info` end addresses and
+  base-space bounds for binaries over 64 KiB. Respect the active target machine
+  during `SYS` scans. Sync address-region pre-labels on rename and undo. Track
+  origin, import profile, and entry-point changes as unsaved edits. Skip empty
+  undo entries for empty VICE label files. Match `.regen2000proj`, `.toml`, and
+  `.json` file extensions case-insensitively.
+- **Dialogs, Themes, & Unicode Display**: Reject non-ASCII hex color values in
+  custom theme files without a panic. Ignore modifier chords on enum dialog
+  hotkeys and `Import Context` hex fields. Block `Ctrl+J`, `Ctrl+M`, and
+  `Ctrl+O` newlines in single-line inputs. Fix cursor alignment on `Depacker
+  Address` in `Unpack` and `Ctrl+X` casing in `Edit -> Comment`. Compute
+  cursor, status-bar, and region-name widths with Unicode display width. Strip
+  control characters from container picker titles. Report external URL errors
+  in the status bar. Hide the `Commit` line in `About` when Git metadata is
+  absent.
+
+### Documentation
+
+- **Accuracy, ROM Provenance, & Table Format**: Document Commodore 64 ROM
+  copyright, provenance, and the `default-features = false` opt-out in
+  `AUTHORS`, crate docs, and `docs/unpacker.md`. Fix ca65 unnamed scope names,
+  example memory ranges, undo limits, and `crates.io` README image URLs. Align
+  Markdown tables across `README.md` and `docs/`.
+
 ## [1.0.0-rc2] - 2026-12-16
 
 ### Features
