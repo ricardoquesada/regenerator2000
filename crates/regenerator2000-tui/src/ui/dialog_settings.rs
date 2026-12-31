@@ -4,27 +4,33 @@ use crate::state::AppState;
 use crate::theme::Theme;
 use crate::ui::widget::{self, Widget, WidgetResult};
 use crate::ui_state::UIState;
-use crate::utils;
+use crate::utils::{self, PetsciiGlyphSet};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
+use regenerator2000_core::config::PetsciiGlyphPreference;
 use std::cell::Cell;
+
+/// Total number of selectable rows in [`SettingsDialog`].
+const SETTINGS_ITEM_COUNT: usize = 11;
 
 #[derive(Debug, Default)]
 /// Modal dialog for editing global application settings and choosing the active UI theme.
 pub struct SettingsDialog {
-    /// Highlighted setting row index (`0..=9`).
+    /// Highlighted setting row index (`0..=10`).
     pub selected_index: usize,
     /// Whether the theme picker sub-popup is open.
     pub is_selecting_theme: bool,
     dialog_area: Cell<Rect>,
-    row_rects: Cell<[Rect; 10]>,
+    row_rects: Cell<[Rect; SETTINGS_ITEM_COUNT]>,
     entropy_dec_area: Cell<Rect>,
     entropy_inc_area: Cell<Rect>,
     theme_dec_area: Cell<Rect>,
     theme_inc_area: Cell<Rect>,
+    petscii_glyph_dec_area: Cell<Rect>,
+    petscii_glyph_inc_area: Cell<Rect>,
     popup_area: Cell<Rect>,
     popup_offset: Cell<usize>,
 }
@@ -38,15 +44,13 @@ impl SettingsDialog {
 
     /// Advances [`Self::selected_index`] to the next setting row, wrapping around.
     pub fn next(&mut self) {
-        let max_items = 10;
-        self.selected_index = (self.selected_index + 1) % max_items;
+        self.selected_index = (self.selected_index + 1) % SETTINGS_ITEM_COUNT;
     }
 
     /// Moves [`Self::selected_index`] to the previous setting row, wrapping around.
     pub fn previous(&mut self) {
-        let max_items = 10;
         if self.selected_index == 0 {
-            self.selected_index = max_items - 1;
+            self.selected_index = SETTINGS_ITEM_COUNT - 1;
         } else {
             self.selected_index -= 1;
         }
@@ -81,6 +85,16 @@ impl SettingsDialog {
     fn step_entropy(app_state: &mut AppState, delta: f32) {
         app_state.system_config.entropy_threshold =
             (app_state.system_config.entropy_threshold + delta).clamp(0.0, 8.0);
+        let _ = app_state.system_config.save();
+    }
+
+    fn cycle_petscii_glyph_mode(app_state: &mut AppState, delta: isize) {
+        let current = app_state.system_config.petscii_glyph_mode;
+        app_state.system_config.petscii_glyph_mode = if delta < 0 {
+            current.prev()
+        } else {
+            current.next()
+        };
         let _ = app_state.system_config.save();
     }
 
@@ -138,14 +152,16 @@ impl Widget for SettingsDialog {
         let theme = &ui_state.theme;
         let block = widget::create_dialog_block(" Settings ", theme);
 
-        let area = utils::centered_rect_adaptive(50, 66, 40, 18, area);
+        let area = utils::centered_rect_adaptive(50, 66, 40, 19, area);
         ui_state.active_dialog_area = area;
         self.dialog_area.set(area);
-        self.row_rects.set([Rect::default(); 10]);
+        self.row_rects.set([Rect::default(); SETTINGS_ITEM_COUNT]);
         self.entropy_dec_area.set(Rect::default());
         self.entropy_inc_area.set(Rect::default());
         self.theme_dec_area.set(Rect::default());
         self.theme_inc_area.set(Rect::default());
+        self.petscii_glyph_dec_area.set(Rect::default());
+        self.petscii_glyph_inc_area.set(Rect::default());
         self.popup_area.set(Rect::default());
         f.render_widget(Clear, area);
         f.render_widget(block.clone(), area);
@@ -224,22 +240,34 @@ impl Widget for SettingsDialog {
                 "Entropy Warning Threshold: < {:.1} >",
                 app_state.system_config.entropy_threshold
             ),
-            // Group 4: Theme (index 9)
+            // Group 4: Display (indices 9-10)
             format!("Theme: < {} >", app_state.system_config.theme),
+            {
+                let mode = app_state.system_config.petscii_glyph_mode;
+                if mode == PetsciiGlyphPreference::Auto {
+                    let resolved = match ui_state.detected_petscii_glyph_set {
+                        PetsciiGlyphSet::Unicode13 => "Unicode 13",
+                        PetsciiGlyphSet::BmpFallback => "BMP",
+                    };
+                    format!("PETSCII Glyphs: < Auto ({resolved}) >")
+                } else {
+                    format!("PETSCII Glyphs: < {mode} >")
+                }
+            },
         ];
 
         // Extra y-offset for visual group separators:
-        // Group 1 (0-4), gap, Group 2 (5-7), gap, Group 3 (8), gap, Group 4 (9)
+        // Group 1 (0-4), gap, Group 2 (5-7), gap, Group 3 (8), gap, Group 4 (9-10)
         let group_offset = |i: usize| -> u16 {
             match i {
                 0..=4 => 0, // Sync views
                 5..=7 => 1, // General toggles (1 separator after sync views)
                 8 => 2,     // Entropy (2 separators total)
-                _ => 3,     // Theme (3 separators total)
+                _ => 3,     // Display: Theme + PETSCII Glyphs (3 separators total)
             }
         };
 
-        let mut rects = [Rect::default(); 10];
+        let mut rects = [Rect::default(); SETTINGS_ITEM_COUNT];
         for (i, item) in items.into_iter().enumerate() {
             let style = if self.selected_index == i {
                 Style::default()
@@ -264,6 +292,10 @@ impl Widget for SettingsDialog {
                     let (dec, inc) = widget::angle_bracket_rects(row_rect, &item);
                     self.theme_dec_area.set(dec);
                     self.theme_inc_area.set(inc);
+                } else if i == 10 {
+                    let (dec, inc) = widget::angle_bracket_rects(row_rect, &item);
+                    self.petscii_glyph_dec_area.set(dec);
+                    self.petscii_glyph_inc_area.set(inc);
                 }
                 f.render_widget(Paragraph::new(item).style(style), row_rect);
             }
@@ -358,6 +390,8 @@ impl Widget for SettingsDialog {
                     Self::step_entropy(app_state, -0.1);
                 } else if !self.is_selecting_theme && self.selected_index == 9 {
                     Self::cycle_theme(app_state, ui_state, -1);
+                } else if !self.is_selecting_theme && self.selected_index == 10 {
+                    Self::cycle_petscii_glyph_mode(app_state, -1);
                 }
                 WidgetResult::Handled
             }
@@ -366,6 +400,8 @@ impl Widget for SettingsDialog {
                     Self::step_entropy(app_state, 0.1);
                 } else if !self.is_selecting_theme && self.selected_index == 9 {
                     Self::cycle_theme(app_state, ui_state, 1);
+                } else if !self.is_selecting_theme && self.selected_index == 10 {
+                    Self::cycle_petscii_glyph_mode(app_state, 1);
                 }
                 WidgetResult::Handled
             }
@@ -377,6 +413,10 @@ impl Widget for SettingsDialog {
                 }
                 if self.selected_index == 9 {
                     self.is_selecting_theme = true;
+                    return WidgetResult::Handled;
+                }
+                if self.selected_index == 10 {
+                    Self::cycle_petscii_glyph_mode(app_state, 1);
                     return WidgetResult::Handled;
                 }
                 self.toggle_selected_checkbox(app_state);
@@ -471,6 +511,17 @@ impl Widget for SettingsDialog {
                                 Self::cycle_theme(app_state, ui_state, 1);
                             } else {
                                 self.is_selecting_theme = true;
+                            }
+                        }
+                        10 => {
+                            if widget::rect_contains(
+                                self.petscii_glyph_dec_area.get(),
+                                mouse.column,
+                                mouse.row,
+                            ) {
+                                Self::cycle_petscii_glyph_mode(app_state, -1);
+                            } else {
+                                Self::cycle_petscii_glyph_mode(app_state, 1);
                             }
                         }
                         _ => {}
@@ -737,5 +788,74 @@ mod tests {
         );
         assert!(!dialog.is_selecting_theme);
         assert_eq!(dialog.handle_close_click(), WidgetResult::Close);
+    }
+
+    #[test]
+    fn test_settings_dialog_petscii_glyph_mode_keyboard_and_mouse() {
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.detected_petscii_glyph_set = PetsciiGlyphSet::BmpFallback;
+        let mut dialog = SettingsDialog::new();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("creating test terminal should succeed");
+        terminal
+            .draw(|f| dialog.render(f, f.area(), &app_state, &mut ui_state))
+            .expect("drawing SettingsDialog should succeed");
+
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::Auto
+        );
+
+        // Keyboard cycling on row 10: Auto -> Unicode13 -> BmpFallback -> Auto.
+        dialog.selected_index = 10;
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::Unicode13
+        );
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::BmpFallback
+        );
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::Unicode13
+        );
+
+        // Mouse clicks on '<' and '>' arrows cycle prev/next.
+        let click = |col: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let dec = dialog.petscii_glyph_dec_area.get();
+        dialog.handle_mouse(click(dec.x, dec.y), &mut app_state, &mut ui_state);
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::Auto
+        );
+        let inc = dialog.petscii_glyph_inc_area.get();
+        dialog.handle_mouse(click(inc.x, inc.y), &mut app_state, &mut ui_state);
+        assert_eq!(
+            app_state.system_config.petscii_glyph_mode,
+            PetsciiGlyphPreference::Unicode13
+        );
     }
 }

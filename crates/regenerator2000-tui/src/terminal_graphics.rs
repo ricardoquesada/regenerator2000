@@ -16,6 +16,7 @@ pub use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::kitty::StatefulKitty;
 use ratatui_image::protocol::{StatefulProtocol, StatefulProtocolType};
 use ratatui_image::{FilterType, FontSize, Resize, ResizeEncodeRender};
+use regenerator2000_core::utils::PetsciiGlyphSet;
 use std::cmp::min;
 use std::env;
 use std::fmt::{self, Write as _};
@@ -234,6 +235,161 @@ pub fn probe_terminal_picker() -> Picker {
             create_headless_picker()
         }
     }
+}
+
+/// Snapshot of terminal environment variables inspected for Unicode 13.0
+/// *Symbols for Legacy Computing* (`U+1FB70–U+1FB99`) rendering support.
+#[derive(Debug, Default)]
+struct TerminalGlyphEnv<'env> {
+    term: Option<&'env str>,
+    term_program: Option<&'env str>,
+    ghostty_resources_dir: Option<&'env str>,
+    kitty_window_id: Option<&'env str>,
+    kitty_pid: Option<&'env str>,
+    wezterm_executable: Option<&'env str>,
+    wt_session: Option<&'env str>,
+    vte_version: Option<&'env str>,
+    konsole_version: Option<&'env str>,
+}
+
+/// Terminal `TERM_PROGRAM` substrings that render `U+1FB00–U+1FBFF` procedurally without
+/// relying on system font coverage.
+const LEGACY_COMPUTING_TERM_PROGRAMS: [&str; 4] = ["ghostty", "wezterm", "rio", "contour"];
+
+/// Terminal `TERM_PROGRAM` substrings that are font-dependent for `U+1FB00–U+1FBFF`.
+///
+/// Checked before inherited env vars (`KITTY_WINDOW_ID`, `WEZTERM_EXECUTABLE`, etc.) so
+/// launching a font-dependent terminal from inside a procedural renderer does not inherit
+/// a false positive.
+const FONT_DEPENDENT_TERM_PROGRAMS: [&str; 7] = [
+    "apple_terminal",
+    "iterm",
+    "vscode",
+    "warpterminal",
+    "tabby",
+    "hyper",
+    "alacritty",
+];
+
+/// Returns `true` when `opt` contains a non-empty string.
+#[must_use]
+fn is_non_empty(opt: Option<&str>) -> bool {
+    opt.is_some_and(|s| !s.is_empty())
+}
+
+/// Resolves whether the current terminal is expected to render Unicode 13.0
+/// *Symbols for Legacy Computing* (`U+1FB70–U+1FB99`) without missing-glyph tofu boxes.
+#[must_use]
+fn detect_petscii_glyph_set_from_env(
+    protocol: ProtocolType,
+    env: &TerminalGlyphEnv<'_>,
+) -> PetsciiGlyphSet {
+    // Active stdio probing detected Kitty graphics protocol (Kitty, Ghostty, WezTerm,
+    // modern Konsole), which works even across `tmux` and `SSH` when env vars are stripped.
+    if protocol == ProtocolType::Kitty {
+        return PetsciiGlyphSet::Unicode13;
+    }
+
+    if let Some(tp) = env.term_program {
+        let lower = tp.to_ascii_lowercase();
+        if FONT_DEPENDENT_TERM_PROGRAMS
+            .iter()
+            .any(|needle| lower.contains(needle))
+        {
+            return PetsciiGlyphSet::BmpFallback;
+        }
+        if LEGACY_COMPUTING_TERM_PROGRAMS
+            .iter()
+            .any(|needle| lower.contains(needle))
+        {
+            return PetsciiGlyphSet::Unicode13;
+        }
+    }
+
+    if let Some(term) = env.term {
+        let lower = term.to_ascii_lowercase();
+        if lower == "xterm-kitty"
+            || lower.starts_with("kitty")
+            || lower.starts_with("xterm-ghostty")
+            || lower.starts_with("ghostty")
+            || lower.starts_with("wezterm")
+            || lower.starts_with("foot")
+            || lower == "rio"
+            || lower == "contour"
+        {
+            return PetsciiGlyphSet::Unicode13;
+        }
+    }
+
+    if is_non_empty(env.ghostty_resources_dir)
+        || is_non_empty(env.kitty_window_id)
+        || is_non_empty(env.kitty_pid)
+        || is_non_empty(env.wezterm_executable)
+        || is_non_empty(env.wt_session)
+    {
+        return PetsciiGlyphSet::Unicode13;
+    }
+
+    // VTE 0.66+ (`VTE_VERSION >= 6600`) and Konsole 21.08+ (`KONSOLE_VERSION >= 210800`)
+    // synthesize legacy computing glyphs directly.
+    if env
+        .vte_version
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 6600)
+    {
+        return PetsciiGlyphSet::Unicode13;
+    }
+
+    if env
+        .konsole_version
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 210_800)
+    {
+        return PetsciiGlyphSet::Unicode13;
+    }
+
+    PetsciiGlyphSet::BmpFallback
+}
+
+/// Detects whether the interactive terminal natively renders Unicode 13.0 *Symbols for
+/// Legacy Computing* (`U+1FB70–U+1FB99`) glyphs.
+///
+/// Combines the probed graphics `protocol` (catching Kitty-protocol terminals across `tmux`
+/// and `SSH`) with terminal environment heuristics. Unknown or font-dependent terminals
+/// conservatively resolve to [`PetsciiGlyphSet::BmpFallback`] in `Auto` mode; users with a
+/// compatible font can override this in Settings (`PETSCII Glyphs: Unicode 13`).
+#[must_use]
+pub fn detect_petscii_glyph_set(protocol: ProtocolType) -> PetsciiGlyphSet {
+    let term = env::var("TERM").ok();
+    let term_program = env::var("TERM_PROGRAM").ok();
+    let ghostty_resources_dir = env::var("GHOSTTY_RESOURCES_DIR").ok();
+    let kitty_window_id = env::var("KITTY_WINDOW_ID").ok();
+    let kitty_pid = env::var("KITTY_PID").ok();
+    let wezterm_executable = env::var("WEZTERM_EXECUTABLE").ok();
+    let wt_session = env::var("WT_SESSION").ok();
+    let vte_version = env::var("VTE_VERSION").ok();
+    let konsole_version = env::var("KONSOLE_VERSION").ok();
+
+    let snapshot = TerminalGlyphEnv {
+        term: term.as_deref(),
+        term_program: term_program.as_deref(),
+        ghostty_resources_dir: ghostty_resources_dir.as_deref(),
+        kitty_window_id: kitty_window_id.as_deref(),
+        kitty_pid: kitty_pid.as_deref(),
+        wezterm_executable: wezterm_executable.as_deref(),
+        wt_session: wt_session.as_deref(),
+        vte_version: vte_version.as_deref(),
+        konsole_version: konsole_version.as_deref(),
+    };
+    let detected = detect_petscii_glyph_set_from_env(protocol, &snapshot);
+    log::info!(
+        "Detected PETSCII glyph set {:?} (protocol={:?}, TERM={:?}, TERM_PROGRAM={:?})",
+        detected,
+        protocol,
+        term,
+        term_program
+    );
+    detected
 }
 
 /// Converts a Ratatui [`Color`] to an opaque [`Rgba<u8>`](image::Rgba) background color.
@@ -1532,5 +1688,97 @@ mod tests {
         assert_eq!(*cropped_png.get_pixel(0, 0), yellow);
         assert_eq!(*cropped_png.get_pixel(140, 85), yellow);
         assert_eq!(*cropped_png.get_pixel(279, 169), yellow);
+    }
+
+    #[test]
+    fn test_detect_petscii_glyph_set_procedural_vs_font_dependent_terminals() {
+        let empty = TerminalGlyphEnv::default();
+
+        // Unknown / headless environment defaults conservatively to BMP fallback.
+        assert_eq!(
+            detect_petscii_glyph_set_from_env(ProtocolType::Halfblocks, &empty),
+            PetsciiGlyphSet::BmpFallback
+        );
+
+        // Active Kitty graphics probe detects Unicode 13 even with stripped env vars (SSH/tmux).
+        assert_eq!(
+            detect_petscii_glyph_set_from_env(ProtocolType::Kitty, &empty),
+            PetsciiGlyphSet::Unicode13
+        );
+
+        // Known procedural renderers via TERM_PROGRAM / TERM / session env vars.
+        for env in [
+            TerminalGlyphEnv {
+                term_program: Some("ghostty"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                term_program: Some("WezTerm"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                term: Some("xterm-kitty"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                term: Some("foot-extra"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                wt_session: Some("1234-5678"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                vte_version: Some("7400"),
+                ..TerminalGlyphEnv::default()
+            },
+            TerminalGlyphEnv {
+                konsole_version: Some("230804"),
+                ..TerminalGlyphEnv::default()
+            },
+        ] {
+            assert_eq!(
+                detect_petscii_glyph_set_from_env(ProtocolType::Halfblocks, &env),
+                PetsciiGlyphSet::Unicode13,
+                "expected Unicode13 for {env:?}"
+            );
+        }
+
+        // Old VTE (< 0.66) and old Konsole (< 21.08) fall back to BMP.
+        assert_eq!(
+            detect_petscii_glyph_set_from_env(
+                ProtocolType::Halfblocks,
+                &TerminalGlyphEnv {
+                    vte_version: Some("6400"),
+                    ..TerminalGlyphEnv::default()
+                }
+            ),
+            PetsciiGlyphSet::BmpFallback
+        );
+        assert_eq!(
+            detect_petscii_glyph_set_from_env(
+                ProtocolType::Halfblocks,
+                &TerminalGlyphEnv {
+                    konsole_version: Some("200800"),
+                    ..TerminalGlyphEnv::default()
+                }
+            ),
+            PetsciiGlyphSet::BmpFallback
+        );
+
+        // Font-dependent terminals return BmpFallback even if parent shell leaked env vars.
+        for tp in ["Apple_Terminal", "iTerm.app", "vscode", "Alacritty"] {
+            let env = TerminalGlyphEnv {
+                term_program: Some(tp),
+                ghostty_resources_dir: Some("/stale/ghostty"),
+                wezterm_executable: Some("/stale/wezterm"),
+                ..TerminalGlyphEnv::default()
+            };
+            assert_eq!(
+                detect_petscii_glyph_set_from_env(ProtocolType::Iterm2, &env),
+                PetsciiGlyphSet::BmpFallback,
+                "font-dependent {tp} should not inherit stale procedural env vars"
+            );
+        }
     }
 }

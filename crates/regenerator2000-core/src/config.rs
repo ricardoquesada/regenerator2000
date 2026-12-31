@@ -1,10 +1,72 @@
 //! User preferences and application-wide configuration persistence.
 
-use crate::utils;
+use crate::utils::{self, PetsciiGlyphSet};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// User preference for PETSCII graphics rendering in the Hex Dump view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PetsciiGlyphPreference {
+    /// Detect terminal support for Unicode 13.0 *Symbols for Legacy Computing* automatically.
+    #[default]
+    Auto,
+    /// Always emit Unicode 13.0 *Symbols for Legacy Computing* (`U+1FB70–U+1FB99`) glyphs.
+    Unicode13,
+    /// Always fall back to Basic Multilingual Plane (`U+0000–U+FFFF`) glyphs.
+    BmpFallback,
+}
+
+impl PetsciiGlyphPreference {
+    /// Resolves this preference into a concrete [`PetsciiGlyphSet`] using `detected`
+    /// when set to [`Self::Auto`].
+    #[must_use]
+    pub fn resolve(self, detected: PetsciiGlyphSet) -> PetsciiGlyphSet {
+        match self {
+            Self::Auto => detected,
+            Self::Unicode13 => PetsciiGlyphSet::Unicode13,
+            Self::BmpFallback => PetsciiGlyphSet::BmpFallback,
+        }
+    }
+
+    /// Returns the human-readable display label for settings dialogs.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Unicode13 => "Unicode 13",
+            Self::BmpFallback => "BMP Fallback",
+        }
+    }
+
+    /// Advances to the next glyph preference variant, wrapping around.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Unicode13,
+            Self::Unicode13 => Self::BmpFallback,
+            Self::BmpFallback => Self::Auto,
+        }
+    }
+
+    /// Moves to the previous glyph preference variant, wrapping around.
+    #[must_use]
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Auto => Self::BmpFallback,
+            Self::Unicode13 => Self::Auto,
+            Self::BmpFallback => Self::Unicode13,
+        }
+    }
+}
+
+impl fmt::Display for PetsciiGlyphPreference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
 
 /// Stores persistent user preferences and recent project paths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +116,9 @@ pub struct SystemConfig {
     /// Most recently used VICE binary monitor `host:port` endpoint.
     #[serde(default)]
     pub last_vice_address: Option<String>,
+    /// Glyph rendering mode for PETSCII graphics in the Hex Dump view (`Auto`, `Unicode13`, or `BmpFallback`).
+    #[serde(default)]
+    pub petscii_glyph_mode: PetsciiGlyphPreference,
 }
 
 fn default_true() -> bool {
@@ -95,6 +160,7 @@ impl Default for SystemConfig {
             check_for_updates: true,
             default_is_unexplored: true,
             last_vice_address: None,
+            petscii_glyph_mode: PetsciiGlyphPreference::default(),
         }
     }
 }
@@ -455,5 +521,57 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_petscii_glyph_preference_resolve_cycle_and_toml_roundtrip() {
+        assert_eq!(
+            PetsciiGlyphPreference::Auto.resolve(PetsciiGlyphSet::Unicode13),
+            PetsciiGlyphSet::Unicode13
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::Auto.resolve(PetsciiGlyphSet::BmpFallback),
+            PetsciiGlyphSet::BmpFallback
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::Unicode13.resolve(PetsciiGlyphSet::BmpFallback),
+            PetsciiGlyphSet::Unicode13
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::BmpFallback.resolve(PetsciiGlyphSet::Unicode13),
+            PetsciiGlyphSet::BmpFallback
+        );
+
+        assert_eq!(
+            PetsciiGlyphPreference::Auto.next(),
+            PetsciiGlyphPreference::Unicode13
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::Unicode13.next(),
+            PetsciiGlyphPreference::BmpFallback
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::BmpFallback.next(),
+            PetsciiGlyphPreference::Auto
+        );
+        assert_eq!(
+            PetsciiGlyphPreference::Auto.prev(),
+            PetsciiGlyphPreference::BmpFallback
+        );
+
+        for mode in [
+            PetsciiGlyphPreference::Auto,
+            PetsciiGlyphPreference::Unicode13,
+            PetsciiGlyphPreference::BmpFallback,
+        ] {
+            let config = SystemConfig {
+                petscii_glyph_mode: mode,
+                ..SystemConfig::default()
+            };
+            let toml_str = toml::to_string(&config).expect("serialize petscii_glyph_mode");
+            let loaded: SystemConfig =
+                toml::from_str(&toml_str).expect("deserialize petscii_glyph_mode");
+            assert_eq!(loaded.petscii_glyph_mode, mode);
+        }
     }
 }

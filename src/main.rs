@@ -1145,7 +1145,10 @@ fn main() -> Result<()> {
         git_commit_date: clean_vergen_env(option_env!("VERGEN_GIT_COMMIT_DATE")),
     };
     ui_state.mcp_port = mcp_port;
-    // Replace the headless Halfblocks picker with the probed interactive terminal picker.
+    // Replace the headless Halfblocks picker with the probed interactive terminal picker
+    // and detect whether the terminal natively renders Unicode 13.0 Legacy Computing glyphs.
+    ui_state.detected_petscii_glyph_set =
+        terminal_graphics::detect_petscii_glyph_set(picker.protocol_type());
     ui_state.picker = Some(picker);
 
     // Open an image picker dialog if we loaded a container image

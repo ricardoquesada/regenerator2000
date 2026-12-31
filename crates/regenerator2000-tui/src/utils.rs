@@ -1,8 +1,8 @@
 //! TUI layout and asset utilities, plus explicit re-exports of core helpers.
 
 pub use regenerator2000_core::utils::{
-    PetsciiCharset, calculate_crc32, calculate_entropy, list_files, petscii_to_unicode,
-    screencode_to_petscii,
+    PetsciiCharset, PetsciiGlyphSet, calculate_crc32, calculate_entropy, list_files,
+    petscii_to_unicode, petscii_to_unicode_with_glyph_set, screencode_to_petscii,
 };
 
 use image::DynamicImage;

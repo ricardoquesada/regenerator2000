@@ -348,6 +348,11 @@ impl Widget for HexDumpView {
             .map_or((usize::MAX, 0), |span| (span.start, span.end))
         };
 
+        let glyph_set = app_state
+            .system_config
+            .petscii_glyph_mode
+            .resolve(ui_state.detected_petscii_glyph_set);
+
         let items: Vec<ListItem> = (0..visible_height)
             .map(|i| {
                 let row_index = offset + i;
@@ -393,18 +398,34 @@ impl Widget for HexDumpView {
 
                         let char_to_render = match ui_state.hexdump_view_mode {
                             HexdumpViewMode::PETSCIIShifted => {
-                                utils::petscii_to_unicode(b, PetsciiCharset::Shifted)
+                                utils::petscii_to_unicode_with_glyph_set(
+                                    b,
+                                    PetsciiCharset::Shifted,
+                                    glyph_set,
+                                )
                             }
                             HexdumpViewMode::PETSCIIUnshifted => {
-                                utils::petscii_to_unicode(b, PetsciiCharset::Unshifted)
+                                utils::petscii_to_unicode_with_glyph_set(
+                                    b,
+                                    PetsciiCharset::Unshifted,
+                                    glyph_set,
+                                )
                             }
                             HexdumpViewMode::ScreencodeShifted => {
                                 let petscii = utils::screencode_to_petscii(b);
-                                utils::petscii_to_unicode(petscii, PetsciiCharset::Shifted)
+                                utils::petscii_to_unicode_with_glyph_set(
+                                    petscii,
+                                    PetsciiCharset::Shifted,
+                                    glyph_set,
+                                )
                             }
                             HexdumpViewMode::ScreencodeUnshifted => {
                                 let petscii = utils::screencode_to_petscii(b);
-                                utils::petscii_to_unicode(petscii, PetsciiCharset::Unshifted)
+                                utils::petscii_to_unicode_with_glyph_set(
+                                    petscii,
+                                    PetsciiCharset::Unshifted,
+                                    glyph_set,
+                                )
                             }
                         };
                         ascii_spans.push(Span::styled(char_to_render.to_string(), byte_style));
@@ -605,12 +626,14 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
+    use regenerator2000_core::config::PetsciiGlyphPreference;
     use regenerator2000_core::disassembler::{DisassemblyLine, DisassemblyLineKind};
     use regenerator2000_core::state::project::Label;
     use regenerator2000_core::state::{
-        Addr, AddressRegion, AppState, Assembler, BlockType, LabelKind, LabelType, Location,
-        RegionId, RegionKind,
+        Addr, AddressRegion, AppState, Assembler, BlockType, HexdumpViewMode, LabelKind, LabelType,
+        Location, RegionId, RegionKind,
     };
+    use regenerator2000_core::utils::PetsciiGlyphSet;
     use regenerator2000_core::view_state::CoreViewState;
 
     /// Regression test for: hex-dump right-arrow at the last column of a row
@@ -1152,5 +1175,145 @@ mod tests {
                 "{pane:?}: clicking last ASCII column should select col {max_col}"
             );
         }
+    }
+
+    #[test]
+    fn test_hexdump_renders_petscii_and_legacy_computing_glyphs_single_width() {
+        // Exercises previously broken BMP glyphs ($A4, $BA, $A9, $7C) and Unicode 13.0
+        // Symbols for Legacy Computing ($64, $7F, $A8, $FF) across all four view modes,
+        // verifying both exact glyph output and single-cell column alignment in ratatui.
+        let bytes = vec![
+            0xA4, 0xBA, 0xA9, 0x7C, 0x64, 0x7F, 0xA8, 0xFF, //
+            0x62, 0x63, 0xAA, 0xB6, 0xB7, 0xB8, 0x6C, 0x70,
+        ];
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x2000), bytes.clone())
+            .expect("load 16-byte PETSCII fixture");
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.active_pane = ActivePane::HexDump;
+        ui_state.right_pane = RightPane::HexDump16;
+        let area = Rect::new(0, 0, 78, 5);
+        let view = HexDumpView;
+        let ascii_start_x = area.x + 1 + 59;
+        let row_y = area.y + 1;
+
+        for (mode, expected) in [
+            (
+                HexdumpViewMode::PETSCIIUnshifted,
+                [
+                    '▁', '🭿', '◤', '🮌', '🭷', '◥', '🮏', 'π', //
+                    '🭲', '🭸', '🮇', '🮈', '🮂', '🮃', '🭼', '🭾',
+                ],
+            ),
+            (
+                HexdumpViewMode::PETSCIIShifted,
+                [
+                    '▁', '✓', '🮙', '🮌', 'D', '🮘', '🮏', '🮕', //
+                    'B', 'C', '🮇', '🮈', '🮂', '🮃', 'L', 'P',
+                ],
+            ),
+            (
+                // Same bytes interpreted as screen codes (bit 7 stripped via screencode_to_petscii):
+                // $A4->$24 '$', $BA->$3A ':', $A9->$29 ')', $7C->$BC '▝',
+                // $64->$A4 '▁', $7F->$BF '▚', $A8->$28 '(', $FF->$BF '▚',
+                // $62->$A2 '▄', $63->$A3 '▔', $AA->$2A '*', $B6->$36 '6',
+                // $B7->$37 '7', $B8->$38 '8', $6C->$AC '▗', $70->$B0 '┌'.
+                HexdumpViewMode::ScreencodeUnshifted,
+                [
+                    '$', ':', ')', '▝', '▁', '▚', '(', '▚', //
+                    '▄', '▔', '*', '6', '7', '8', '▗', '┌',
+                ],
+            ),
+            (
+                HexdumpViewMode::ScreencodeShifted,
+                [
+                    '$', ':', ')', '▝', '▁', '▚', '(', '▚', //
+                    '▄', '▔', '*', '6', '7', '8', '▗', '┌',
+                ],
+            ),
+        ] {
+            ui_state.hexdump_view_mode = mode;
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.width, area.height)).expect("create terminal");
+            terminal
+                .draw(|f| view.render(f, area, &app_state, &mut ui_state))
+                .expect("render hexdump");
+            let buf = terminal.backend().buffer();
+
+            for (col, expected_char) in expected.iter().enumerate() {
+                let cell = buf
+                    .cell((ascii_start_x + col as u16, row_y))
+                    .expect("ascii column cell");
+                assert_eq!(
+                    cell.symbol(),
+                    expected_char.to_string(),
+                    "{mode:?}: col {col} (byte ${:02X}) glyph mismatch",
+                    bytes[col]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_hexdump_respects_petscii_glyph_preference_and_bmp_fallback() {
+        // $A4 -> '▁' (BMP), $BA -> '🭿' / '.', $7C -> '🮌' / '.', $62 -> '🭲' / '│',
+        // $63 -> '🭸' / '─', $FF (shifted) -> '🮕' / '▒'.
+        let bytes = vec![0xA4, 0xBA, 0x7C, 0x62, 0x63, 0x64, 0xA8, 0xFF];
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x2000), bytes.clone())
+            .expect("load 8-byte PETSCII fixture");
+
+        let mut ui_state = UIState::new(Theme::default());
+        ui_state.active_pane = ActivePane::HexDump;
+        ui_state.right_pane = RightPane::HexDump8;
+        ui_state.hexdump_view_mode = HexdumpViewMode::PETSCIIUnshifted;
+        let area = Rect::new(0, 0, 44, 5);
+        let view = HexDumpView;
+        let ascii_start_x = area.x + 1 + 33;
+        let row_y = area.y + 1;
+
+        let render_row = |app_state: &AppState, ui_state: &mut UIState| -> Vec<String> {
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.width, area.height)).expect("create terminal");
+            terminal
+                .draw(|f| view.render(f, area, app_state, ui_state))
+                .expect("render hexdump");
+            let buf = terminal.backend().buffer();
+            (0..8)
+                .map(|col| {
+                    buf.cell((ascii_start_x + col as u16, row_y))
+                        .expect("ascii cell")
+                        .symbol()
+                        .to_string()
+                })
+                .collect()
+        };
+
+        // Auto with detected BmpFallback renders BMP-safe glyphs (no U+1FBxx).
+        app_state.system_config.petscii_glyph_mode = PetsciiGlyphPreference::Auto;
+        ui_state.detected_petscii_glyph_set = PetsciiGlyphSet::BmpFallback;
+        assert_eq!(
+            render_row(&app_state, &mut ui_state),
+            vec!["▁", ".", ".", "│", "─", ".", ".", "π"]
+        );
+
+        // Explicit Unicode13 override wins even when detected terminal is BmpFallback.
+        app_state.system_config.petscii_glyph_mode = PetsciiGlyphPreference::Unicode13;
+        assert_eq!(
+            render_row(&app_state, &mut ui_state),
+            vec!["▁", "🭿", "🮌", "🭲", "🭸", "🭷", "🮏", "π"]
+        );
+
+        // Explicit BmpFallback override wins even when detected terminal is Unicode13.
+        app_state.system_config.petscii_glyph_mode = PetsciiGlyphPreference::BmpFallback;
+        ui_state.detected_petscii_glyph_set = PetsciiGlyphSet::Unicode13;
+        ui_state.hexdump_view_mode = HexdumpViewMode::PETSCIIShifted;
+        assert_eq!(
+            render_row(&app_state, &mut ui_state),
+            vec!["▁", "✓", ".", "B", "C", "D", ".", "▒"]
+        );
     }
 }

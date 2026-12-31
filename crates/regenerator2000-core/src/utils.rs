@@ -162,7 +162,18 @@ pub enum PetsciiCharset {
     Shifted,
 }
 
-/// Converts a PETSCII byte to its Unicode representation for the selected character set mode.
+/// Resolved Unicode glyph set used when rendering PETSCII graphics characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PetsciiGlyphSet {
+    /// Full Unicode 13.0 mapping including *Symbols for Legacy Computing* (`U+1FB70–U+1FB99`).
+    #[default]
+    Unicode13,
+    /// Basic Multilingual Plane (`U+0000–U+FFFF`) fallback for terminals or fonts lacking
+    /// *Symbols for Legacy Computing* support.
+    BmpFallback,
+}
+
+/// Converts a PETSCII byte to its full Unicode 13.0 representation for `charset`.
 #[must_use]
 pub fn petscii_to_unicode(byte: u8, charset: PetsciiCharset) -> char {
     let (unshifted_char, shifted_char) = PETSCII_MAP[byte as usize];
@@ -172,7 +183,45 @@ pub fn petscii_to_unicode(byte: u8, charset: PetsciiCharset) -> char {
     }
 }
 
+/// Converts a PETSCII byte to Unicode using the selected `glyph_set`.
+///
+/// Under [`PetsciiGlyphSet::Unicode13`], returns the exact 64tass / Unicode 13.0 glyph
+/// (identical to [`petscii_to_unicode`]). Under [`PetsciiGlyphSet::BmpFallback`], maps
+/// supplementary-plane *Symbols for Legacy Computing* characters (`U+1FB70–U+1FB99`) to
+/// Basic Multilingual Plane equivalents (`│`, `─`, `▒`) where visually faithful, or `.`
+/// otherwise, guaranteeing every returned `char` is in `U+0000..=U+FFFF`.
+#[must_use]
+pub fn petscii_to_unicode_with_glyph_set(
+    byte: u8,
+    charset: PetsciiCharset,
+    glyph_set: PetsciiGlyphSet,
+) -> char {
+    let ch = petscii_to_unicode(byte, charset);
+    match glyph_set {
+        PetsciiGlyphSet::Unicode13 => ch,
+        PetsciiGlyphSet::BmpFallback => downgrade_legacy_computing_char(ch),
+    }
+}
+
+/// Maps supplementary-plane *Symbols for Legacy Computing* glyphs to BMP-safe fallbacks.
+#[must_use]
+fn downgrade_legacy_computing_char(ch: char) -> char {
+    match ch {
+        // `$62`/`$C2` unshifted has the same C64 ROM bitmap as `$7D`/`$DD` (`│`).
+        '\u{1FB72}' => '│',
+        // `$63`/`$C3` unshifted has the same C64 ROM bitmap as `$60`/`$C0` (`─`).
+        '\u{1FB78}' => '─',
+        // `$7E`/`$DE`/`$FF` shifted is a 2x2 checkerboard, visually close to medium shade (`▒`).
+        '\u{1FB95}' => '▒',
+        // All other `U+1FB00..=U+1FBFF` glyphs lack a distinct BMP equivalent.
+        '\u{1FB00}'..='\u{1FBFF}' => '.',
+        _ => ch,
+    }
+}
+
 // Mapping table of `(unshifted, shifted)` Unicode characters indexed by PETSCII byte.
+// Printable graphics follow the 64tass Unicode-to-PETSCII table (including Unicode 13.0
+// Symbols for Legacy Computing, U+1FB70..=U+1FB99) and the C64 Character ROM.
 // Control codes (`0x00..=0x1F` and `0x80..=0x9F`) map to `.`.
 static PETSCII_MAP: [(char, char); 256] = [
     // $00 - $0F
@@ -280,37 +329,37 @@ static PETSCII_MAP: [(char, char); 256] = [
     // $60 - $6F
     ('─', '─'),
     ('♠', 'A'),
-    ('│', 'B'),
-    ('─', 'C'),
-    ('.', 'D'),
-    ('.', 'E'),
-    ('.', 'F'),
-    ('.', 'G'),
-    ('.', 'H'),
+    ('🭲', 'B'),
+    ('🭸', 'C'),
+    ('🭷', 'D'),
+    ('🭶', 'E'),
+    ('🭺', 'F'),
+    ('🭱', 'G'),
+    ('🭴', 'H'),
     ('╮', 'I'),
     ('╰', 'J'),
     ('╯', 'K'),
-    ('.', 'L'),
+    ('🭼', 'L'),
     ('╲', 'M'),
     ('╱', 'N'),
-    ('.', 'O'),
+    ('🭽', 'O'),
     // $70 - $7F
-    ('.', 'P'),
+    ('🭾', 'P'),
     ('●', 'Q'),
-    ('.', 'R'),
+    ('🭻', 'R'),
     ('♥', 'S'),
-    ('.', 'T'),
+    ('🭰', 'T'),
     ('╭', 'U'),
     ('╳', 'V'),
     ('○', 'W'),
     ('♣', 'X'),
-    ('.', 'Y'),
+    ('🭵', 'Y'),
     ('♦', 'Z'),
     ('┼', '┼'),
-    ('|', '|'),
+    ('🮌', '🮌'),
     ('│', '│'),
-    ('π', '▒'),
-    ('◥', '.'),
+    ('π', '🮕'),
+    ('◥', '🮘'),
     // $80 - $8F
     ('.', '.'),
     ('.', '.'),
@@ -350,13 +399,13 @@ static PETSCII_MAP: [(char, char); 256] = [
     ('▌', '▌'),
     ('▄', '▄'),
     ('▔', '▔'),
-    (' ', ' '),
+    ('▁', '▁'),
     ('▏', '▏'),
     ('▒', '▒'),
     ('▕', '▕'),
-    ('.', '.'),
-    ('◤', '◤'),
-    ('.', '.'),
+    ('🮏', '🮏'),
+    ('◤', '🮙'),
+    ('🮇', '🮇'),
     ('├', '├'),
     ('▗', '▗'),
     ('└', '└'),
@@ -369,11 +418,11 @@ static PETSCII_MAP: [(char, char); 256] = [
     ('┤', '┤'),
     ('▎', '▎'),
     ('▍', '▍'),
-    ('.', '.'),
-    ('.', '.'),
-    ('.', '.'),
+    ('🮈', '🮈'),
+    ('🮂', '🮂'),
+    ('🮃', '🮃'),
     ('▃', '▃'),
-    ('✓', '✓'),
+    ('🭿', '✓'),
     ('▖', '▖'),
     ('▝', '▝'),
     ('┘', '┘'),
@@ -382,49 +431,49 @@ static PETSCII_MAP: [(char, char); 256] = [
     // $C0 - $CF
     ('─', '─'),
     ('♠', 'A'),
-    ('│', 'B'),
-    ('─', 'C'),
-    ('.', 'D'),
-    ('.', 'E'),
-    ('.', 'F'),
-    ('.', 'G'),
-    ('.', 'H'),
+    ('🭲', 'B'),
+    ('🭸', 'C'),
+    ('🭷', 'D'),
+    ('🭶', 'E'),
+    ('🭺', 'F'),
+    ('🭱', 'G'),
+    ('🭴', 'H'),
     ('╮', 'I'),
     ('╰', 'J'),
     ('╯', 'K'),
-    ('.', 'L'),
+    ('🭼', 'L'),
     ('╲', 'M'),
     ('╱', 'N'),
-    ('.', 'O'),
+    ('🭽', 'O'),
     // $D0 - $DF
-    ('.', 'P'),
+    ('🭾', 'P'),
     ('●', 'Q'),
-    ('.', 'R'),
+    ('🭻', 'R'),
     ('♥', 'S'),
-    ('.', 'T'),
+    ('🭰', 'T'),
     ('╭', 'U'),
     ('╳', 'V'),
     ('○', 'W'),
     ('♣', 'X'),
-    ('.', 'Y'),
+    ('🭵', 'Y'),
     ('♦', 'Z'),
     ('┼', '┼'),
-    ('|', '|'),
+    ('🮌', '🮌'),
     ('│', '│'),
-    ('π', '▒'),
-    ('◥', '.'),
+    ('π', '🮕'),
+    ('◥', '🮘'),
     // $E0 - $EF
     (' ', ' '),
     ('▌', '▌'),
     ('▄', '▄'),
     ('▔', '▔'),
-    (' ', ' '),
+    ('▁', '▁'),
     ('▏', '▏'),
     ('▒', '▒'),
     ('▕', '▕'),
-    ('.', '.'),
-    ('◤', '◤'),
-    ('.', '.'),
+    ('🮏', '🮏'),
+    ('◤', '🮙'),
+    ('🮇', '🮇'),
     ('├', '├'),
     ('▗', '▗'),
     ('└', '└'),
@@ -437,16 +486,16 @@ static PETSCII_MAP: [(char, char); 256] = [
     ('┤', '┤'),
     ('▎', '▎'),
     ('▍', '▍'),
-    ('.', '.'),
-    ('.', '.'),
-    ('.', '.'),
+    ('🮈', '🮈'),
+    ('🮂', '🮂'),
+    ('🮃', '🮃'),
     ('▃', '▃'),
-    ('✓', '✓'),
+    ('🭿', '✓'),
     ('▖', '▖'),
     ('▝', '▝'),
     ('┘', '┘'),
     ('▘', '▘'),
-    ('π', '▒'),
+    ('π', '🮕'),
 ];
 
 #[cfg(test)]
@@ -492,9 +541,268 @@ mod tests {
     fn test_petscii_to_unicode_upper_range() {
         // 0xA0: Space
         assert_eq!(petscii_to_unicode(0xA0, PetsciiCharset::Unshifted), ' ');
-        // 0xFF: π / ▒
+        // 0xFF: π (unshifted) / 🮕 U+1FB95 Checker Board Fill (shifted)
         assert_eq!(petscii_to_unicode(0xFF, PetsciiCharset::Unshifted), 'π');
-        assert_eq!(petscii_to_unicode(0xFF, PetsciiCharset::Shifted), '▒');
+        assert_eq!(
+            petscii_to_unicode(0xFF, PetsciiCharset::Shifted),
+            '\u{1FB95}'
+        );
+    }
+
+    #[test]
+    fn test_petscii_to_unicode_64tass_section10_parity() {
+        // Regression table matching 64tass Section 10 (Built-in Unicode to PETSCII / screen code)
+        // and the C64 Character ROM across all graphics and shifted-differing entries.
+        let expected: &[(u8, char, char)] = &[
+            // $5B - $5F
+            (0x5B, '[', '['),
+            (0x5C, '£', '£'),
+            (0x5D, ']', ']'),
+            (0x5E, '↑', '↑'),
+            (0x5F, '←', '←'),
+            // $60 - $7F (mirrored at $C0 - $DF)
+            (0x60, '─', '─'),
+            (0x61, '♠', 'A'),
+            (0x62, '\u{1FB72}', 'B'), // 🭲 VERTICAL ONE EIGHTH BLOCK-4
+            (0x63, '\u{1FB78}', 'C'), // 🭸 HORIZONTAL ONE EIGHTH BLOCK-4
+            (0x64, '\u{1FB77}', 'D'), // 🭷 HORIZONTAL ONE EIGHTH BLOCK-3
+            (0x65, '\u{1FB76}', 'E'), // 🭶 HORIZONTAL ONE EIGHTH BLOCK-2
+            (0x66, '\u{1FB7A}', 'F'), // 🭺 HORIZONTAL ONE EIGHTH BLOCK-6
+            (0x67, '\u{1FB71}', 'G'), // 🭱 VERTICAL ONE EIGHTH BLOCK-3
+            (0x68, '\u{1FB74}', 'H'), // 🭴 VERTICAL ONE EIGHTH BLOCK-6
+            (0x69, '╮', 'I'),
+            (0x6A, '╰', 'J'),
+            (0x6B, '╯', 'K'),
+            (0x6C, '\u{1FB7C}', 'L'), // 🭼 LEFT AND LOWER ONE EIGHTH BLOCK
+            (0x6D, '╲', 'M'),
+            (0x6E, '╱', 'N'),
+            (0x6F, '\u{1FB7D}', 'O'), // 🭽 LEFT AND UPPER ONE EIGHTH BLOCK
+            (0x70, '\u{1FB7E}', 'P'), // 🭾 RIGHT AND UPPER ONE EIGHTH BLOCK
+            (0x71, '●', 'Q'),
+            (0x72, '\u{1FB7B}', 'R'), // 🭻 HORIZONTAL ONE EIGHTH BLOCK-7
+            (0x73, '♥', 'S'),
+            (0x74, '\u{1FB70}', 'T'), // 🭰 VERTICAL ONE EIGHTH BLOCK-2
+            (0x75, '╭', 'U'),
+            (0x76, '╳', 'V'),
+            (0x77, '○', 'W'),
+            (0x78, '♣', 'X'),
+            (0x79, '\u{1FB75}', 'Y'), // 🭵 VERTICAL ONE EIGHTH BLOCK-7
+            (0x7A, '♦', 'Z'),
+            (0x7B, '┼', '┼'),
+            (0x7C, '\u{1FB8C}', '\u{1FB8C}'), // 🮌 LEFT HALF MEDIUM SHADE (was '|')
+            (0x7D, '│', '│'),
+            (0x7E, 'π', '\u{1FB95}'), // π / 🮕 CHECKER BOARD FILL
+            (0x7F, '◥', '\u{1FB98}'), // ◥ / 🮘 UPPER LEFT TO LOWER RIGHT FILL
+            // $A0 - $BF ($A0 - $BE mirrored at $E0 - $FE)
+            (0xA0, ' ', ' '),
+            (0xA1, '▌', '▌'),
+            (0xA2, '▄', '▄'),
+            (0xA3, '▔', '▔'),
+            (0xA4, '▁', '▁'), // LOWER ONE EIGHTH BLOCK (was ' ')
+            (0xA5, '▏', '▏'),
+            (0xA6, '▒', '▒'),
+            (0xA7, '▕', '▕'),
+            (0xA8, '\u{1FB8F}', '\u{1FB8F}'), // 🮏 LOWER HALF MEDIUM SHADE
+            (0xA9, '◤', '\u{1FB99}'), // ◤ / 🮙 UPPER RIGHT TO LOWER LEFT FILL (shifted was '◤')
+            (0xAA, '\u{1FB87}', '\u{1FB87}'), // 🮇 RIGHT ONE QUARTER BLOCK
+            (0xAB, '├', '├'),
+            (0xAC, '▗', '▗'),
+            (0xAD, '└', '└'),
+            (0xAE, '┐', '┐'),
+            (0xAF, '▂', '▂'),
+            (0xB0, '┌', '┌'),
+            (0xB1, '┴', '┴'),
+            (0xB2, '┬', '┬'),
+            (0xB3, '┤', '┤'),
+            (0xB4, '▎', '▎'),
+            (0xB5, '▍', '▍'),
+            (0xB6, '\u{1FB88}', '\u{1FB88}'), // 🮈 RIGHT THREE EIGHTHS BLOCK
+            (0xB7, '\u{1FB82}', '\u{1FB82}'), // 🮂 UPPER ONE QUARTER BLOCK
+            (0xB8, '\u{1FB83}', '\u{1FB83}'), // 🮃 UPPER THREE EIGHTHS BLOCK
+            (0xB9, '▃', '▃'),
+            (0xBA, '\u{1FB7F}', '✓'), // 🭿 RIGHT AND LOWER ONE EIGHTH BLOCK / ✓ (unshifted was '✓')
+            (0xBB, '▖', '▖'),
+            (0xBC, '▝', '▝'),
+            (0xBD, '┘', '┘'),
+            (0xBE, '▘', '▘'),
+            (0xBF, '▚', '▚'),
+            // $FF aliases screen code $5E ($7E / $DE)
+            (0xFF, 'π', '\u{1FB95}'),
+        ];
+
+        for &(byte, expected_unshifted, expected_shifted) in expected {
+            assert_eq!(
+                petscii_to_unicode(byte, PetsciiCharset::Unshifted),
+                expected_unshifted,
+                "unshifted PETSCII mismatch at ${byte:02X}"
+            );
+            assert_eq!(
+                petscii_to_unicode(byte, PetsciiCharset::Shifted),
+                expected_shifted,
+                "shifted PETSCII mismatch at ${byte:02X}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_petscii_map_invariants_and_mirroring() {
+        // 1. Control codes map to '.'; printable bytes map to '.' iff byte == 0x2E.
+        for byte in 0u8..=0xFF {
+            let is_control = matches!(byte, 0x00..=0x1F | 0x80..=0x9F);
+            for charset in [PetsciiCharset::Unshifted, PetsciiCharset::Shifted] {
+                let ch = petscii_to_unicode(byte, charset);
+                if is_control {
+                    assert_eq!(
+                        ch, '.',
+                        "control code ${byte:02X} ({charset:?}) must map to '.'"
+                    );
+                } else if byte == 0x2E {
+                    assert_eq!(ch, '.', "PETSCII $2E ({charset:?}) must map to '.'");
+                } else {
+                    assert_ne!(
+                        ch, '.',
+                        "printable PETSCII ${byte:02X} ({charset:?}) must not fall back to '.'"
+                    );
+                }
+            }
+        }
+
+        // 2. Mirrored PETSCII ranges must stay identical across both charsets.
+        for charset in [PetsciiCharset::Unshifted, PetsciiCharset::Shifted] {
+            for b in 0x60u8..=0x7F {
+                assert_eq!(
+                    petscii_to_unicode(b, charset),
+                    petscii_to_unicode(b + 0x60, charset),
+                    "mirror mismatch ${b:02X} vs ${:02X} ({charset:?})",
+                    b + 0x60
+                );
+            }
+            for b in 0xA0u8..=0xBE {
+                assert_eq!(
+                    petscii_to_unicode(b, charset),
+                    petscii_to_unicode(b + 0x40, charset),
+                    "mirror mismatch ${b:02X} vs ${:02X} ({charset:?})",
+                    b + 0x40
+                );
+            }
+            assert_eq!(
+                petscii_to_unicode(0xFF, charset),
+                petscii_to_unicode(0x7E, charset),
+                "$FF must mirror $7E ({charset:?})"
+            );
+        }
+
+        // 3. Screen code round-trip for every non-ASCII screen code ($40..=$7F).
+        for sc in 0x40u8..=0x7F {
+            let expected_petscii = if sc <= 0x5F { sc + 0x20 } else { sc + 0x40 };
+            assert_eq!(
+                screencode_to_petscii(sc),
+                expected_petscii,
+                "screencode ${sc:02X} should map to PETSCII ${expected_petscii:02X}"
+            );
+            for charset in [PetsciiCharset::Unshifted, PetsciiCharset::Shifted] {
+                assert_ne!(
+                    petscii_to_unicode(screencode_to_petscii(sc), charset),
+                    '.',
+                    "screencode ${sc:02X} ({charset:?}) must produce a real glyph"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_petscii_bmp_fallback_is_strictly_bmp_and_preserves_bug_fixes() {
+        for byte in 0u8..=0xFF {
+            for charset in [PetsciiCharset::Unshifted, PetsciiCharset::Shifted] {
+                let unicode13 =
+                    petscii_to_unicode_with_glyph_set(byte, charset, PetsciiGlyphSet::Unicode13);
+                assert_eq!(unicode13, petscii_to_unicode(byte, charset));
+
+                let bmp =
+                    petscii_to_unicode_with_glyph_set(byte, charset, PetsciiGlyphSet::BmpFallback);
+                assert!(
+                    bmp <= '\u{FFFF}',
+                    "BMP fallback at ${byte:02X} ({charset:?}) returned non-BMP char U+{:04X}",
+                    u32::from(bmp)
+                );
+            }
+        }
+
+        // Fixed BMP glyph ($A4/$E4) stays '▁' in BMP fallback.
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xA4,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '▁'
+        );
+        // Previously wrong BMP entries downgrade cleanly rather than showing wrong symbols.
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xBA,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '.'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xBA,
+                PetsciiCharset::Shifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '✓'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xA9,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '◤'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xA9,
+                PetsciiCharset::Shifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '.'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0x7C,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '.'
+        );
+        // C64-identical bars and checkerboard keep faithful BMP approximations.
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0x62,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '│'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0x63,
+                PetsciiCharset::Unshifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '─'
+        );
+        assert_eq!(
+            petscii_to_unicode_with_glyph_set(
+                0xFF,
+                PetsciiCharset::Shifted,
+                PetsciiGlyphSet::BmpFallback
+            ),
+            '▒'
+        );
     }
 
     #[test]

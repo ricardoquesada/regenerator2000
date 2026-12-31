@@ -11,7 +11,7 @@ use crate::ui::dialog_import_context::{ImportContextDialog, ImportContextDialogP
 use crate::ui::navigable::AlignedGridRange;
 use crate::ui::statusbar::StatusBarState;
 use crate::ui::widget::{ClickTracker, Widget};
-use crate::utils;
+use crate::utils::{self, PetsciiGlyphSet};
 use image::DynamicImage;
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
@@ -163,6 +163,13 @@ pub struct UIState {
     /// [`UIState::new`] initializes this field to a headless `Halfblocks` picker so tests avoid
     /// stdio I/O. Interactive startup replaces it with the probed terminal [`Picker`].
     pub picker: Option<Picker>,
+    /// Detected terminal support for Unicode 13.0 *Symbols for Legacy Computing* glyphs.
+    ///
+    /// [`UIState::new`] defaults this to [`PetsciiGlyphSet::Unicode13`] so headless
+    /// `TestBackend` tests remain deterministic regardless of the host terminal environment.
+    /// Interactive startup populates it via
+    /// [`detect_petscii_glyph_set`](crate::terminal_graphics::detect_petscii_glyph_set).
+    pub detected_petscii_glyph_set: PetsciiGlyphSet,
     /// Cached [`TerminalImageProtocol`] slot for `AboutDialog`.
     ///
     /// Reusing this slot across `Help -> About` openings double-buffers the Kitty image ID pair
@@ -282,6 +289,7 @@ impl UIState {
             logo: utils::load_logo(),
             // Avoid stdio probing here so headless `TestBackend` tests stay deterministic and fast.
             picker: Some(terminal_graphics::create_headless_picker()),
+            detected_petscii_glyph_set: PetsciiGlyphSet::Unicode13,
             about_logo_protocol: None,
             dismiss_logo: false,
             input_buffer: String::new(),
