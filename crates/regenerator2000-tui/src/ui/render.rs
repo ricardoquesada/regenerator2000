@@ -60,8 +60,8 @@ fn render_main_view(f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &
     // Calculate required width for Right Pane, clamping so Disassembly stays readable.
     let desired_right_width = match ui_state.right_pane {
         RightPane::None => 0,
-        RightPane::HexDump16 => 78,
-        RightPane::HexDump8 => 42,
+        RightPane::HexDump16 => HexDumpView::preferred_width(16),
+        RightPane::HexDump8 => HexDumpView::preferred_width(8),
         RightPane::Sprites2Col => 62, // Two sprites side-by-side + divider + border
         RightPane::Sprites1Col => 36, // 24 chars + border + padding
         RightPane::Charset8Col => 76, // Grid view: 8 cols * (8+1) width + padding
@@ -113,7 +113,7 @@ fn render_main_view(f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Addr, BlockType};
+    use crate::state::{Addr, BlockType, HexdumpViewMode};
     use crate::theme::Theme;
     use crate::ui::dialog_keyboard_shortcut::ShortcutsDialog;
     use crate::ui::dialog_symbolic_offset::{SymbolicOffsetDialog, SymbolicOffsetDialogParams};
@@ -338,6 +338,54 @@ mod tests {
                 assert_eq!(buf[(dlg.x, dlg.y)].symbol(), "┌");
                 assert_eq!(buf[(dlg.x, dlg.bottom() - 1)].symbol(), "└");
             }
+        }
+    }
+
+    #[test]
+    fn ui_hexdump_8_and_16_render_all_petscii_columns_without_clipping() {
+        let mut app_state = AppState::new();
+        app_state.set_origin(Addr(0x0800));
+        // PETSCII Unshifted uppercase 'A'..='P' ($41..=$50).
+        app_state.raw_data = (0x41u8..=0x50u8).collect();
+        app_state.block_types = vec![BlockType::DataByte; 16];
+        app_state.disassemble();
+
+        for (pane, expected_width, expected_petscii) in [
+            (RightPane::HexDump8, 44u16, "ABCDEFGH"),
+            (RightPane::HexDump16, 78u16, "ABCDEFGHIJKLMNOP"),
+        ] {
+            let mut ui_state = UIState::new(Theme::default());
+            ui_state.dismiss_logo = true;
+            ui_state.right_pane = pane;
+            ui_state.hexdump_view_mode = HexdumpViewMode::PETSCIIUnshifted;
+
+            let backend = TestBackend::new(140, 20);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal
+                .draw(|f| ui(f, &app_state, &mut ui_state))
+                .expect("draw hexdump frame");
+
+            assert_eq!(
+                ui_state.right_pane_area.width, expected_width,
+                "{pane:?}: unexpected right pane width"
+            );
+
+            let area = ui_state.right_pane_area;
+            let row_y = area.y + 1;
+            let buf = terminal.backend().buffer();
+            let row_text: String = (area.x..area.right())
+                .map(|x| buf[(x, row_y)].symbol())
+                .collect();
+
+            assert!(
+                row_text.contains(expected_petscii),
+                "{pane:?}: expected full PETSCII column {expected_petscii:?} in rendered row {row_text:?}"
+            );
+            assert_eq!(
+                buf[(area.right() - 1, row_y)].symbol(),
+                "│",
+                "{pane:?}: right border must remain intact"
+            );
         }
     }
 }

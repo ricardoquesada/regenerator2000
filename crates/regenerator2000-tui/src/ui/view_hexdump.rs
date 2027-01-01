@@ -76,10 +76,46 @@ enum StepDirection {
     Forward,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowColumnBounds {
+    hex_area_end: usize,
+    ascii_area_start: usize,
+    ascii_area_end: usize,
+}
+
 /// Interactive right-pane hex dump and PETSCII/screencode viewer.
 pub struct HexDumpView;
 
 impl HexDumpView {
+    /// Computes column offsets (relative to `inner_area.x`) for a hex dump row of `bytes_per_row` bytes.
+    ///
+    /// Layout per row:
+    /// - `[0..7]` address `"$XXXX  "` (7 chars)
+    /// - `[7..hex_area_end]` hex bytes (`"{b:02X} "`) with a 1-space gap between 4-byte groups
+    /// - `[hex_area_end]` 1-space separator before the PETSCII/screencode column
+    /// - `[ascii_area_start..ascii_area_end]` `bytes_per_row` PETSCII/screencode chars
+    #[must_use]
+    const fn row_column_bounds(bytes_per_row: usize) -> RowColumnBounds {
+        let group_gaps = bytes_per_row.saturating_sub(1) / 4;
+        let hex_area_end = 7 + bytes_per_row * 3 + group_gaps;
+        let ascii_area_start = hex_area_end + 1;
+        let ascii_area_end = ascii_area_start + bytes_per_row;
+        RowColumnBounds {
+            hex_area_end,
+            ascii_area_start,
+            ascii_area_end,
+        }
+    }
+
+    /// Returns the outer pane width (borders + content + 1-column right margin) needed
+    /// to render a hex dump row of `bytes_per_row` bytes without clipping the PETSCII column.
+    #[must_use]
+    pub(crate) const fn preferred_width(bytes_per_row: u16) -> u16 {
+        let bounds = Self::row_column_bounds(bytes_per_row as usize);
+        // 2 border columns (left + right) + 1 trailing space before the right border.
+        bounds.ascii_area_end as u16 + 3
+    }
+
     #[must_use]
     fn grid_range(app_state: &AppState, ui_state: &UIState) -> AlignedGridRange {
         AlignedGridRange::hex_dump(app_state, ui_state.right_pane)
@@ -232,19 +268,10 @@ impl Widget for HexDumpView {
             );
             ui_state.hex_cursor_index = row_index;
 
-            // Determine which byte column was clicked.
-            // Layout per row (starting at inner_area.x):
-            //   [0–6]   address "$XXXX  " (7 chars)
-            //   Hex bytes (`"{b:02X} "`) with 4-byte group separators:
-            //     16-col: 4 groups × 12 chars + 3 gaps = 51 chars (positions 7–57, including byte 15's trailing space)
-            //      8-col: 2 groups × 12 chars + 1 gap  = 25 chars (positions 7–31, including byte 7's trailing space)
-            //   Then 1-space separator, then bytes_per_row ASCII chars.
-            let num_groups = bytes_per_row / 4;
-            let hex_area_end = 7 + num_groups * 12 + num_groups.saturating_sub(1);
-            let ascii_area_start = hex_area_end + 1;
-            let ascii_area_end = ascii_area_start + bytes_per_row;
+            // Determine which byte column was clicked using the canonical row layout bounds.
+            let bounds = Self::row_column_bounds(bytes_per_row);
             let click_col = (mouse.column as usize).saturating_sub(inner_area.x as usize);
-            let byte_col = if click_col >= 7 && click_col < hex_area_end {
+            let byte_col = if click_col >= 7 && click_col < bounds.hex_area_end {
                 let hex_rel = click_col - 7;
                 let group = hex_rel / 13;
                 let within_group = hex_rel % 13;
@@ -253,8 +280,8 @@ impl Widget for HexDumpView {
                 } else {
                     (group * 4 + within_group / 3).min(max_col)
                 }
-            } else if click_col >= ascii_area_start && click_col < ascii_area_end {
-                click_col - ascii_area_start
+            } else if click_col >= bounds.ascii_area_start && click_col < bounds.ascii_area_end {
+                click_col - bounds.ascii_area_start
             } else {
                 ui_state.hex_col_cursor
             };
@@ -618,7 +645,9 @@ impl Widget for HexDumpView {
 
 #[cfg(test)]
 mod tests {
-    use super::{HexDumpView, disassembly_line_sync_addr, sync_hex_to_disassembly};
+    use super::{
+        HexDumpView, RowColumnBounds, disassembly_line_sync_addr, sync_hex_to_disassembly,
+    };
     use crate::theme::Theme;
     use crate::ui::widget::{Widget, WidgetResult};
     use crate::ui_state::{ActivePane, RightPane, UIState};
@@ -1315,5 +1344,39 @@ mod tests {
             render_row(&app_state, &mut ui_state),
             vec!["▁", "✓", ".", "B", "C", "D", ".", "▒"]
         );
+    }
+
+    #[test]
+    fn test_row_column_bounds_and_preferred_width() {
+        assert_eq!(
+            HexDumpView::row_column_bounds(16),
+            RowColumnBounds {
+                hex_area_end: 58,
+                ascii_area_start: 59,
+                ascii_area_end: 75,
+            }
+        );
+        assert_eq!(HexDumpView::preferred_width(16), 78);
+
+        assert_eq!(
+            HexDumpView::row_column_bounds(8),
+            RowColumnBounds {
+                hex_area_end: 32,
+                ascii_area_start: 33,
+                ascii_area_end: 41,
+            }
+        );
+        assert_eq!(HexDumpView::preferred_width(8), 44);
+
+        // Non-multiple-of-4 row widths still account for remainder bytes and 4-byte group gaps.
+        assert_eq!(
+            HexDumpView::row_column_bounds(6),
+            RowColumnBounds {
+                hex_area_end: 26,
+                ascii_area_start: 27,
+                ascii_area_end: 33,
+            }
+        );
+        assert_eq!(HexDumpView::preferred_width(6), 36);
     }
 }
