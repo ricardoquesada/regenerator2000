@@ -18,7 +18,7 @@ Select **File → Open** (++ctrl+o++) or pass a file directly on the command lin
 /// details | Which file formats and target systems does Regenerator 2000 support?
     type: question
 
-Regenerator 2000 opens `.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf` (VICE snapshots), `.dis65` (SourceGen), raw `.bin`/`.raw`, and `.regen2000proj` files.
+Regenerator 2000 opens `.prg`, `.sid` (`PSID`/`RSID`), `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf` (VICE snapshots), `.dis65` (SourceGen), raw `.bin`/`.raw`, and `.regen2000proj` files.
 
 Built-in definitions cover **Commodore 64**, **128**, **VIC-20**, **Plus/4**, **PET (BASIC 2.0 & 4.0)**, and **1541**. Experimental configs exist for NES, Apple II, Atari 8-bit, BBC Micro, and Oric. See [Target Systems](systems.md) and [Installation & Usage](install.md#supported-file-formats).
 ///
@@ -58,7 +58,7 @@ Check that your terminal supports 256 colors or 24-bit true color. Inside `tmux`
 
 Commodore BASIC stores tokenized byte sequences (like `$99` for `PRINT` or `$8F` for `REM`) linked by 2-byte pointers. Forcing **Code** (++c++) decodes those tokens as invalid instructions.
 
-**Fix:** Select the BASIC range and press ++p++ (**PETSCII**) or ++w++ (**Word**), or let an AI agent run the `r2000-analyze-basic` skill.
+**Fix:** Put the cursor on the first byte of the BASIC program (or select the range) and choose **Edit → Decode BASIC** (or call `r2000_decode_basic` via MCP) to detokenize Commodore BASIC V2.0/V3.5/V4.0/V7.0, format pointers and line numbers, attach side comments, and flow-disassemble any `SYS` target.
 ///
 
 /// details | Why did the VICE binary monitor fail to connect?

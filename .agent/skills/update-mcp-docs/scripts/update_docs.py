@@ -33,6 +33,7 @@ TOOL_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
         "Disassembly & Editing",
         (
             "r2000_disassemble",
+            "r2000_decode_basic",
             "r2000_set_data_type",
             "r2000_set_label_name",
             "r2000_set_comment",

@@ -377,14 +377,15 @@ Return a list of addresses that reference the given address or byte offset (for 
 | Tool                                                        | Summary                                                                                                                                                                   |
 | :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`r2000_disassemble`](#r2000_disassemble)                   | Run recursive flow disassembly starting at a specified address or byte offset.                                                                                            |
+| [`r2000_decode_basic`](#r2000_decode_basic)                 | Decode a tokenized Commodore BASIC program (V2.0/V3.5/V4.0/V7.0) natively.                                                                                                |
 | [`r2000_set_data_type`](#r2000_set_data_type)               | Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble).               |
 | [`r2000_set_label_name`](#r2000_set_label_name)             | Set or delete a user-defined label (or global symbolic offset expression such as 'zp_ptr + 1') at a specific MOS 6502 memory address or byte offset.                      |
 | [`r2000_set_comment`](#r2000_set_comment)                   | Set or delete a comment at a specific address or byte offset.                                                                                                             |
 | [`r2000_set_immediate_format`](#r2000_set_immediate_format) | Set the operand format for an immediate instruction at a specific address or byte offset.                                                                                 |
 | [`r2000_set_symbolic_offset`](#r2000_set_symbolic_offset)   | Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS target-1 tables), or target address as a symbolic offset (e.g. 'zp_ptr + 1', 'sub_C100 - 1'). |
 | [`r2000_add_scope`](#r2000_add_scope)                       | Add a lexical scope that covers the specified memory range within a single address space.                                                                                 |
-| [`r2000_update_scope`](#r2000_update_scope)                 | Resize, move, or relabel an existing lexical scope within its current address space (undoable).                                                                           |
-| [`r2000_remove_scope`](#r2000_remove_scope)                 | Remove the lexical scope containing the specified address or byte offset (undoable).                                                                                      |
+| [`r2000_update_scope`](#r2000_update_scope)                 | Resize, move, relabel, or update scoped zero-page variable aliases on an existing lexical scope within its current address space.                                         |
+| [`r2000_remove_scope`](#r2000_remove_scope)                 | Remove the lexical scope containing the specified address or byte offset.                                                                                                 |
 | [`r2000_toggle_splitter`](#r2000_toggle_splitter)           | Toggle a block splitter at a specific address or byte offset.                                                                                                             |
 
 /// details | `r2000_disassemble` — Run recursive flow disassembly starting at a specified address or byte offset.
@@ -398,6 +399,20 @@ Run recursive flow disassembly starting at a specified address or byte offset. P
 | `address`   | `integer` |    No    | Start address to disassemble (decimal).                               |
 | `offset`    | `integer` |    No    | Optional 0-based byte offset in raw_data to disambiguate overlays.    |
 | `region_id` | `integer` |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
+///
+
+/// details | `r2000_decode_basic` — Decode a tokenized Commodore BASIC program (V2.0/V3.5/V4.0/V7.0) natively.
+    type: abstract
+    attrs: {id: r2000_decode_basic}
+
+Decode a tokenized Commodore BASIC program (V2.0/V3.5/V4.0/V7.0) natively. Formats next-line pointers as Address, line numbers as Word, tokenized bodies as Byte, attaches detokenized BASIC statements as side comments, and flow-disassembles unmarked in-binary SYS entry points.
+
+| Argument     | Type                | Required | Description                                                                                                                              |
+| :----------- | :------------------ | :------: | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| `address`    | `integer \| string` |    No    | Optional start address of the BASIC program (decimal or hex string). Defaults to byte offset 0 when neither address nor offset is given. |
+| `end_offset` | `integer`           |    No    | Optional inclusive 0-based end byte offset limit in raw_data.                                                                            |
+| `offset`     | `integer`           |    No    | Optional 0-based start byte offset in raw_data. Defaults to offset 0 when neither address nor offset is given.                           |
+| `region_id`  | `integer`           |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses or start at a region's first byte.                                  |
 ///
 
 /// details | `r2000_set_data_type` — Set the block data type for a memory region (bytes, words, addresses, text, split tables, or external file; for executable code, prefer r2000_disassemble).
@@ -488,40 +503,42 @@ Format an operand, address table (including Lo/Hi, Hi/Lo, or contiguous RTS targ
     type: abstract
     attrs: {id: r2000_add_scope}
 
-Add a lexical scope that covers the specified memory range within a single address space. Use this tool to isolate local labels inside a subroutine. Nested scopes are not supported. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.
+Add a lexical scope that covers the specified memory range within a single address space. Use this tool to isolate local labels and optional scoped zero-page variable aliases inside a subroutine. Nested scopes are not supported. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.
 
-| Argument        | Type      | Required | Description                                                           |
-| :-------------- | :-------- | :------: | :-------------------------------------------------------------------- |
-| `end_address`   | `integer` |    No    | End address of the scope (inclusive), decimal.                        |
-| `end_offset`    | `integer` |    No    | Optional inclusive end 0-based byte offset in raw_data.               |
-| `region_id`     | `integer` |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses. |
-| `start_address` | `integer` |    No    | Start address of the scope (inclusive), decimal.                      |
-| `start_offset`  | `integer` |    No    | Optional inclusive start 0-based byte offset in raw_data.             |
+| Argument        | Type      | Required | Description                                                                                         |
+| :-------------- | :-------- | :------: | :-------------------------------------------------------------------------------------------------- |
+| `end_address`   | `integer` |    No    | End address of the scope (inclusive), decimal.                                                      |
+| `end_offset`    | `integer` |    No    | Optional inclusive end 0-based byte offset in raw_data.                                             |
+| `region_id`     | `integer` |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses.                               |
+| `start_address` | `integer` |    No    | Start address of the scope (inclusive), decimal.                                                    |
+| `start_offset`  | `integer` |    No    | Optional inclusive start 0-based byte offset in raw_data.                                           |
+| `variables`     | `object`  |    No    | Optional map of zero-page addresses ($00-$FF, e.g. '$FB' or '0xFB') to scoped variable alias names. |
 ///
 
-/// details | `r2000_update_scope` — Resize, move, or relabel an existing lexical scope within its current address space (undoable).
+/// details | `r2000_update_scope` — Resize, move, relabel, or update scoped zero-page variable aliases on an existing lexical scope within its current address space.
     type: abstract
     attrs: {id: r2000_update_scope}
 
-Resize, move, or relabel an existing lexical scope within its current address space (undoable). Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.
+Resize, move, relabel, or update scoped zero-page variable aliases on an existing lexical scope within its current address space. Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.
 
-| Argument        | Type                | Required | Description                                                                                        |
-| :-------------- | :------------------ | :------: | :------------------------------------------------------------------------------------------------- |
-| `address`       | `integer`           |    No    | Any 6502 address inside the existing scope (decimal).                                              |
-| `end_address`   | `integer \| string` |    No    | Optional new inclusive end address in the same address space (decimal or hex string).              |
-| `end_offset`    | `integer`           |    No    | Optional new inclusive 0-based end byte offset in raw_data.                                        |
-| `label`         | `string \| null`    |    No    | Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear. |
-| `offset`        | `integer`           |    No    | Optional 0-based byte offset inside the existing scope.                                            |
-| `region_id`     | `integer`           |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses.                              |
-| `start_address` | `integer \| string` |    No    | Optional new inclusive start address in the same address space (decimal or hex string).            |
-| `start_offset`  | `integer`           |    No    | Optional new inclusive 0-based start byte offset in raw_data.                                      |
+| Argument        | Type                | Required | Description                                                                                                                                                    |
+| :-------------- | :------------------ | :------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `address`       | `integer`           |    No    | Any 6502 address inside the existing scope (decimal).                                                                                                          |
+| `end_address`   | `integer \| string` |    No    | Optional new inclusive end address in the same address space (decimal or hex string).                                                                          |
+| `end_offset`    | `integer`           |    No    | Optional new inclusive 0-based end byte offset in raw_data.                                                                                                    |
+| `label`         | `string \| null`    |    No    | Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear.                                                             |
+| `offset`        | `integer`           |    No    | Optional 0-based byte offset inside the existing scope.                                                                                                        |
+| `region_id`     | `integer`           |    No    | Optional address region ID (>= 1) to disambiguate overlaid addresses.                                                                                          |
+| `start_address` | `integer \| string` |    No    | Optional new inclusive start address in the same address space (decimal or hex string).                                                                        |
+| `start_offset`  | `integer`           |    No    | Optional new inclusive 0-based start byte offset in raw_data.                                                                                                  |
+| `variables`     | `object \| null`    |    No    | Optional map of zero-page addresses ($00-$FF, e.g. '$FB' or '0xFB') to scoped variable alias names. Omit to keep existing variables; pass {} or null to clear. |
 ///
 
-/// details | `r2000_remove_scope` — Remove the lexical scope containing the specified address or byte offset (undoable).
+/// details | `r2000_remove_scope` — Remove the lexical scope containing the specified address or byte offset.
     type: abstract
     attrs: {id: r2000_remove_scope}
 
-Remove the lexical scope containing the specified address or byte offset (undoable). Preserves any existing label at the scope start.
+Remove the lexical scope containing the specified address or byte offset. Preserves any existing label at the scope start.
 
 | Argument    | Type      | Required | Description                                                           |
 | :---------- | :-------- | :------: | :-------------------------------------------------------------------- |
@@ -623,7 +640,7 @@ Apply or clear an enum usage annotation for an immediate operand at a specific a
 | :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`r2000_list_regions`](#r2000_list_regions)           | List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags. |
 | [`r2000_set_region`](#r2000_set_region)               | Create or update an explicit Address Region (relocated/pseudo-PC overlay or non-addressable padding span).                                                                                |
-| [`r2000_remove_region`](#r2000_remove_region)         | Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).                                                                             |
+| [`r2000_remove_region`](#r2000_remove_region)         | Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins.                                                                                        |
 | [`r2000_set_target_region`](#r2000_set_target_region) | Pin or clear the target address space for an instruction or pointer site whose operand matches an overlaid address.                                                                       |
 
 /// details | `r2000_list_regions` — List all configured Address Regions (relocated/pseudo-PC overlays and non-addressable padding spans) with their IDs, byte offsets, physical/runtime origins, labels, and isolation flags.
@@ -654,11 +671,11 @@ Create or update an explicit Address Region (relocated/pseudo-PC overlay or non-
 | `start_offset`     | `integer`           |    No    | Inclusive 0-based byte offset in raw_data (required when creating).                                                                              |
 ///
 
-/// details | `r2000_remove_region` — Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).
+/// details | `r2000_remove_region` — Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins.
     type: abstract
     attrs: {id: r2000_remove_region}
 
-Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).
+Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins.
 
 | Argument    | Type      | Required | Description                                  |
 | :---------- | :-------- | :------: | :------------------------------------------- |

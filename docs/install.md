@@ -50,6 +50,7 @@ regenerator2000 [OPTIONS] [FILE]
 | `.d81`           | 80-track 1581 disk image with a `.prg` picker.                                                                                                                            |
 | `.t64`           | C64 tape container image with a `.prg` picker.                                                                                                                            |
 | `.vsf`           | C64 VICE snapshot. Extracts 64 KB `C64MEM` RAM (plus `$8000` generic cartridge ROM if present) and sets `PC` as entry point.                                              |
+| `.sid`           | HVSC Commodore 64 SID music file (`PSID`/`RSID` v1–v4, including 2SID/3SID). Loads C64 payload, annotates header metadata, labels `sid_init`/`sid_play`, and decodes RSID BASIC. |
 | `.dis65`         | Imports 6502bench SourceGen project files.                                                                                                                                |
 | `.bin`, `.raw`   | Raw binary without a load header. Detects cartridge headers and opens **Import Context** for System, Format, Origin, and Entry Point.                                     |
 | `.regen2000proj` | Project Format v2 file storing binary, blocks, labels, comments, regions, scopes, enums, bookmarks, and settings. Writes atomically with `.v1.bak` backups on v1 upgrade. |

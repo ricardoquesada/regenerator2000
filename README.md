@@ -35,9 +35,9 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
 - **Debugger**: Connects to VICE for live disassembly, breakpoints, and step controls (F2-F9) in the right pane.
 - **Mini map**: Shows a mini map of the analyzed file.
 - **Systems**: Supports C64, C128, VIC-20, Plus/4, C16, PET 2.0/4.0, 1541/1571/1581, and custom `system-*.toml` profiles.
-- **Import**: Loads `.prg`, `.crt` (v1.0-v2.0 for C64, VIC-20, C128, and Plus/4), `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.dis65`, and `.regen2000proj`. Also loads raw `.bin` and `.raw` files with `CBM80`, `Ultimax`, `A0CBM`, and `CBM` header detection.
+- **Import**: Loads `.prg`, `.sid` (`PSID`/`RSID` v1–v4 with header metadata and `sid_init`/`sid_play` entry tracing), `.crt` (v1.0-v2.0 for C64, VIC-20, C128, and Plus/4), `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.dis65`, and `.regen2000proj`. Also loads raw `.bin` and `.raw` files with `CBM80`, `Ultimax`, `A0CBM`, and `CBM` header detection.
 - **Binary Unpacker**: Unpacks 26 packer families and custom stubs inside a sandboxed 6502 CPU.
-- **Export**: Writes `.asm` or HTML for **64tass**, **ACME**, **Kick Assembler**, and **ca65**.
+- **Export & Verification**: Writes `.asm` or HTML for **64tass**, **ACME**, **Kick Assembler**, and **ca65**, with in-TUI **File → Verify Export...** and CLI `--verify` byte-identical roundtrip checks.
 - **Project Management**: Saves `.regen2000proj` v2 files atomically with automatic `.v1.bak` backups.
 - **Analysis**: Identifies code and data regions and builds typed cross-references.
 - **Editing**:
@@ -46,7 +46,8 @@ See the [Examples](https://retro.moe/regenerator2000/examples/) page for pre-dis
     - **Comments**: Adds side comments and line comments.
     - **Origin**: Changes the load address (origin) of the binary.
     - **Address Regions**: Maps relocated overlays, gaps, auto or custom pre-labels (`f_`/`p_`/`a_`), and isolated secondary-CPU code (`Shift+R`). Pins overlay targets per site.
-    - **Routine Scopes**: Creates, edits, relabels, resizes, and removes lexical subroutine scopes (`r`).
+    - **Routine Scopes**: Creates, edits, relabels, resizes, attaches scoped zero-page variable aliases (`$FB=src_ptr`), and removes lexical subroutine scopes (`r`).
+    - **BASIC Decoder**: Natively decodes tokenized Commodore BASIC (`V2.0`, `V3.5`, `V4.0`, and `V7.0`) programs (`Edit → Decode BASIC` / `r2000_decode_basic`), formatting line links, line numbers, detokenized side comments, and `SYS` entry points.
     - **Data Types**: Marks regions as Code, Byte, Word, Address, Lo/Hi or Hi/Lo tables, PETSCII, Screencode, External File, or Undefined.
     - **Undo/Redo**: Tracks up to 500 edits in the current session.
 - **Navigation**: Jumps to addresses, line numbers, operand targets, cross-references, and history locations.
@@ -122,7 +123,7 @@ regenerator2000 [OPTIONS] [path/to/file.prg]
 - `--dump-theme-files <PATH>`: Write all built-in theme files (`theme-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/themes/#custom-themes) to add custom themes.
 - `--dump-enum-files <PATH>`: Write all built-in enum files (`enum-*.toml`) to a directory and exit. Place modified files in the [config directory](https://retro.moe/regenerator2000/enums/#custom-global-enums) to add custom enums.
 
-Supported file formats: `.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, 6502bench (`.dis65`), `.bin`, `.raw`, and `.regen2000proj`.
+Supported file formats: `.prg`, `.sid`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, 6502bench (`.dis65`), `.bin`, `.raw`, and `.regen2000proj`.
 
 ## Keyboard Shortcuts
 

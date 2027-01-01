@@ -107,7 +107,7 @@ Inspect code, raw memory, graphics, and live execution side by side (see [Views]
 
         Download the archive for Linux, macOS, or Windows from the [latest GitHub Release](https://github.com/ricardoquesada/regenerator2000/releases/latest) and place `regenerator2000` in your `PATH`.
 
-2. **Open a binary** (`.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.dis65`, or raw `.bin`):
+2. **Open a binary** (`.prg`, `.crt`, `.d64`, `.d71`, `.d81`, `.t64`, `.vsf`, `.sid`, `.dis65`, or raw `.bin`):
 
     ```bash
     regenerator2000 my_game.prg # (1)!
