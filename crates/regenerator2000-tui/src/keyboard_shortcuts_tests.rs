@@ -4028,8 +4028,8 @@ fn test_scope_hybrid_create_and_edit_dialog_end_to_end() {
     h.ui_state.cursor_index = updated_idx;
     h.press(KeyCode::Char('r'), KeyModifiers::NONE);
     assert!(h.active_dialog_title().is_some());
-    // Label -> StartAddress -> EndAddress -> Save -> Delete (4 Tabs)
-    for _ in 0..4 {
+    // Label -> StartAddress -> EndAddress -> Variables -> Save -> Delete (5 Tabs)
+    for _ in 0..5 {
         h.press(KeyCode::Tab, KeyModifiers::NONE);
     }
     h.press(KeyCode::Enter, KeyModifiers::NONE);

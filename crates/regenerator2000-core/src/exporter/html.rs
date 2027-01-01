@@ -268,6 +268,14 @@ fn render_rows_html(
                     "<tr><td colspan=\"2\"></td><td colspan=\"3\" class=\"cc as\"><span class=\"lb\">{escaped}</span></td></tr>"
                 );
             }
+            ExportRow::ScopeVariable { anchor, definition } => {
+                let tr_id = tr_id_attr(emitted_anchors, *anchor);
+                let escaped = html_escape(definition);
+                let _ = writeln!(
+                    output,
+                    "<tr{tr_id}><td colspan=\"2\"></td><td colspan=\"3\" class=\"cc as\"><span class=\"lb\">{escaped}</span></td></tr>"
+                );
+            }
             ExportRow::Origin { .. } => {
                 // HTML table rows display `$XXXX` in column 1, so skip standalone origin rows.
             }

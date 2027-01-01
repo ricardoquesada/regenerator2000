@@ -7,8 +7,8 @@
 //! 2-byte PRG load-address header and the reassembled payload byte-for-byte against `state.raw_data`.
 
 use super::asm::render_asm_with_options;
-use super::ir::ExportOptions;
-use crate::state::{Addr, AppState, Assembler};
+use super::ir::{ExportBundle, ExportOptions};
+use crate::state::{Addr, AddressMap, AppState, Assembler};
 use std::collections::hash_map::RandomState;
 use std::env;
 use std::fmt::{self, Display, Write as _};
@@ -17,7 +17,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,9 +63,13 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Runs `cmd` with piped `stdout`/`stderr`, enforcing `timeout` via background pipe draining
-/// and `try_wait()` polling, killing the child process if `timeout` elapses.
-fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
+/// Runs `cmd` with piped `stdout`/`stderr`, enforcing `timeout` and `cancelled` via background
+/// pipe draining and `try_wait()` polling, killing and reaping the child on timeout, cancel, or error.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> io::Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -86,21 +90,39 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<
         })
     });
 
+    let cleanup_child = |child: &mut process::Child,
+                         stdout_h: Option<thread::JoinHandle<Vec<u8>>>,
+                         stderr_h: Option<thread::JoinHandle<Vec<u8>>>| {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(handle) = stdout_h {
+            let _ = handle.join();
+        }
+        if let Some(handle) = stderr_h {
+            let _ = handle.join();
+        }
+    };
+
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        if cancelled.load(Ordering::Relaxed) {
+            cleanup_child(&mut child, stdout_handle, stderr_handle);
+            return Err(io::Error::new(
+                ErrorKind::Interrupted,
+                "verification cancelled",
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                cleanup_child(&mut child, stdout_handle, stderr_handle);
+                return Err(e);
+            }
         }
         let now = Instant::now();
         if now >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(handle) = stdout_handle {
-                let _ = handle.join();
-            }
-            if let Some(handle) = stderr_handle {
-                let _ = handle.join();
-            }
+            cleanup_child(&mut child, stdout_handle, stderr_handle);
             return Err(io::Error::new(
                 ErrorKind::TimedOut,
                 format!("process timed out after {}ms", timeout.as_millis()),
@@ -124,18 +146,228 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<
 }
 
 /// Result of a roundtrip verification for one cross-assembler.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyResult {
     /// Target cross-assembler that ran verification.
     pub assembler: Assembler,
     /// `true` when the 2-byte PRG load address and reassembled payload match `state`.
     pub success: bool,
+    /// `true` when the external cross-assembler binary/jar was not found in `PATH`.
+    pub skipped: bool,
     /// Diagnostic message when `success` is `false` (empty on success).
     pub message: String,
     /// Number of payload bytes that differ (`0` = identical).
     pub diff_count: usize,
     /// Total bytes compared against `state.raw_data`.
     pub total_bytes: usize,
+    /// 0-based byte offset in `raw_data` of the first differing byte, if any.
+    pub first_mismatch_offset: Option<usize>,
+    /// Resolved runtime 6502 [`Addr`] of [`Self::first_mismatch_offset`], if any.
+    pub first_mismatch_addr: Option<Addr>,
+}
+
+impl VerifyResult {
+    /// Returns `true` when verification was skipped because the assembler was not installed.
+    #[must_use]
+    pub const fn is_skipped(&self) -> bool {
+        self.skipped
+    }
+}
+
+/// Self-contained, `Send + 'static` snapshot of exported `.asm` bundles ready for off-thread
+/// roundtrip verification via [`run_verify_job`] or [`run_verify_job_cancellable`].
+#[must_use]
+#[derive(Debug, Clone)]
+pub struct VerifyJob {
+    origin: Addr,
+    expected_bytes: Vec<u8>,
+    address_map: AddressMap,
+    use_illegal_opcodes: bool,
+    bundles: Vec<(Assembler, ExportBundle)>,
+}
+
+/// Internal outcome of invoking an external cross-assembler binary.
+enum AssemblerError {
+    NotFound(String),
+    Failed(String),
+}
+
+/// Renders in-memory `.asm` bundles for all four supported cross-assemblers without disk I/O
+/// or cloning [`AppState`], producing a `Send + 'static` [`VerifyJob`] for background execution.
+pub fn prepare_verify_job(state: &AppState) -> VerifyJob {
+    let bundles = Assembler::all()
+        .iter()
+        .map(|&assembler| {
+            let asm_name = format!("verify_{}.asm", assembler_file_suffix(assembler));
+            let dummy_path = Path::new(&asm_name);
+            let options = ExportOptions::for_assembler(state, dummy_path, assembler);
+            let bundle = render_asm_with_options(state, dummy_path, &options);
+            (assembler, bundle)
+        })
+        .collect();
+
+    VerifyJob {
+        origin: state.origin(),
+        expected_bytes: state.raw_data.clone(),
+        address_map: state.address_map.clone(),
+        use_illegal_opcodes: state.settings.use_illegal_opcodes,
+        bundles,
+    }
+}
+
+/// Executes a prepared [`VerifyJob`] across all four cross-assemblers in isolated temp dirs.
+#[must_use]
+pub fn run_verify_job(job: &VerifyJob) -> Vec<VerifyResult> {
+    let never_cancelled = AtomicBool::new(false);
+    run_verify_job_cancellable(job, &never_cancelled).unwrap_or_default()
+}
+
+/// Executes a prepared [`VerifyJob`] across all four cross-assemblers, aborting early and
+/// returning `None` if `cancelled` becomes `true`.
+#[must_use]
+pub fn run_verify_job_cancellable(
+    job: &VerifyJob,
+    cancelled: &AtomicBool,
+) -> Option<Vec<VerifyResult>> {
+    let mut results = Vec::with_capacity(job.bundles.len());
+    for (assembler, bundle) in &job.bundles {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let res = verify_rendered_bundle(
+            *assembler,
+            bundle,
+            job.origin,
+            &job.expected_bytes,
+            &job.address_map,
+            job.use_illegal_opcodes,
+            cancelled,
+        );
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        results.push(res);
+    }
+    Some(results)
+}
+
+/// Writes `bundle` to an isolated temporary directory, runs `assembler`, and compares the PRG.
+fn verify_rendered_bundle(
+    assembler: Assembler,
+    bundle: &ExportBundle,
+    origin: Addr,
+    expected_bytes: &[u8],
+    address_map: &AddressMap,
+    use_illegal_opcodes: bool,
+    cancelled: &AtomicBool,
+) -> VerifyResult {
+    let total_bytes = expected_bytes.len();
+    let temp_dir = match TempDirGuard::create("regenerator2000_verify") {
+        Ok(dir) => dir,
+        Err(e) => {
+            return VerifyResult {
+                assembler,
+                success: false,
+                skipped: false,
+                message: format!("Failed to create temp dir: {e}"),
+                diff_count: 0,
+                total_bytes,
+                first_mismatch_offset: None,
+                first_mismatch_addr: None,
+            };
+        }
+    };
+    let dir = temp_dir.path();
+    let asm_stem = format!("verify_{}", assembler_file_suffix(assembler));
+    let asm_file = dir.join(format!("{asm_stem}.asm"));
+    let prg_file = dir.join(format!("{asm_stem}.prg"));
+
+    if let Err(e) = fs::write(&asm_file, &bundle.primary_content) {
+        return VerifyResult {
+            assembler,
+            success: false,
+            skipped: false,
+            message: format!("Export failed: {e}"),
+            diff_count: 0,
+            total_bytes,
+            first_mismatch_offset: None,
+            first_mismatch_addr: None,
+        };
+    }
+    for sidecar in &bundle.sidecars {
+        if let Err(e) = fs::write(dir.join(&sidecar.filename), &sidecar.bytes) {
+            return VerifyResult {
+                assembler,
+                success: false,
+                skipped: false,
+                message: format!("Export sidecar '{}' failed: {e}", sidecar.filename),
+                diff_count: 0,
+                total_bytes,
+                first_mismatch_offset: None,
+                first_mismatch_addr: None,
+            };
+        }
+    }
+
+    match run_assembler(
+        assembler,
+        &asm_file,
+        &prg_file,
+        dir,
+        use_illegal_opcodes,
+        cancelled,
+    ) {
+        Err(AssemblerError::NotFound(msg)) => {
+            return VerifyResult {
+                assembler,
+                success: false,
+                skipped: true,
+                message: msg,
+                diff_count: 0,
+                total_bytes,
+                first_mismatch_offset: None,
+                first_mismatch_addr: None,
+            };
+        }
+        Err(AssemblerError::Failed(msg)) => {
+            return VerifyResult {
+                assembler,
+                success: false,
+                skipped: false,
+                message: msg,
+                diff_count: 0,
+                total_bytes,
+                first_mismatch_offset: None,
+                first_mismatch_addr: None,
+            };
+        }
+        Ok(stderr) => {
+            if !stderr.is_empty() {
+                log::debug!("Assembler stderr for {assembler}: {stderr}");
+            }
+        }
+    }
+
+    match fs::read(&prg_file) {
+        Ok(assembled_bytes) => compare_assembled_prg(
+            origin,
+            expected_bytes,
+            address_map,
+            &assembled_bytes,
+            assembler,
+        ),
+        Err(e) => VerifyResult {
+            assembler,
+            success: false,
+            skipped: false,
+            message: format!("could not read assembled output: {e}"),
+            diff_count: 0,
+            total_bytes,
+            first_mismatch_offset: None,
+            first_mismatch_addr: None,
+        },
+    }
 }
 
 impl Display for VerifyResult {
@@ -146,6 +378,8 @@ impl Display for VerifyResult {
                 "  ✓ {} — byte-identical ({} bytes)",
                 self.assembler, self.total_bytes
             )
+        } else if self.skipped {
+            write!(f, "  ⊘ {} — {}", self.assembler, self.message)
         } else {
             write!(f, "  ✗ {} — {}", self.assembler, self.message)
         }
@@ -159,92 +393,34 @@ impl Display for VerifyResult {
 ///
 /// This function performs five steps:
 /// 1. Builds [`ExportOptions::for_assembler`] without cloning [`crate::state::AppState`].
-/// 2. Renders and writes `.asm` and `.bin` sidecars to a unique temporary directory via
-///    [`render_asm_with_options`] and [`super::ir::ExportBundle::write_to_disk`].
+/// 2. Renders `.asm` and `.bin` sidecars in memory via [`render_asm_with_options`] and writes
+///    them into an isolated temporary directory.
 /// 3. Runs the external assembler (`64tass`, `acme`, `cl65`, or `KickAss.jar`).
 /// 4. Compares the 2-byte PRG load-address header against `state.origin` and the payload
 ///    against `state.raw_data`.
 /// 5. Deletes the temporary directory.
-#[must_use]
 pub fn verify_roundtrip(state: &AppState, assembler: Assembler) -> VerifyResult {
-    // Create an exclusive temporary directory per call to prevent parallel test collisions.
-    let temp_dir = match TempDirGuard::create("regenerator2000_verify") {
-        Ok(dir) => dir,
-        Err(e) => {
-            return VerifyResult {
-                assembler,
-                success: false,
-                message: format!("Failed to create temp dir: {e}"),
-                diff_count: 0,
-                total_bytes: state.raw_data.len(),
-            };
-        }
-    };
-    let dir = temp_dir.path();
-
-    let asm_stem = format!("verify_{}", assembler_file_suffix(assembler));
-    let asm_file = dir.join(format!("{asm_stem}.asm"));
-    let prg_file = dir.join(format!("{asm_stem}.prg"));
-
-    // 1. Export ASM using ExportOptions::for_assembler without cloning AppState.
-    let options = ExportOptions::for_assembler(state, &asm_file, assembler);
-    if let Err(e) = render_asm_with_options(state, &asm_file, &options).write_to_disk() {
-        return VerifyResult {
-            assembler,
-            success: false,
-            message: format!("Export failed: {e}"),
-            diff_count: 0,
-            total_bytes: state.raw_data.len(),
-        };
-    }
-
-    // 2. Assemble the exported source file.
-    let assemble_result = run_assembler(
+    let asm_name = format!("verify_{}.asm", assembler_file_suffix(assembler));
+    let dummy_path = Path::new(&asm_name);
+    let options = ExportOptions::for_assembler(state, dummy_path, assembler);
+    let bundle = render_asm_with_options(state, dummy_path, &options);
+    let never_cancelled = AtomicBool::new(false);
+    verify_rendered_bundle(
         assembler,
-        &asm_file,
-        &prg_file,
-        dir,
+        &bundle,
+        state.origin(),
+        &state.raw_data,
+        &state.address_map,
         state.settings.use_illegal_opcodes,
-    );
-    match assemble_result {
-        Err(e) => {
-            return VerifyResult {
-                assembler,
-                success: false,
-                message: e,
-                diff_count: 0,
-                total_bytes: state.raw_data.len(),
-            };
-        }
-        Ok(stderr) => {
-            if !stderr.is_empty() {
-                log::debug!("Assembler stderr for {assembler}: {stderr}");
-            }
-        }
-    }
-
-    // 3. Compare the assembled PRG output against `state.origin` and `state.raw_data`.
-    match fs::read(&prg_file) {
-        Ok(assembled_bytes) => {
-            compare_assembled_prg(state.origin(), &state.raw_data, &assembled_bytes, assembler)
-        }
-        Err(e) => VerifyResult {
-            assembler,
-            success: false,
-            message: format!("could not read assembled output: {e}"),
-            diff_count: 0,
-            total_bytes: state.raw_data.len(),
-        },
-    }
+        &never_cancelled,
+    )
 }
 
 /// Verifies roundtrip assembly for all four supported assemblers.
 #[must_use]
 pub fn verify_all_assemblers(state: &AppState) -> Vec<VerifyResult> {
-    Assembler::all()
-        .iter()
-        .map(|asm| verify_roundtrip(state, *asm))
-        .collect()
+    let job = prepare_verify_job(state);
+    run_verify_job(&job)
 }
 
 // ---- Helper functions for verification ----
@@ -252,20 +428,27 @@ pub fn verify_all_assemblers(state: &AppState) -> Vec<VerifyResult> {
 fn compare_assembled_prg(
     origin: Addr,
     expected: &[u8],
+    address_map: &AddressMap,
     assembled_bytes: &[u8],
     assembler: Assembler,
 ) -> VerifyResult {
     let total = expected.len();
     if assembled_bytes.len() < 2 {
+        let first_mismatch_offset = (!expected.is_empty()).then_some(0);
+        let first_mismatch_addr =
+            first_mismatch_offset.and_then(|off| address_map.offset_to_addr(off));
         return VerifyResult {
             assembler,
             success: false,
+            skipped: false,
             message: format!(
                 "assembled PRG is too short ({} bytes, expected 2-byte load address header)",
                 assembled_bytes.len()
             ),
             diff_count: total,
             total_bytes: total,
+            first_mismatch_offset,
+            first_mismatch_addr,
         };
     }
 
@@ -275,17 +458,38 @@ fn compare_assembled_prg(
     // always writes its default `$0801` linker start address.
     let origin_matches = assembler == Assembler::Ca65 || assembled_origin == origin.0;
     let payload = &assembled_bytes[2..];
-    let diff_count = count_diffs(expected, payload);
+    let compare_len = total.min(payload.len());
+    let common_diffs = expected
+        .iter()
+        .zip(payload.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    let diff_count = common_diffs + total.abs_diff(payload.len());
 
     if origin_matches && diff_count == 0 && payload.len() == total {
         return VerifyResult {
             assembler,
             success: true,
+            skipped: false,
             message: String::new(),
             diff_count: 0,
             total_bytes: total,
+            first_mismatch_offset: None,
+            first_mismatch_addr: None,
         };
     }
+
+    let mut first_mismatch_offset = expected
+        .iter()
+        .zip(payload.iter())
+        .position(|(a, b)| a != b);
+    // If the overlapping prefix matched and the assembled output is shorter, jump to the first
+    // missing byte in `expected`. If assembled output is longer with identical prefix, keep
+    // `None` rather than pointing to a matching byte.
+    if first_mismatch_offset.is_none() && payload.len() < total {
+        first_mismatch_offset = Some(payload.len());
+    }
+    let first_mismatch_addr = first_mismatch_offset.and_then(|off| address_map.offset_to_addr(off));
 
     let mut msg = String::new();
     if !origin_matches {
@@ -305,23 +509,25 @@ fn compare_assembled_prg(
             payload.len()
         );
     }
-    if diff_count > 0 {
+    if common_diffs > 0 {
         if !msg.is_empty() {
             msg.push_str("; ");
         }
-        let compare_len = total.min(payload.len());
-        let _ = write!(msg, "{diff_count} of {compare_len} bytes differ");
+        let _ = write!(msg, "{common_diffs} of {compare_len} bytes differ");
 
         // List the first five differing bytes for debugging.
         let mut shown = 0;
         for (i, (a, b)) in expected.iter().zip(payload.iter()).enumerate() {
             if a != b {
                 if shown < 5 {
-                    let addr = origin.wrapping_add(i as u16);
-                    let _ = write!(
-                        msg,
-                        "\n    +${i:04x} (${addr:04x}): expected ${a:02x}, got ${b:02x}"
-                    );
+                    if let Some(addr) = address_map.offset_to_addr(i) {
+                        let _ = write!(
+                            msg,
+                            "\n    +${i:04x} (${addr:04x}): expected ${a:02x}, got ${b:02x}"
+                        );
+                    } else {
+                        let _ = write!(msg, "\n    +${i:04x}: expected ${a:02x}, got ${b:02x}");
+                    }
                 }
                 shown += 1;
             }
@@ -334,9 +540,12 @@ fn compare_assembled_prg(
     VerifyResult {
         assembler,
         success: false,
+        skipped: false,
         message: msg,
         diff_count,
         total_bytes: total,
+        first_mismatch_offset,
+        first_mismatch_addr,
     }
 }
 
@@ -356,7 +565,8 @@ fn run_assembler(
     prg_file: &Path,
     work_dir: &Path,
     use_illegal_opcodes: bool,
-) -> Result<String, String> {
+    cancelled: &AtomicBool,
+) -> Result<String, AssemblerError> {
     let output = match assembler {
         Assembler::Tass64 => {
             let mut cmd = Command::new("64tass");
@@ -368,7 +578,7 @@ fn run_assembler(
                 .arg(prg_file)
                 .arg(asm_file)
                 .current_dir(work_dir);
-            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT, cancelled)
         }
         Assembler::Acme => {
             let mut cmd = Command::new("acme");
@@ -381,7 +591,7 @@ fn run_assembler(
                 .arg(prg_file)
                 .arg(asm_file)
                 .current_dir(work_dir);
-            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT, cancelled)
         }
         Assembler::Ca65 => {
             // cl65 runs both the ca65 assembler and the ld65 linker in one step.
@@ -422,7 +632,7 @@ SEGMENTS {
                     .arg("-o")
                     .arg(prg_file)
                     .current_dir(work_dir);
-                run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
+                run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT, cancelled)
             })
         }
         Assembler::Kick => {
@@ -436,7 +646,7 @@ SEGMENTS {
                 .arg("-o")
                 .arg(prg_file)
                 .current_dir(work_dir);
-            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT)
+            run_command_with_timeout(&mut cmd, ASSEMBLER_TIMEOUT, cancelled)
         }
     };
 
@@ -451,35 +661,28 @@ SEGMENTS {
                 if stderr.contains("Unable to access jarfile")
                     || stdout.contains("Unable to access jarfile")
                 {
-                    return Err(format!("{assembler} not found in PATH (skipped)"));
+                    return Err(AssemblerError::NotFound(format!(
+                        "{assembler} not found in PATH (skipped)"
+                    )));
                 }
-                Err(format!(
+                Err(AssemblerError::Failed(format!(
                     "assembler exited with {}\nstdout: {}\nstderr: {}",
                     out.status, stdout, stderr
-                ))
+                )))
             }
         }
         Err(e) => {
             if e.kind() == ErrorKind::NotFound {
-                Err(format!("{assembler} not found in PATH (skipped)"))
+                Err(AssemblerError::NotFound(format!(
+                    "{assembler} not found in PATH (skipped)"
+                )))
             } else {
-                Err(format!("failed to execute {assembler}: {e}"))
+                Err(AssemblerError::Failed(format!(
+                    "failed to execute {assembler}: {e}"
+                )))
             }
         }
     }
-}
-
-fn count_diffs(a: &[u8], b: &[u8]) -> usize {
-    let min_len = a.len().min(b.len());
-    let mut diffs = 0;
-    for i in 0..min_len {
-        if a[i] != b[i] {
-            diffs += 1;
-        }
-    }
-    // Count bytes beyond the shorter slice as differences.
-    diffs += a.len().abs_diff(b.len());
-    diffs
 }
 
 #[cfg(test)]
@@ -495,18 +698,22 @@ mod tests {
     #[test]
     fn test_compare_assembled_prg_checks_load_address_header_and_payload() {
         let origin = Addr(0x0801);
+        let map = AddressMap::new(origin);
         let payload = [0xA9, 0x00, 0x60];
 
         // 1. Valid 2-byte little-endian load address ($0801 -> 01 08) + matching payload
         let valid_prg = [0x01, 0x08, 0xA9, 0x00, 0x60];
-        let ok_res = compare_assembled_prg(origin, &payload, &valid_prg, Assembler::Tass64);
+        let ok_res = compare_assembled_prg(origin, &payload, &map, &valid_prg, Assembler::Tass64);
         assert!(ok_res.success);
+        assert!(!ok_res.skipped);
         assert_eq!(ok_res.diff_count, 0);
+        assert_eq!(ok_res.first_mismatch_offset, None);
+        assert_eq!(ok_res.first_mismatch_addr, None);
 
         // 2. Wrong load address ($1000 -> 00 10) with matching payload must fail verification
         let wrong_origin_prg = [0x00, 0x10, 0xA9, 0x00, 0x60];
         let bad_origin =
-            compare_assembled_prg(origin, &payload, &wrong_origin_prg, Assembler::Tass64);
+            compare_assembled_prg(origin, &payload, &map, &wrong_origin_prg, Assembler::Tass64);
         assert!(!bad_origin.success);
         assert!(
             bad_origin
@@ -516,9 +723,19 @@ mod tests {
             bad_origin.message
         );
 
-        // 3. Truncated PRG (< 2 bytes) must fail verification
+        // 3. Payload byte mismatch records exact first_mismatch_offset and first_mismatch_addr
+        let bad_byte_prg = [0x01, 0x08, 0xA9, 0xFF, 0x60];
+        let bad_byte =
+            compare_assembled_prg(origin, &payload, &map, &bad_byte_prg, Assembler::Tass64);
+        assert!(!bad_byte.success);
+        assert_eq!(bad_byte.diff_count, 1);
+        assert_eq!(bad_byte.first_mismatch_offset, Some(1));
+        assert_eq!(bad_byte.first_mismatch_addr, Some(Addr(0x0802)));
+
+        // 4. Truncated PRG (< 2 bytes) must fail verification
         let truncated_prg = [0x01];
-        let short_res = compare_assembled_prg(origin, &payload, &truncated_prg, Assembler::Tass64);
+        let short_res =
+            compare_assembled_prg(origin, &payload, &map, &truncated_prg, Assembler::Tass64);
         assert!(!short_res.success);
         assert!(short_res.message.contains("assembled PRG is too short"));
     }
@@ -1044,12 +1261,171 @@ mod tests {
         let mut cmd = Command::new("sleep");
         cmd.arg("10");
         let started = Instant::now();
-        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(50))
+        let never_cancelled = AtomicBool::new(false);
+        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(50), &never_cancelled)
             .expect_err("sleep 10 should time out in 50ms");
         assert_eq!(err.kind(), ErrorKind::TimedOut);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "timeout should kill child well before 10s elapsed"
         );
+    }
+
+    #[test]
+    fn test_verify_roundtrip_scoped_zero_page_variable_aliases_all_assemblers() {
+        let mut state = AppState::new();
+        state.set_origin(Addr(0x1000));
+        state.settings.preserve_long_bytes = true;
+        // Scope 1 [0..=9] ($1000..=$1009):
+        //   0..2  : LDA $FB         (A5 FB) -> src_ptr
+        //   2..5  : LDA $00FB       (AD FB 00) -> forced absolute src_ptr
+        //   5..7  : LDA ($FB),Y     (B1 FB) -> (src_ptr),y
+        //   7..9  : STA $FC         (85 FC) -> tmp
+        //   9..10 : RTS             (60)
+        // Scope 2 [10..=14] ($100A..=$100E):
+        //  10..12 : LDA $FD         (A5 FD) -> src_ptr (same alias name, different ZP addr!)
+        //  12..14 : STA $FE         (85 FE) -> tmp
+        //  14..15 : RTS             (60)
+        // Outside scopes [15..=17] ($100F..=$1011):
+        //  15..17 : LDA $FB         (A5 FB) -> global zpa_fb / global_fb
+        //  17..18 : RTS             (60)
+        state.raw_data = vec![
+            0xA5, 0xFB, 0xAD, 0xFB, 0x00, 0xB1, 0xFB, 0x85, 0xFC, 0x60, 0xA5, 0xFD, 0x85, 0xFE,
+            0x60, 0xA5, 0xFB, 0x60,
+        ];
+        state.block_types = vec![BlockType::Code; state.raw_data.len()];
+
+        let scope1_vars = BTreeMap::from([
+            (Addr(0x00FB), "src_ptr".to_string()),
+            (Addr(0x00FC), "tmp".to_string()),
+        ]);
+        let scope2_vars = BTreeMap::from([
+            (Addr(0x00FD), "src_ptr".to_string()),
+            (Addr(0x00FE), "tmp".to_string()),
+        ]);
+        state
+            .create_add_scope_command_with_vars(0, 9, &scope1_vars)
+            .expect("add scope 1")
+            .command
+            .apply(&mut state);
+        state
+            .create_add_scope_command_with_vars(10, 14, &scope2_vars)
+            .expect("add scope 2")
+            .command
+            .apply(&mut state);
+        state.perform_analysis();
+
+        let dummy_path = Path::new("scoped_zp_vars.asm");
+        for &asm in Assembler::all() {
+            let options = ExportOptions::for_assembler(&state, dummy_path, asm);
+            let bundle = render_asm_with_options(&state, dummy_path, &options);
+            if asm == Assembler::Acme {
+                assert!(
+                    !bundle.primary_content.contains("src_ptr ="),
+                    "ACME omits scopes and must not emit conflicting scoped equates:\n{}",
+                    bundle.primary_content
+                );
+            } else {
+                assert!(
+                    bundle.primary_content.contains("src_ptr = $fb"),
+                    "{asm} output missing scope 1 alias `src_ptr = $fb`:\n{}",
+                    bundle.primary_content
+                );
+                assert!(
+                    bundle.primary_content.contains("src_ptr = $fd"),
+                    "{asm} output missing scope 2 alias `src_ptr = $fd`:\n{}",
+                    bundle.primary_content
+                );
+                assert!(
+                    bundle.primary_content.contains("(src_ptr),y"),
+                    "{asm} output missing `(src_ptr),y`:\n{}",
+                    bundle.primary_content
+                );
+            }
+        }
+
+        assert_roundtrip_all_available_assemblers(&state, "scoped ZP variable aliases");
+    }
+
+    #[test]
+    fn test_compare_assembled_prg_size_mismatch_non_addressable_and_cancellation() {
+        use crate::state::{AddressRegion, RegionId, RegionKind};
+
+        let mut tmp_state = AppState::new();
+        tmp_state
+            .load_binary(Addr(0x1000), vec![0xEA; 5])
+            .expect("load 5-byte binary");
+        tmp_state
+            .create_add_region_command(AddressRegion {
+                id: RegionId(1),
+                file_start: 0,
+                file_end: 4,
+                kind: RegionKind::NonAddressable,
+                name: None,
+                pre_label: None,
+                disallow_inward: false,
+                disallow_outward: false,
+            })
+            .expect("add non-addressable region")
+            .apply(&mut tmp_state);
+        let amap = tmp_state.address_map.clone();
+
+        // 1. Shorter assembled output with matching prefix -> no bogus "N of M" (N > M) message.
+        let expected = [0xA9, 0x00, 0x60, 0xEA, 0xEA];
+        let shorter = [0x00, 0x10, 0xA9, 0x00];
+        let res_short =
+            compare_assembled_prg(Addr(0x1000), &expected, &amap, &shorter, Assembler::Tass64);
+        assert!(!res_short.success);
+        assert!(
+            res_short
+                .message
+                .contains("size mismatch: original=5 assembled=2")
+        );
+        assert!(
+            !res_short.message.contains("of 2 bytes differ"),
+            "identical prefix must not print byte-diff count: {}",
+            res_short.message
+        );
+        assert_eq!(res_short.first_mismatch_offset, Some(2));
+        // Offset 2 is NonAddressable, so first_mismatch_addr must be None (never fabricated $1002!).
+        assert_eq!(res_short.first_mismatch_addr, None);
+
+        // 2. Longer assembled output with matching prefix -> first_mismatch_offset must be None
+        //    (never point to a matching byte!).
+        let longer = [0x00, 0x10, 0xA9, 0x00, 0x60, 0xEA, 0xEA, 0xFF, 0xFF];
+        let res_long =
+            compare_assembled_prg(Addr(0x1000), &expected, &amap, &longer, Assembler::Acme);
+        assert!(!res_long.success);
+        assert_eq!(res_long.first_mismatch_offset, None);
+        assert_eq!(res_long.first_mismatch_addr, None);
+
+        // 3. Truncated PRG (< 2 bytes) inside NonAddressable offset 0 -> first_mismatch_addr is None.
+        let trunc = [0x00];
+        let res_trunc =
+            compare_assembled_prg(Addr(0x1000), &expected, &amap, &trunc, Assembler::Kick);
+        assert_eq!(res_trunc.first_mismatch_offset, Some(0));
+        assert_eq!(res_trunc.first_mismatch_addr, None);
+
+        // 4. Display uses `⊘` for skipped results, and pre-cancelled `run_verify_job_cancellable`
+        //    aborts immediately without spawning any assembler.
+        let skipped = VerifyResult {
+            assembler: Assembler::Kick,
+            success: false,
+            skipped: true,
+            message: "not found".to_string(),
+            diff_count: 0,
+            total_bytes: 5,
+            first_mismatch_offset: None,
+            first_mismatch_addr: None,
+        };
+        assert!(skipped.to_string().contains('⊘'));
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x1000), vec![0x60])
+            .expect("load 1-byte binary");
+        let job = prepare_verify_job(&state);
+        let cancelled = AtomicBool::new(true);
+        assert!(run_verify_job_cancellable(&job, &cancelled).is_none());
     }
 }

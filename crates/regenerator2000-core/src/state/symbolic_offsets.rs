@@ -976,11 +976,19 @@ impl AppState {
                 .ok_or_else(|| format!("Unknown scoped symbol '{trimmed}'"));
         }
 
-        // 3. Unqualified or local-prefixed (`_name`, `.name`, `@name`) symbol inside `current_scope`.
-        if let Some(span) = current_scope
-            && let Some((loc, addr)) = self.find_label_in_scope(trimmed, &[span])
-        {
-            return Ok((SymbolicOffsetBase::Location(loc), addr));
+        // 3. Scoped zero-page variable alias or local symbol inside `current_scope`.
+        if let Some(span) = current_scope {
+            if let Some(vars) = self.annotations.scope_vars(span.start)
+                && let Some((&zp_addr, _)) = vars
+                    .iter()
+                    .find(|(_, name)| name.eq_ignore_ascii_case(trimmed))
+            {
+                let base = self.resolve_addr_to_symbolic_base_at(site_loc, zp_addr)?;
+                return Ok((base, zp_addr));
+            }
+            if let Some((loc, addr)) = self.find_label_in_scope(trimmed, &[span]) {
+                return Ok((SymbolicOffsetBase::Location(loc), addr));
+            }
         }
 
         // 4. Region `PreLabel` storage symbols.
@@ -1545,6 +1553,12 @@ impl AppState {
             .flatten();
         let labels_for_base = sys_fallback.as_ref().unwrap_or(&self.labels);
 
+        let current_scope_vars = site_loc
+            .and_then(Location::offset)
+            .filter(|_| formatter.supports_scopes())
+            .and_then(|off| self.annotations.enclosing_scope_start(off))
+            .and_then(|start| self.annotations.scope_vars(start));
+
         symbols::format_symbolic_offset_expr(
             sym,
             &self.address_map,
@@ -1554,6 +1568,7 @@ impl AppState {
             local_map.as_ref(),
             (!scope_map.is_empty()).then_some(&scope_map),
             current_scope_name.as_deref(),
+            current_scope_vars,
             formatter.scope_resolution_separator(),
             formatter.local_label_prefix(),
             OffsetParentheses::Bare,

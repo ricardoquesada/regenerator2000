@@ -17,6 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 use ratatui_image::picker::Picker;
 use regenerator2000_core::disassembler::DisassemblyLine;
+use regenerator2000_core::exporter::VerifyResult;
 use regenerator2000_core::parser::cartridge::ImportProfile;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,6 +25,8 @@ use std::env;
 use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use crate::ui::menu::MenuState;
 pub use regenerator2000_core::state::actions::AppAction;
@@ -125,6 +128,16 @@ pub(crate) struct AuthorizedUnpackState {
     origin: Addr,
     import_profile: ImportProfile,
     entry_point: Option<Addr>,
+}
+
+/// Generation token and cancellation flag returned by [`UIState::start_verify_run`].
+#[must_use]
+#[derive(Debug, Clone)]
+pub struct VerifyRunHandle {
+    /// Monotonic generation token identifying this verification run.
+    pub generation: u64,
+    /// Cooperative cancellation flag shared with the background verification thread.
+    pub cancel: Arc<AtomicBool>,
 }
 
 /// Mutable transient TUI state wrapping [`CoreViewState`] via [`Deref`]/[`DerefMut`].
@@ -241,6 +254,13 @@ pub struct UIState {
     /// Pre-unpack state snapshot authorized when the user confirms starting an unpack on a
     /// dirty document, allowing completion only if no further edits occurred during unpacking.
     pub(crate) authorized_unpack: Option<AuthorizedUnpackState>,
+    /// Monotonic generation token incremented whenever a new roundtrip verification starts or a
+    /// new document replaces the active session so stale verification completions are ignored.
+    pub verify_generation: u64,
+    /// Results of the latest roundtrip verification run (`None` while running or not started).
+    pub verify_results: Option<Vec<VerifyResult>>,
+    /// Cooperative cancellation flag shared with any active background verification worker.
+    pub(crate) verify_cancel: Option<Arc<AtomicBool>>,
 
     /// Last terminal window title emitted via `SetTitle` to avoid redundant escape writes.
     pub last_window_title: Option<String>,
@@ -317,6 +337,9 @@ impl UIState {
             pending_unpack_entry_mode: None,
             unpack_generation: 0,
             authorized_unpack: None,
+            verify_generation: 0,
+            verify_results: None,
+            verify_cancel: None,
             last_window_title: None,
             last_disassembly_click: ClickTracker::new(),
         }
@@ -412,6 +435,26 @@ impl UIState {
         self.unpack_generation
     }
 
+    /// Advances [`Self::verify_generation`], signals cancellation to any in-flight verification
+    /// worker, clears cached verification results, and returns the new generation token.
+    pub fn bump_verify_generation(&mut self) -> u64 {
+        if let Some(cancel) = self.verify_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.verify_generation = self.verify_generation.wrapping_add(1);
+        self.verify_results = None;
+        self.verify_generation
+    }
+
+    /// Starts a new verification generation and returns a [`VerifyRunHandle`] to pass into
+    /// [`regenerator2000_core::exporter::run_verify_job_cancellable`].
+    pub fn start_verify_run(&mut self) -> VerifyRunHandle {
+        let generation = self.bump_verify_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.verify_cancel = Some(Arc::clone(&cancel));
+        VerifyRunHandle { generation, cancel }
+    }
+
     /// Records the pre-unpack document snapshot authorized for `generation`.
     pub(crate) fn authorize_unpack_for_state(&mut self, generation: u64, app_state: &AppState) {
         self.authorized_unpack = Some(AuthorizedUnpackState {
@@ -456,6 +499,7 @@ impl UIState {
     /// `loaded_data`.
     pub fn restore_session(&mut self, loaded_data: &LoadedProjectData, app_state: &AppState) {
         self.bump_unpack_generation();
+        self.bump_verify_generation();
         self.invalidate_bitmap_cache();
         self.cached_blocks_items = None;
         self.pending_unpack_entry_mode = None;

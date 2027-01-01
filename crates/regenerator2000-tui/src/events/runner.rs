@@ -123,6 +123,7 @@ pub fn run_app<B: Backend>(
             AppEvent::Mcp(req) => {
                 let prev_origin = core.state.origin();
                 let prev_len = core.state.raw_data.len();
+                let prev_undo = core.state.undo_stack.pointer();
                 let is_tool_call = req.method == "tools/call";
                 let tool_name = req
                     .params
@@ -143,6 +144,9 @@ pub fn run_app<B: Backend>(
                         );
                     if raw_data_changed {
                         ui_state.bump_unpack_generation();
+                    }
+                    if raw_data_changed || core.state.undo_stack.pointer() != prev_undo {
+                        ui_state.bump_verify_generation();
                     }
                     ui_state.sync_core_to_tui();
                     ui_state.sync_status_message();
@@ -233,6 +237,28 @@ pub fn run_app<B: Backend>(
                 handle_unpack_complete(generation, result, &mut core, &mut ui_state);
                 should_render = true;
             }
+            AppEvent::VerifyComplete {
+                generation,
+                results,
+            } => {
+                if generation == ui_state.verify_generation {
+                    let passed = results.iter().filter(|r| r.success).count();
+                    let skipped = results.iter().filter(|r| r.is_skipped()).count();
+                    let failed = results.len().saturating_sub(passed + skipped);
+                    let summary = if failed == 0 && skipped == 0 {
+                        format!("Verify Export: {passed}/{} passed", results.len())
+                    } else if failed == 0 {
+                        format!("Verify Export: {passed} passed, {skipped} skipped")
+                    } else {
+                        format!(
+                            "Verify Export: {passed} passed, {failed} failed, {skipped} skipped"
+                        )
+                    };
+                    ui_state.verify_results = Some(results);
+                    ui_state.set_status_message(summary);
+                    should_render = true;
+                }
+            }
             AppEvent::Crossterm(crossterm_event) => match crossterm_event {
                 Event::Key(key) => {
                     match handle_key_event(
@@ -286,6 +312,7 @@ pub fn run_app<B: Backend>(
         }
     }
 
+    ui_state.bump_verify_generation();
     if let Some(tx) = mcp_shutdown_tx.take() {
         let _ = tx.send(());
     }
@@ -320,6 +347,7 @@ pub fn handle_unpack_complete(
     }
     match result {
         Ok(result) => {
+            ui_state.bump_verify_generation();
             ui_state.invalidate_bitmap_cache();
             let outcome = core
                 .state

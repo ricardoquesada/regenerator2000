@@ -31,4 +31,7 @@ pub use ir::{
     ExportSidecar, HtmlAnchor, InstructionRow, LabelPlacement, MidLabel, OperandToken, XrefTarget,
     build_export_document, build_label_lookup_map, html_escape, tokenize_operand,
 };
-pub use verify::{VerifyResult, verify_all_assemblers, verify_roundtrip};
+pub use verify::{
+    VerifyJob, VerifyResult, prepare_verify_job, run_verify_job, run_verify_job_cancellable,
+    verify_all_assemblers, verify_roundtrip,
+};

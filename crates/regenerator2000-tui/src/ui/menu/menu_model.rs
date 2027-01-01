@@ -72,6 +72,7 @@ impl MenuState {
                         ),
                         MenuItem::new("Export to .html", None, Some(AppAction::ExportHtml)),
                         MenuItem::new("Export to .html as...", None, Some(AppAction::ExportHtmlAs)),
+                        MenuItem::new("Verify Export...", None, Some(AppAction::VerifyExport)),
                         MenuItem::separator(),
                         MenuItem::new(
                             "Import VICE Labels...",
@@ -209,6 +210,7 @@ impl MenuState {
                         MenuItem::new("Change Origin", None, Some(AppAction::ChangeOrigin)),
                         MenuItem::separator(),
                         MenuItem::new("Analyze", Some("Ctrl+A"), Some(AppAction::Analyze)),
+                        MenuItem::new("Decode BASIC", None, Some(AppAction::DecodeBasic)),
                         MenuItem::separator(),
                         MenuItem::new(
                             "Document Settings",

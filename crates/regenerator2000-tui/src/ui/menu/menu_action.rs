@@ -26,12 +26,14 @@ use crate::ui::dialog_search::SearchDialog;
 use crate::ui::dialog_settings::SettingsDialog;
 use crate::ui::dialog_symbolic_offset::{SymbolicOffsetDialog, SymbolicOffsetDialogParams};
 use crate::ui::dialog_unpack::UnpackDialog;
+use crate::ui::dialog_verify_export::VerifyExportDialog;
 use crate::ui::dialog_vice_connect::ViceConnectDialog;
 use crate::ui::dialog_watchpoint_address::WatchpointAddressDialog;
 use crate::ui_state::UIState;
 use ratatui::layout::Rect;
 use regenerator2000_core::Core;
 use regenerator2000_core::event::{CommentKind as DialogCommentKind, CoreEvent, DialogType};
+use regenerator2000_core::exporter;
 use regenerator2000_core::parser::cartridge::{self, ImportProfile};
 use regenerator2000_core::state::actions::AppAction;
 use regenerator2000_core::state::{AddrSpan, LabelLocality};
@@ -156,12 +158,14 @@ fn apply_core_event(
                     start_addr,
                     end_addr,
                     initial_label,
+                    initial_vars,
                 } => {
                     ui_state.active_dialog = Some(Box::new(ScopeDialog::new(
                         start_offset,
                         start_addr,
                         end_addr,
                         initial_label,
+                        initial_vars,
                     )));
                 }
                 DialogType::GoToSymbol => {
@@ -381,6 +385,9 @@ fn apply_core_event(
             ui_state.active_dialog_area = Rect::default();
         }
         CoreEvent::ViewChanged | CoreEvent::StateChanged => {
+            if matches!(event, CoreEvent::StateChanged) {
+                ui_state.bump_verify_generation();
+            }
             ui_state.core = core.view.clone();
             ui_state.sync_core_to_tui();
             ui_state.sync_status_message();
@@ -417,6 +424,21 @@ fn apply_core_event(
                     Some(&progress_cb),
                 );
                 let _ = tx.send(AppEvent::UnpackComplete { generation, result });
+            });
+        }
+        CoreEvent::VerifyExportRequested => {
+            let run = ui_state.start_verify_run();
+            ui_state.active_dialog = Some(Box::new(VerifyExportDialog::new()));
+            ui_state.active_dialog_area = Rect::default();
+            let job = exporter::prepare_verify_job(&core.state);
+            let tx = event_tx.clone();
+            thread::spawn(move || {
+                if let Some(results) = exporter::run_verify_job_cancellable(&job, &run.cancel) {
+                    let _ = tx.send(AppEvent::VerifyComplete {
+                        generation: run.generation,
+                        results,
+                    });
+                }
             });
         }
         CoreEvent::StartMcpServerRequested => {

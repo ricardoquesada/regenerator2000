@@ -913,6 +913,7 @@ fn compute_instruction_gutter(ctx: &RowRenderContext<'_>) -> (&'static str, Styl
                 | DisassemblyLineKind::PreLabel(_)
                 | DisassemblyLineKind::HeaderComment
                 | DisassemblyLineKind::Blank
+                | DisassemblyLineKind::ScopeVariable(_)
         )
         && ctx
             .app_state
@@ -932,6 +933,7 @@ fn compute_instruction_gutter(ctx: &RowRenderContext<'_>) -> (&'static str, Styl
                 | DisassemblyLineKind::Blank
                 | DisassemblyLineKind::ExternalEquate(_)
                 | DisassemblyLineKind::EnumDefinition
+                | DisassemblyLineKind::ScopeVariable(_)
         )
         && ctx
             .line
@@ -1095,13 +1097,14 @@ fn render_instruction_sub_rows(ctx: &RowRenderContext<'_>, parts: &mut Vec<Line<
         }
         DisassemblyLineKind::ExternalEquate(_)
         | DisassemblyLineKind::EnumDefinition
+        | DisassemblyLineKind::ScopeVariable(_)
         | DisassemblyLineKind::HeaderComment => {
             let style = match kind {
                 DisassemblyLineKind::ExternalEquate(_) => ctx
                     .base_style
                     .fg(ctx.ui_state.theme.label_def)
                     .add_modifier(Modifier::BOLD),
-                DisassemblyLineKind::EnumDefinition => {
+                DisassemblyLineKind::EnumDefinition | DisassemblyLineKind::ScopeVariable(_) => {
                     ctx.base_style.fg(ctx.ui_state.theme.label_def)
                 }
                 _ => ctx.base_style.fg(ctx.ui_state.theme.comment),

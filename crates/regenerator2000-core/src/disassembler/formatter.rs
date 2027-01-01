@@ -95,6 +95,8 @@ pub struct FormatContext<'ctx> {
     pub label_scope_names: Option<&'ctx ScopeNameMap>,
     /// Name of the lexical scope that encloses [`Self::address`], if any.
     pub current_scope_name: Option<&'ctx str>,
+    /// Scoped zero-page variable aliases active in the enclosing lexical scope, if any.
+    pub current_scope_vars: Option<&'ctx BTreeMap<Addr, String>>,
     /// Scope resolution separator for the target assembler (for example, `"."` or `"::"`).
     pub scope_separator: &'ctx str,
     /// Optional local label prefix for the target assembler (for example, `"_"`, `"."`, or `"@"`).
@@ -181,6 +183,7 @@ impl FormatContext<'_> {
             self.local_label_names,
             self.label_scope_names,
             self.current_scope_name,
+            self.current_scope_vars,
             self.scope_separator,
             self.local_prefix,
             OffsetParentheses::Bare,
@@ -228,6 +231,7 @@ impl FormatContext<'_> {
             self.local_label_names,
             self.label_scope_names,
             self.current_scope_name,
+            self.current_scope_vars,
             self.scope_separator,
             self.local_prefix,
             OffsetParentheses::Parenthesized,
@@ -245,6 +249,23 @@ impl FormatContext<'_> {
             return None;
         }
         let zp_addr = Addr::from(u16::from(self.operands[0]));
+
+        // Scoped ZP variable equates are emitted at the top of the enclosing scope (before
+        // any instruction in the scope), so they are never forward references unless overridden
+        // by a Tier 1 per-site symbolic offset pointing to a later internal label.
+        if self
+            .current_scope_vars
+            .is_some_and(|vars| vars.contains_key(&zp_addr))
+        {
+            return symbols::resolve_tier1_symbolic_offset_for_mode(
+                self.site_location,
+                zp_addr,
+                OffsetAddressing::ZeroPage,
+                self.annotations,
+                self.address_map,
+            )
+            .and_then(|sym| self.symbolic_offset_target_offset(sym));
+        }
 
         match &*self.target_resolution(zp_addr) {
             &ResolutionTarget::Location(Location::PreLabel(region_id)) => {
@@ -702,6 +723,7 @@ mod tests {
                     local_label_names: None,
                     label_scope_names: None,
                     current_scope_name: None,
+                    current_scope_vars: None,
                     scope_separator: fmt.scope_resolution_separator(),
                     local_prefix: fmt.local_label_prefix(),
                     enums: &empty_enums,
@@ -782,6 +804,7 @@ mod tests {
                 local_label_names: None,
                 label_scope_names: None,
                 current_scope_name: None,
+                current_scope_vars: None,
                 scope_separator: fmt.scope_resolution_separator(),
                 local_prefix: fmt.local_label_prefix(),
                 enums: &empty_enums,
@@ -828,6 +851,7 @@ mod tests {
             local_label_names: None,
             label_scope_names: None,
             current_scope_name: None,
+            current_scope_vars: None,
             scope_separator: ca65_fmt.scope_resolution_separator(),
             local_prefix: ca65_fmt.local_label_prefix(),
             enums: &empty_enums,

@@ -265,6 +265,7 @@ impl AppState {
                     | DisassemblyLineKind::PreLabel(_)
                     | DisassemblyLineKind::HeaderComment
                     | DisassemblyLineKind::EnumDefinition
+                    | DisassemblyLineKind::ScopeVariable(_)
                     | DisassemblyLineKind::Blank
             )
     }
@@ -588,6 +589,15 @@ impl AppState {
         } else {
             OffsetAddressing::Absolute
         };
+        let current_scope_vars = Disassembler::formatter(self.settings.assembler)
+            .supports_scopes()
+            .then(|| {
+                site_loc
+                    .offset()
+                    .and_then(|off| self.enclosing_scope_for_offset(off))
+                    .and_then(|span| self.annotations.scope_vars(span.start))
+            })
+            .flatten();
         let SymbolicOutcome { sym: sym_opt, .. } = resolve_target_symbolic_outcome(
             site_loc,
             None,
@@ -597,6 +607,7 @@ impl AppState {
             &self.labels,
             &self.annotations,
             &self.address_map,
+            current_scope_vars,
         );
         if let Some(sym) = sym_opt
             && let Some(base_addr) = sym.base_addr(&self.address_map)
@@ -641,6 +652,7 @@ impl AppState {
                     &self.labels,
                     &self.settings,
                     &self.annotations,
+                    None,
                     None,
                     None,
                     None,
@@ -752,6 +764,13 @@ impl AppState {
                     pinned,
                     self.raw_data.len(),
                 );
+                let current_scope_vars = Disassembler::formatter(self.settings.assembler)
+                    .supports_scopes()
+                    .then(|| {
+                        self.enclosing_scope_for_offset(word_pc)
+                            .and_then(|span| self.annotations.scope_vars(span.start))
+                    })
+                    .flatten();
                 let SymbolicOutcome { sym: sym_opt, .. } = resolve_target_symbolic_outcome(
                     site_loc,
                     None,
@@ -761,6 +780,7 @@ impl AppState {
                     &self.labels,
                     &self.annotations,
                     &self.address_map,
+                    current_scope_vars,
                 );
                 if let Some(sym) = sym_opt
                     && let Some(base_addr) = sym.base_addr(&self.address_map)
@@ -782,6 +802,13 @@ impl AppState {
                     pinned,
                     self.raw_data.len(),
                 );
+                let current_scope_vars = formatter
+                    .supports_scopes()
+                    .then(|| {
+                        self.enclosing_scope_for_offset(word_pc)
+                            .and_then(|span| self.annotations.scope_vars(span.start))
+                    })
+                    .flatten();
                 resolve_target_symbol(
                     site_loc,
                     None,
@@ -795,6 +822,7 @@ impl AppState {
                     None,
                     None,
                     None,
+                    current_scope_vars,
                     formatter.scope_resolution_separator(),
                     formatter.local_label_prefix(),
                     OffsetParentheses::Bare,
@@ -871,6 +899,15 @@ impl AppState {
                     pinned,
                     self.raw_data.len(),
                 );
+                let current_scope_vars = Disassembler::formatter(self.settings.assembler)
+                    .supports_scopes()
+                    .then(|| {
+                        first_loc
+                            .offset()
+                            .and_then(|off| self.enclosing_scope_for_offset(off))
+                            .and_then(|span| self.annotations.scope_vars(span.start))
+                    })
+                    .flatten();
                 let SymbolicOutcome { sym: sym_opt, .. } = resolve_target_symbolic_outcome(
                     first_loc,
                     Some(second_loc),
@@ -880,6 +917,7 @@ impl AppState {
                     &self.labels,
                     &self.annotations,
                     &self.address_map,
+                    current_scope_vars,
                 );
                 if let Some(sym) = sym_opt
                     && let Some(base_addr) = sym.base_addr(&self.address_map)
@@ -909,6 +947,15 @@ impl AppState {
                     pinned,
                     self.raw_data.len(),
                 );
+                let current_scope_vars = formatter
+                    .supports_scopes()
+                    .then(|| {
+                        first_loc
+                            .offset()
+                            .and_then(|off| self.enclosing_scope_for_offset(off))
+                            .and_then(|span| self.annotations.scope_vars(span.start))
+                    })
+                    .flatten();
                 let inner = resolve_target_symbol(
                     first_loc,
                     Some(second_loc),
@@ -922,6 +969,7 @@ impl AppState {
                     None,
                     None,
                     None,
+                    current_scope_vars,
                     formatter.scope_resolution_separator(),
                     formatter.local_label_prefix(),
                     OffsetParentheses::Parenthesized,

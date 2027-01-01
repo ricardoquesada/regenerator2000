@@ -45,6 +45,7 @@ pub fn disassemble_code_instruction(
         local_label_names,
         label_scope_names,
         current_scope_name,
+        current_scope_vars,
         region_id,
     } = args;
 
@@ -174,6 +175,7 @@ pub fn disassemble_code_instruction(
                     effective_loc: eff_loc_opt,
                     sym,
                     is_ambiguous_without_override: is_ambiguous,
+                    ..
                 } = resolve_target_symbolic_outcome(
                     site_loc,
                     None,
@@ -183,6 +185,7 @@ pub fn disassemble_code_instruction(
                     labels,
                     ctx.annotations,
                     ctx.address_map,
+                    current_scope_vars,
                 );
                 if is_ambiguous {
                     if !side_comment.is_empty() {
@@ -216,6 +219,7 @@ pub fn disassemble_code_instruction(
                 local_label_names,
                 label_scope_names,
                 current_scope_name,
+                current_scope_vars,
                 scope_separator: formatter.scope_resolution_separator(),
                 local_prefix: formatter.local_label_prefix(),
                 enums: ctx.enums,
@@ -597,6 +601,7 @@ pub fn disassemble_range_ctx(
     let mut lines = Vec::new();
     let mut current_scope_end_pc: Option<usize> = None;
     let mut current_scope_name: Option<String> = None;
+    let mut current_scope_vars: Option<&BTreeMap<Addr, String>> = None;
     let mut active_region: Option<&AddressRegion> = None;
     let mut needs_base_reanchor = false;
 
@@ -615,6 +620,7 @@ pub fn disassemble_range_ctx(
         let clamped_scope_end = scope_end.min(span_end.saturating_sub(1));
         if pc > scope_start && pc <= clamped_scope_end {
             current_scope_end_pc = Some(clamped_scope_end);
+            current_scope_vars = ctx.annotations.scope_vars(scope_start);
             let s_loc = Location::Offset(scope_start);
             if !has_active_address_offset(s_loc, ctx.labels, ctx.annotations, ctx.address_map) {
                 current_scope_name =
@@ -658,6 +664,7 @@ pub fn disassemble_range_ctx(
             push_scope_end(&mut lines, formatter, end_addr, active_region.map(|r| r.id));
             current_scope_end_pc = None;
             current_scope_name = None;
+            current_scope_vars = None;
         }
 
         if let Some(region) = active_region
@@ -670,6 +677,7 @@ pub fn disassemble_range_ctx(
                 push_scope_end(&mut lines, formatter, end_addr, Some(region.id));
                 current_scope_end_pc = None;
                 current_scope_name = None;
+                current_scope_vars = None;
             }
             push_region_end(
                 &mut lines,
@@ -831,6 +839,7 @@ pub fn disassemble_range_ctx(
                     formatter.format_scope_start_at(label_name_opt.as_deref(), address, region_id)
                 {
                     current_scope_name = label_name_opt;
+                    current_scope_vars = ctx.annotations.scope_vars(pc);
 
                     let line_comment = ctx
                         .annotations
@@ -860,6 +869,28 @@ pub fn disassemble_range_ctx(
                         file_offset: None,
                         region_id,
                     });
+
+                    if let Some(scope_vars) = current_scope_vars {
+                        for (&zp_addr, var_name) in scope_vars {
+                            lines.push(DisassemblyLine {
+                                address,
+                                bytes: vec![],
+                                mnemonic: formatter.format_definition(var_name, zp_addr.0, true),
+                                operand: String::new(),
+                                comment: String::new(),
+                                line_comment: None,
+                                label: None,
+                                opcode: None,
+                                show_bytes: false,
+                                target_address: None,
+                                external_label_address: None,
+                                is_collapsed: false,
+                                kind: DisassemblyLineKind::ScopeVariable(zp_addr),
+                                file_offset: None,
+                                region_id,
+                            });
+                        }
+                    }
 
                     suppress_label = true;
                     suppress_line_comment = true;
@@ -942,6 +973,7 @@ pub fn disassemble_range_ctx(
             local_label_names: all_local_names.as_ref(),
             label_scope_names: Some(&label_scope_names),
             current_scope_name: current_scope_name.as_deref(),
+            current_scope_vars,
             region_id,
         };
 

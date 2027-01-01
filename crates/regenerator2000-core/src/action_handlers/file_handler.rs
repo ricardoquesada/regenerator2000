@@ -168,6 +168,13 @@ impl DomainActionHandler for FileActionHandler {
                 request_export_dialog(ctx, ExportFormat::Html);
                 Ok(true)
             }
+            AppAction::VerifyExport => {
+                ctx.events.push(CoreEvent::VerifyExportRequested);
+                ctx.events.push(CoreEvent::StatusMessage(
+                    "Verifying roundtrip export...".to_string(),
+                ));
+                Ok(true)
+            }
             AppAction::ImportViceLabels => {
                 ctx.events
                     .push(CoreEvent::DialogRequested(DialogType::ImportViceLabels));

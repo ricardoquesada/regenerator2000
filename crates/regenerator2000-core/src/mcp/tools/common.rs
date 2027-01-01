@@ -12,6 +12,7 @@ use crate::state::{
 #[cfg(test)]
 use crate::view_state::CoreViewState;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::mem;
 
@@ -102,6 +103,63 @@ pub(crate) fn parse_optional_bool_arg(args: &Value, key: &str) -> Result<Option<
         Some(_) => Err(make_mcp_error(
             -32602,
             format!("Invalid '{key}' (expected a boolean)"),
+        )),
+    }
+}
+
+/// Parses an optional JSON object mapping zero-page addresses (`"$FB"`, `"0xFB"`, `"251"`)
+/// to scoped variable alias names (for example, `{"$FB": "src_ptr", "$FD": "dst_ptr"}`).
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) if `args[key]` is not a JSON object, any key is not a valid
+/// zero-page address (`$00..=$FF`), or any value is not a string.
+pub(crate) fn parse_optional_scope_vars_arg(
+    args: &Value,
+    key: &str,
+) -> Result<Option<BTreeMap<Addr, String>>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(map)) => {
+            let mut vars = BTreeMap::new();
+            for (raw_addr, raw_name) in map {
+                let addr_u16 = parse_address_string(raw_addr).ok_or_else(|| {
+                    make_mcp_error(
+                        -32602,
+                        format!(
+                            "Invalid zero-page address key '{raw_addr}' in '{key}' (expected $00-$FF, 0x00-0xFF, or 0-255)"
+                        ),
+                    )
+                })?;
+                if addr_u16 > 0x00FF {
+                    return Err(make_mcp_error(
+                        -32602,
+                        format!(
+                            "Scoped variable address ${addr_u16:04X} in '{key}' must be in zero page ($00-$FF)"
+                        ),
+                    ));
+                }
+                let name = raw_name.as_str().ok_or_else(|| {
+                    make_mcp_error(
+                        -32602,
+                        format!(
+                            "Invalid variable name for '{raw_addr}' in '{key}' (expected string)"
+                        ),
+                    )
+                })?;
+                let addr = Addr(addr_u16);
+                if vars.insert(addr, name.to_string()).is_some() {
+                    return Err(make_mcp_error(
+                        -32602,
+                        format!("Duplicate zero-page address ${addr_u16:02X} in '{key}'"),
+                    ));
+                }
+            }
+            Ok(Some(vars))
+        }
+        Some(_) => Err(make_mcp_error(
+            -32602,
+            format!("Invalid '{key}' (expected an object mapping zero-page addresses to names)"),
         )),
     }
 }

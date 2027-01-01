@@ -56,6 +56,7 @@ fn handle_split_byte_table(
         local_label_names,
         label_scope_names,
         current_scope_name,
+        current_scope_vars,
         region_id,
     } = args;
 
@@ -86,6 +87,7 @@ fn handle_split_byte_table(
                 local_label_names,
                 label_scope_names,
                 current_scope_name,
+                current_scope_vars,
                 region_id,
             },
         );
@@ -146,6 +148,7 @@ fn handle_split_byte_table(
                 local_label_names,
                 label_scope_names,
                 current_scope_name,
+                current_scope_vars,
                 formatter.scope_resolution_separator(),
                 formatter.local_label_prefix(),
                 OffsetParentheses::Parenthesized,
@@ -395,6 +398,7 @@ mod tests {
             local_label_names: None,
             label_scope_names: None,
             current_scope_name: None,
+            current_scope_vars: None,
             region_id: None,
         };
 

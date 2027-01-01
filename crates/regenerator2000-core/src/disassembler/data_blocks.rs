@@ -278,6 +278,7 @@ pub fn disassemble_addresses(
         local_label_names,
         label_scope_names,
         current_scope_name,
+        current_scope_vars,
         region_id,
     } = args;
 
@@ -326,6 +327,7 @@ pub fn disassemble_addresses(
                 local_label_names,
                 label_scope_names,
                 current_scope_name,
+                current_scope_vars,
                 formatter.scope_resolution_separator(),
                 formatter.local_label_prefix(),
                 OffsetParentheses::Bare,

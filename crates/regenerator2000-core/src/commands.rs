@@ -118,6 +118,15 @@ pub enum Command {
         /// Previous end byte offset of the removed scope for undo.
         old_end: usize,
     },
+    /// Sets or clears scoped zero-page variable aliases on the lexical scope starting at `start`.
+    SetScopeVars {
+        /// Inclusive start byte offset of the target scope.
+        start: usize,
+        /// Replacement zero-page variable aliases (`$00..=$FF` -> identifier).
+        new_vars: BTreeMap<Addr, String>,
+        /// Previous zero-page variable aliases for undo.
+        old_vars: BTreeMap<Addr, String>,
+    },
     /// Sets or clears a named bookmark at `location`.
     SetBookmark {
         /// Target [`Location`].
@@ -265,6 +274,13 @@ impl Command {
             }
             Command::AddScope { .. } => "Set Scope".to_string(),
             Command::RemoveScope { .. } => "Remove Scope".to_string(),
+            Command::SetScopeVars { new_vars, .. } => {
+                if new_vars.is_empty() {
+                    "Clear Scope Variables".to_string()
+                } else {
+                    "Set Scope Variables".to_string()
+                }
+            }
             Command::SetBookmark { new_name, .. } => {
                 if new_name.is_some() {
                     "Set Bookmark".to_string()
@@ -485,6 +501,15 @@ impl Command {
                 state
                     .annotations
                     .update(Location::Offset(*start), |e| e.scope = None);
+            }
+            Command::SetScopeVars {
+                start,
+                new_vars,
+                old_vars: _,
+            } => {
+                state.annotations.update(Location::Offset(*start), |e| {
+                    e.scope_vars.clone_from(new_vars)
+                });
             }
             Command::SetEnumUsage {
                 location,
@@ -710,6 +735,15 @@ impl Command {
                 state
                     .annotations
                     .update(Location::Offset(*start), |e| e.scope = Some(*old_end));
+            }
+            Command::SetScopeVars {
+                start,
+                new_vars: _,
+                old_vars,
+            } => {
+                state.annotations.update(Location::Offset(*start), |e| {
+                    e.scope_vars.clone_from(old_vars)
+                });
             }
             Command::SetEnumUsage {
                 location,

@@ -37,6 +37,7 @@ pub fn format_raw_instruction(
         local_label_names: None,
         label_scope_names: None,
         current_scope_name: None,
+        current_scope_vars: None,
         scope_separator: ".",
         local_prefix: None,
         enums: &empty_enums,

@@ -18,14 +18,15 @@ use crate::state::symbolic_offsets::SymbolicOffsetPlan;
 use crate::state::types::CommentKind;
 use crate::state::{
     AddScopeCommand, Addr, AddressMapError, AddressRegion, AppState, BlockItem, BlockType,
-    ExternalSpace, ImmediateFormat, LabelKind, LabelLocality, LabelType, Location,
-    OffsetAddressing, OffsetRadix, OffsetSpan, OperandTargetSite, RegionId, RegionKind,
-    RemoveScopeCommand, ResolutionTarget, ScopeLabelUpdate, SymbolicOffset, SymbolicOffsetBase,
-    SymbolicOffsetUpdate, TargetSpace, UpdateScopeCommand,
+    DecodeBasicCommand, ExternalSpace, ImmediateFormat, LabelKind, LabelLocality, LabelType,
+    Location, OffsetAddressing, OffsetRadix, OffsetSpan, OperandTargetSite, RegionId, RegionKind,
+    RemoveScopeCommand, ResolutionTarget, ScopeLabelUpdate, ScopeVarsUpdate, SymbolicOffset,
+    SymbolicOffsetBase, SymbolicOffsetUpdate, TargetSpace, UpdateScopeCommand,
 };
 pub use crate::state::{SymbolicOffsetSubmission, validate_symbolic_offset_submission};
 use crate::view_state::ActivePane;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::ops::Range;
 
 /// Handler for disassembly manipulation actions.
@@ -229,12 +230,19 @@ fn handle_add_scope(ctx: &mut ActionContext<'_>) {
                 .and_then(|labels| labels.first())
                 .map(|l| l.name.clone())
                 .unwrap_or_default();
+            let initial_vars = ctx
+                .state
+                .annotations
+                .scope_vars(scope_span.start)
+                .cloned()
+                .unwrap_or_default();
             ctx.events
                 .push(CoreEvent::DialogRequested(DialogType::Scope {
                     start_offset: scope_span.start,
                     start_addr,
                     end_addr,
                     initial_label,
+                    initial_vars,
                 }));
             ctx.events
                 .push(CoreEvent::StatusMessage("Edit Routine (Scope)".to_string()));
@@ -371,54 +379,33 @@ fn handle_nudge_scope_boundary(ctx: &mut ActionContext<'_>, expand: bool) {
         return;
     }
 
-    if new_end_off
-        >= ctx
-            .state
-            .address_map
-            .span_end_at(start_off, ctx.state.raw_data.len())
-        || ctx.state.address_map.offset_to_addr(new_end_off).is_none()
-    {
-        ctx.events.push(CoreEvent::StatusMessage(
-            "Cannot expand scope across Address Region boundary".to_string(),
-        ));
-        return;
+    match ctx.state.create_update_scope_command(
+        start_off,
+        start_off,
+        new_end_off,
+        &ScopeLabelUpdate::Unchanged,
+        &ScopeVarsUpdate::Unchanged,
+    ) {
+        Ok(UpdateScopeCommand {
+            command: Some(cmd_scope),
+            end_addr: new_end_addr,
+            ..
+        }) => {
+            ctx.preserve_cursor(|c| {
+                c.state.apply_command_with_analysis(cmd_scope);
+            });
+            ctx.events.push(CoreEvent::StatusMessage(format!(
+                "Scope end updated to ${:04X}",
+                new_end_addr.0
+            )));
+            ctx.events.push(CoreEvent::StateChanged);
+            ctx.events.push(CoreEvent::ViewChanged);
+        }
+        Ok(UpdateScopeCommand { command: None, .. }) => {}
+        Err(msg) => {
+            ctx.events.push(CoreEvent::StatusMessage(msg));
+        }
     }
-
-    let other_overlap = ctx
-        .state
-        .annotations
-        .scopes()
-        .iter()
-        .any(|(&s, &e)| s != start_off && !(new_end_off < s || start_off > e));
-
-    if other_overlap {
-        ctx.events.push(CoreEvent::StatusMessage(
-            "Cannot expand scope: overlaps with adjacent scope".to_string(),
-        ));
-        return;
-    }
-
-    let new_end_addr = ctx
-        .state
-        .address_map
-        .offset_to_addr(new_end_off)
-        .unwrap_or_else(|| ctx.state.address_map.physical_addr(new_end_off));
-    let cmd_scope = Command::AddScope {
-        start: start_off,
-        end: new_end_off,
-        old_end: Some(end_off),
-    };
-
-    ctx.preserve_cursor(|c| {
-        c.state.apply_command_with_analysis(cmd_scope);
-    });
-
-    ctx.events.push(CoreEvent::StatusMessage(format!(
-        "Scope end updated to ${:04X}",
-        new_end_addr.0
-    )));
-    ctx.events.push(CoreEvent::StateChanged);
-    ctx.events.push(CoreEvent::ViewChanged);
 }
 
 /// Removes the lexical scope that contains the current cursor line or offset.
@@ -453,18 +440,83 @@ fn handle_remove_scope(ctx: &mut ActionContext<'_>) {
     ctx.events.push(CoreEvent::ViewChanged);
 }
 
-/// Validates and atomically applies bounds and start-label updates to an existing scope.
+/// Decodes a tokenized Commodore BASIC program starting at the cursor or active visual selection.
+fn handle_decode_basic(ctx: &mut ActionContext<'_>) {
+    let (start_offset, end_limit) = if let Some(sel_start_idx) = ctx.view.selection_start {
+        let min_idx = sel_start_idx.min(ctx.view.cursor_index);
+        let max_idx = sel_start_idx.max(ctx.view.cursor_index);
+        let Some(range) = ctx
+            .state
+            .disassembly
+            .get(min_idx..=max_idx)
+            .and_then(|slice| slice_byte_offset_range(ctx.state, slice))
+        else {
+            ctx.events.push(CoreEvent::StatusMessage(
+                "Selection contains no binary bytes to decode as BASIC".to_string(),
+            ));
+            return;
+        };
+        (range.start, Some(range.end))
+    } else {
+        let Some(range) = ctx
+            .state
+            .disassembly
+            .get(ctx.view.cursor_index)
+            .and_then(|line| line_byte_offset_range(ctx.state, line))
+        else {
+            ctx.events.push(CoreEvent::StatusMessage(
+                "Cursor must be on a binary line to decode BASIC".to_string(),
+            ));
+            return;
+        };
+        (range.start, None)
+    };
+
+    match ctx
+        .state
+        .create_decode_basic_command(start_offset, end_limit)
+    {
+        Ok(DecodeBasicCommand {
+            command,
+            program,
+            disassembled_sys,
+        }) => {
+            ctx.preserve_cursor(|c| {
+                c.view.clear_all_selections();
+                c.state.apply_command_with_analysis(command);
+            });
+            let line_count = program.lines.len();
+            let unit = if line_count == 1 { "line" } else { "lines" };
+            let mut msg = format!("Decoded {line_count} {} {unit}", program.dialect);
+            if let Some(sys_addr) = disassembled_sys {
+                let _ = write!(msg, ", disassembled SYS ${:04X}", sys_addr.0);
+            }
+            ctx.events.push(CoreEvent::StatusMessage(msg));
+            ctx.events.push(CoreEvent::StateChanged);
+            ctx.events.push(CoreEvent::ViewChanged);
+        }
+        Err(msg) => {
+            ctx.events.push(CoreEvent::StatusMessage(msg));
+        }
+    }
+}
+
+/// Validates and atomically applies bounds, start-label, and scoped ZP variable updates to an existing scope.
 fn handle_update_scope(
     ctx: &mut ActionContext<'_>,
     old_start: usize,
     new_start: usize,
     new_end: usize,
     label_update: &ScopeLabelUpdate,
+    vars_update: &ScopeVarsUpdate,
 ) {
-    match ctx
-        .state
-        .create_update_scope_command(old_start, new_start, new_end, label_update)
-    {
+    match ctx.state.create_update_scope_command(
+        old_start,
+        new_start,
+        new_end,
+        label_update,
+        vars_update,
+    ) {
         Ok(UpdateScopeCommand {
             command: Some(cmd),
             start_addr,
@@ -627,7 +679,10 @@ fn handle_set_label(ctx: &mut ActionContext<'_>) {
     }
     if matches!(
         line.kind,
-        DisassemblyLineKind::RegionEnd(_) | DisassemblyLineKind::HeaderComment
+        DisassemblyLineKind::RegionEnd(_)
+            | DisassemblyLineKind::HeaderComment
+            | DisassemblyLineKind::ScopeVariable(_)
+            | DisassemblyLineKind::EnumDefinition
     ) {
         return;
     }
@@ -2088,6 +2143,10 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 ctx.events.push(CoreEvent::ViewChanged);
                 Ok(true)
             }
+            AppAction::DecodeBasic => {
+                handle_decode_basic(ctx);
+                Ok(true)
+            }
             AppAction::Undo => {
                 let mut msg = String::new();
                 ctx.preserve_cursor(|c| {
@@ -2204,8 +2263,16 @@ impl DomainActionHandler for DisassemblyActionHandler {
                 new_start,
                 new_end,
                 label_update,
+                vars_update,
             } => {
-                handle_update_scope(ctx, *old_start, *new_start, *new_end, label_update);
+                handle_update_scope(
+                    ctx,
+                    *old_start,
+                    *new_start,
+                    *new_end,
+                    label_update,
+                    vars_update,
+                );
                 Ok(true)
             }
             AppAction::NudgeScopeBoundary { expand } => {
@@ -5061,7 +5128,7 @@ mod tests {
         );
         assert!(events.iter().any(|e| matches!(
             e,
-            CoreEvent::StatusMessage(msg) if msg.contains("Region boundary")
+            CoreEvent::StatusMessage(msg) if msg.contains("Address Region boundaries")
         )));
     }
 
@@ -5355,7 +5422,8 @@ mod tests {
                     start_addr: Addr(0x0335),
                     end_addr: Addr(0x0336),
                     initial_label,
-                }) if initial_label == "scope_0335"
+                    initial_vars,
+                }) if initial_label == "scope_0335" && initial_vars.is_empty()
             )),
             "expected DialogType::Scope inside R1, got: {events:?}"
         );
@@ -5392,6 +5460,7 @@ mod tests {
             new_start: 2,
             new_end: 5,
             label_update: ScopeLabelUpdate::Set(Some("drive_irq".to_string())),
+            vars_update: ScopeVarsUpdate::Unchanged,
         });
         assert!(
             update_events
@@ -5414,6 +5483,7 @@ mod tests {
             new_start: 3,
             new_end: 4,
             label_update: ScopeLabelUpdate::Unchanged,
+            vars_update: ScopeVarsUpdate::Unchanged,
         });
         assert!(
             noop_events

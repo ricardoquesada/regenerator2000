@@ -65,6 +65,8 @@ pub struct HandleArgs<'ctx> {
     pub label_scope_names: Option<&'ctx ScopeNameMap>,
     /// Name of the lexical scope that encloses `address`, if any.
     pub current_scope_name: Option<&'ctx str>,
+    /// Scoped zero-page variable aliases active in the enclosing lexical scope, if any.
+    pub current_scope_vars: Option<&'ctx BTreeMap<Addr, String>>,
     /// Enclosing [`RegionId`] when `pc` lies inside an explicit
     /// [`AddressRegion`](crate::state::AddressRegion).
     pub region_id: Option<RegionId>,

@@ -113,6 +113,9 @@ pub fn render_asm_document(doc: &ExportDocument, path: &Path) -> ExportBundle {
                 // Emit enum lines at column 0 to preserve formatter-specific indentation.
                 let _ = writeln!(output, "{text}");
             }
+            ExportRow::ScopeVariable { definition, .. } => {
+                let _ = writeln!(output, "{definition}");
+            }
             ExportRow::Origin { directive, .. } => {
                 let _ = writeln!(output, "{directive}");
             }

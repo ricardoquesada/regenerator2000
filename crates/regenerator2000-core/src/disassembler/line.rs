@@ -55,6 +55,8 @@ pub enum DisassemblyLineKind {
     EnumDefinition,
     /// Unindented lexical scope delimiter (`{` or `}` in `KickAssembler`).
     ScopeDelimiter,
+    /// Scoped zero-page variable equate emitted at the top of a lexical scope (for example, `src_ptr = $fb`).
+    ScopeVariable(Addr),
     /// Full-line comment or assembler header directive stored inside `mnemonic`.
     HeaderComment,
     /// Opening pseudo-PC directive for an explicit [`AddressRegion`](crate::state::AddressRegion).

@@ -52,6 +52,10 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
                             .physical_addr(r.file_end.saturating_sub(1))
                     })
                 }
+                DisassemblyLineKind::ScopeVariable(_) => ctx
+                    .state
+                    .scope_for_disassembly_index(ctx.view.cursor_index)
+                    .map(|start| ctx.state.address_map.physical_addr(start)),
                 DisassemblyLineKind::HeaderComment | DisassemblyLineKind::ExternalEquate(_) => None,
                 _ => Some(line.address),
             }
@@ -119,6 +123,10 @@ fn sync_pane_cursor_to_disassembly(ctx: &mut ActionContext<'_>) {
                                 .block_index_for_offset(r.file_end.saturating_sub(1))
                         })
                     }
+                    DisassemblyLineKind::ScopeVariable(_) => ctx
+                        .state
+                        .scope_for_disassembly_index(ctx.view.cursor_index)
+                        .and_then(|start| ctx.state.block_index_for_offset(start)),
                     _ => ctx.state.block_index_for_address(line.address),
                 }
             };
@@ -435,6 +443,9 @@ fn handle_jump_unexplored(ctx: &mut ActionContext<'_>, forward: bool) {
                     .region_id
                     .and_then(|rid| ctx.state.address_map.region_by_id(rid))
                     .map_or(Some(0), |r| Some(r.file_start)),
+                DisassemblyLineKind::ScopeVariable(_) => {
+                    ctx.state.scope_for_disassembly_index(ctx.view.cursor_index)
+                }
                 DisassemblyLineKind::ExternalEquate(_) => Some(0),
                 _ => Some(line.address.offset_from(ctx.state.origin())),
             })

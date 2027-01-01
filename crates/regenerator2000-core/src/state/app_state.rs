@@ -5,7 +5,7 @@
 //! suggestion, label checking, and [`Command::Batch`] undo history.
 
 use super::address_map::{
-    AddressMap, AddressRegion, ExternalSpace, Location, RegionKind, TargetSpace,
+    AddressMap, AddressRegion, ExternalSpace, Location, RegionKind, ResolutionTarget, TargetSpace,
 };
 use super::annotations::AnnotationManager;
 use super::project::Label;
@@ -22,6 +22,7 @@ use crate::config::SystemConfig;
 use crate::disassembler::formatter::Formatter;
 use crate::disassembler::{Disassembler, DisassemblyLine, DisassemblyLineKind};
 use crate::navigation;
+use crate::parser::basic::{BasicDialect, DecodedBasicProgram, decode_basic_program};
 use crate::parser::cartridge::{self, HARDWARE_NMI_ADDR, ImportProfile};
 use crate::utils;
 use crate::vice::{ViceClient, ViceConnectionId, ViceState};
@@ -216,6 +217,130 @@ pub enum ScopeLabelUpdate {
     Set(Option<String>),
 }
 
+/// Requested scoped zero-page variable alias update when editing an existing lexical scope.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ScopeVarsUpdate {
+    /// Leave existing scoped zero-page variable aliases unchanged.
+    #[default]
+    Unchanged,
+    /// Replace scoped zero-page variable aliases with the given map (empty clears all).
+    Set(BTreeMap<Addr, String>),
+}
+
+/// Returns `true` when `ident` is a valid assembler identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+#[must_use]
+pub(crate) fn is_valid_assembler_ident(ident: &str) -> bool {
+    let mut chars = ident.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Returns `true` when `ident` is valid as a scoped zero-page variable alias.
+///
+/// In addition to [`is_valid_assembler_ident`], rejects 6502 register names (`a`, `x`, `y`)
+/// so instructions like `ASL $FB` cannot be misassembled as accumulator `ASL A`.
+#[must_use]
+pub(crate) fn is_valid_scope_var_name(ident: &str) -> bool {
+    is_valid_assembler_ident(ident)
+        && !matches!(ident.to_ascii_lowercase().as_str(), "a" | "x" | "y")
+}
+
+/// Parses a comma- or semicolon-separated list of scoped zero-page variable aliases
+/// (for example, `"$FB=src_ptr, $FD=dst_ptr"`).
+///
+/// Accepts `$XX`, `0xXX`, or bare hexadecimal zero-page addresses (`$00..=$FF`).
+///
+/// # Examples
+///
+/// ```
+/// use regenerator2000_core::state::{Addr, parse_scope_vars_input};
+///
+/// let vars = parse_scope_vars_input("$FB=src_ptr, $FD=dst_ptr").expect("valid ZP vars");
+/// assert_eq!(vars.get(&Addr(0x00FB)).map(String::as_str), Some("src_ptr"));
+/// assert_eq!(vars.get(&Addr(0x00FD)).map(String::as_str), Some("dst_ptr"));
+/// ```
+///
+/// # Errors
+///
+/// Returns an error message when any entry is malformed, specifies an address above `$FF`,
+/// uses an invalid or reserved register identifier, or repeats an address or alias name.
+pub fn parse_scope_vars_input(input: &str) -> Result<BTreeMap<Addr, String>, String> {
+    let mut vars = BTreeMap::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for raw_item in input.split([',', ';']) {
+        let item = raw_item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((raw_addr, raw_name)) = item.split_once('=') else {
+            return Err(format!(
+                "Invalid variable entry '{item}' (expected format like $FB=src_ptr)"
+            ));
+        };
+        if raw_name.contains('=') {
+            return Err(format!(
+                "Invalid variable entry '{item}' (multiple '=' signs)"
+            ));
+        }
+
+        let addr_str = raw_addr.trim();
+        let hex = addr_str
+            .strip_prefix('$')
+            .or_else(|| addr_str.strip_prefix("0x"))
+            .or_else(|| addr_str.strip_prefix("0X"))
+            .unwrap_or(addr_str);
+        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "Invalid zero-page address '{addr_str}' (expected hex $00-$FF)"
+            ));
+        }
+        let value = u16::from_str_radix(hex, 16).map_err(|_| {
+            format!("Invalid zero-page address '{addr_str}' (expected hex $00-$FF)")
+        })?;
+        if value > 0x00FF {
+            return Err(format!(
+                "Scoped variable address ${value:04X} must be in zero page ($00-$FF)"
+            ));
+        }
+
+        let name = raw_name.trim();
+        if !is_valid_scope_var_name(name) {
+            return Err(format!(
+                "Invalid variable name '{name}' (must be a valid identifier and not a 6502 register 'a'/'x'/'y')"
+            ));
+        }
+
+        let addr = Addr(value);
+        if vars.contains_key(&addr) {
+            return Err(format!(
+                "Duplicate zero-page address ${value:02X} in scope variables"
+            ));
+        }
+        let lower = name.to_ascii_lowercase();
+        if !seen_names.insert(lower) {
+            return Err(format!(
+                "Duplicate variable name '{name}' in scope variables"
+            ));
+        }
+
+        vars.insert(addr, name.to_string());
+    }
+
+    Ok(vars)
+}
+
+/// Formats scoped zero-page variable aliases canonically as `"$FB=src_ptr, $FD=dst_ptr"`.
+#[must_use]
+pub fn format_scope_vars(vars: &BTreeMap<Addr, String>) -> String {
+    vars.iter()
+        .map(|(addr, name)| format!("${:02X}={name}", addr.0))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Undoable command and validated runtime address span returned by [`AppState::create_update_scope_command`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
@@ -226,6 +351,19 @@ pub struct UpdateScopeCommand {
     pub start_addr: Addr,
     /// Resolved runtime end [`Addr`] of the scope.
     pub end_addr: Addr,
+}
+
+/// Undoable command and decoded metadata returned by [`AppState::create_decode_basic_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct DecodeBasicCommand {
+    /// Atomic undoable command marking BASIC pointers, line numbers, token bytes, side comments,
+    /// and any newly discovered `SYS` machine-code target.
+    pub command: Command,
+    /// Decoded Commodore BASIC program details.
+    pub program: DecodedBasicProgram,
+    /// Machine-code entry point automatically marked as [`BlockType::Code`], if any.
+    pub disassembled_sys: Option<Addr>,
 }
 
 /// Undoable command and resolved runtime start address returned by [`AppState::create_remove_scope_command`].
@@ -614,20 +752,144 @@ impl AppState {
         count
     }
 
-    /// Validates and builds an undoable [`Command`] creating a lexical scope over `start_off..=end_off`.
+    /// Validates scoped zero-page variable aliases for a lexical scope spanning `start..=end`.
     ///
-    /// Automatically creates a `scope_XXXX` label using the runtime address at `start_off` when no
-    /// label is already attached there.
+    /// Rejects addresses above `$00FF`, invalid or reserved register identifier names, duplicate
+    /// names within the scope, and collisions with any local label inside `start..=end` (including
+    /// `64tass` `_`-prefixed local forms) or any outer global/external/system label, region
+    /// `pre_label`, or enum name that would otherwise be shadowed inside the lexical block.
     ///
     /// # Errors
     ///
-    /// Returns an error string when the range is inverted, out of bounds, inside a
-    /// `NonAddressable` region, crosses a region boundary, overlaps an existing scope, or fails
-    /// default label creation.
+    /// Returns a descriptive error string when validation fails.
+    pub fn validate_scope_vars(
+        &self,
+        start: usize,
+        end: usize,
+        start_label_override: Option<Option<&str>>,
+        vars: &BTreeMap<Addr, String>,
+    ) -> Result<BTreeMap<Addr, String>, String> {
+        let mut normalized = BTreeMap::new();
+        let mut seen_names: HashSet<String> = HashSet::new();
+
+        for (&addr, raw_name) in vars {
+            if addr.0 > 0x00FF {
+                return Err(format!(
+                    "Scoped variable address ${:04X} must be in zero page ($00-$FF)",
+                    addr.0
+                ));
+            }
+            let name = raw_name.trim();
+            if !is_valid_scope_var_name(name) {
+                return Err(format!(
+                    "Invalid variable name '{raw_name}' (must be a valid identifier and not a 6502 register 'a'/'x'/'y')"
+                ));
+            }
+            let lower = name.to_ascii_lowercase();
+            if !seen_names.insert(lower) {
+                return Err(format!(
+                    "Duplicate variable name '{name}' in scope variables"
+                ));
+            }
+
+            // Check collision with explicit start-label override first.
+            if let Some(Some(override_name)) = start_label_override {
+                let trimmed_override = override_name.trim();
+                if !trimmed_override.is_empty() && trimmed_override.eq_ignore_ascii_case(name) {
+                    return Err(format!(
+                        "Variable '{name}' collides with scope label '{trimmed_override}'"
+                    ));
+                }
+            }
+
+            // Check collisions against all global/external/system/auto labels anywhere in the
+            // document (which a lexical equate would silently shadow), plus local labels inside
+            // `start..=end` (including 64tass's `_`-prefixed emission).
+            for (&loc, lbls) in &self.labels {
+                if loc == Location::Offset(start) && start_label_override.is_some() {
+                    continue;
+                }
+                let in_scope = matches!(loc, Location::Offset(off) if (start..=end).contains(&off));
+                for l in lbls {
+                    let is_local = l.label_type == LabelType::LocalUserDefined;
+                    if is_local && !in_scope {
+                        continue;
+                    }
+                    let collides = l.name.eq_ignore_ascii_case(name)
+                        || (is_local
+                            && name
+                                .strip_prefix('_')
+                                .is_some_and(|stripped| stripped.eq_ignore_ascii_case(&l.name)));
+                    if collides {
+                        return Err(format!(
+                            "Variable '{name}' collides with label '{}'",
+                            l.name
+                        ));
+                    }
+                }
+            }
+
+            // Check collisions against predefined system labels (e.g. `CHROUT`, `IRQ`).
+            for lbls in self.system_labels.values() {
+                if let Some(conflict) = lbls.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+                    return Err(format!(
+                        "Variable '{name}' collides with system label '{}'",
+                        conflict.name
+                    ));
+                }
+            }
+
+            // Check collisions against region `pre_label`s.
+            for region in self.address_map.regions() {
+                if let Some(pre) = self.effective_pre_label(region.id)
+                    && pre.eq_ignore_ascii_case(name)
+                {
+                    return Err(format!(
+                        "Variable '{name}' collides with region pre-label '{pre}'"
+                    ));
+                }
+            }
+
+            // Check collisions against enum names.
+            if let Some(enum_name) = self.enums.keys().find(|k| k.eq_ignore_ascii_case(name)) {
+                return Err(format!(
+                    "Variable '{name}' collides with enum '{enum_name}'"
+                ));
+            }
+
+            normalized.insert(addr, name.to_string());
+        }
+
+        Ok(normalized)
+    }
+
+    /// Validates and builds an undoable command creating a lexical scope covering `start_off..=end_off`
+    /// with no initial zero-page variable aliases.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the range is invalid, overlaps an existing scope, crosses a
+    /// region boundary, or fails label validation.
     pub fn create_add_scope_command(
         &self,
         start_off: usize,
         end_off: usize,
+    ) -> Result<AddScopeCommand, String> {
+        self.create_add_scope_command_with_vars(start_off, end_off, &BTreeMap::new())
+    }
+
+    /// Validates and builds an undoable command creating a lexical scope covering `start_off..=end_off`
+    /// with optional scoped zero-page variable aliases (`vars`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the range is invalid, overlaps an existing scope, crosses a
+    /// region boundary, or fails label or variable validation.
+    pub fn create_add_scope_command_with_vars(
+        &self,
+        start_off: usize,
+        end_off: usize,
+        vars: &BTreeMap<Addr, String>,
     ) -> Result<AddScopeCommand, String> {
         if start_off > end_off || end_off >= self.raw_data.len() {
             return Err("Scope offset range is invalid or exceeds binary length".to_string());
@@ -653,8 +915,19 @@ impl AppState {
         let start_loc = Location::Offset(start_off);
         let mut commands = Vec::new();
         let has_label = self.labels.get(&start_loc).is_some_and(|v| !v.is_empty());
-        if !has_label {
-            let default_name = self.default_scope_label_name(start_off, start_addr);
+        let generated_default = if has_label {
+            None
+        } else {
+            Some(self.default_scope_label_name(start_off, start_addr))
+        };
+        let validated_vars = self.validate_scope_vars(
+            start_off,
+            end_off,
+            generated_default.as_deref().map(Some),
+            vars,
+        )?;
+
+        if let Some(default_name) = generated_default {
             let cmd_label = self.create_set_user_label_command_at(
                 start_loc,
                 &default_name,
@@ -669,6 +942,13 @@ impl AppState {
             end: end_off,
             old_end,
         });
+        if !validated_vars.is_empty() {
+            commands.push(Command::SetScopeVars {
+                start: start_off,
+                new_vars: validated_vars,
+                old_vars: BTreeMap::new(),
+            });
+        }
 
         let command = if commands.len() == 1 {
             commands.remove(0)
@@ -741,20 +1021,21 @@ impl AppState {
         Err(format!("Address ${:04X} is outside Base Space", addr.0))
     }
 
-    /// Validates and builds an atomic undoable command updating the bounds and/or start label
-    /// of the lexical scope currently starting at `old_start`.
+    /// Validates and builds an atomic undoable command updating the bounds, start label, and/or
+    /// scoped zero-page variable aliases of the lexical scope currently starting at `old_start`.
     ///
     /// # Errors
     ///
     /// Returns an error string when `old_start` is not an active scope, the new offset range is
     /// inverted or out of bounds, the new span crosses an [`AddressRegion`] boundary or enters a
-    /// `NonAddressable` region, overlaps another scope, or fails label validation.
+    /// `NonAddressable` region, overlaps another scope, or fails label or variable validation.
     pub fn create_update_scope_command(
         &self,
         old_start: usize,
         new_start: usize,
         new_end: usize,
         label_update: &ScopeLabelUpdate,
+        vars_update: &ScopeVarsUpdate,
     ) -> Result<UpdateScopeCommand, String> {
         let Some(&old_end) = self.annotations.scopes().get(&old_start) else {
             return Err("Scope no longer exists".to_string());
@@ -783,14 +1064,70 @@ impl AppState {
             return Err("Updated scope overlaps with an existing scope".to_string());
         }
 
+        let new_start_loc = Location::Offset(new_start);
+        let start_label_override_owned: Option<Option<String>> = match label_update {
+            ScopeLabelUpdate::Unchanged => {
+                if new_start != old_start
+                    && self.labels.get(&new_start_loc).is_none_or(Vec::is_empty)
+                {
+                    Some(Some(self.default_scope_label_name(new_start, start_addr)))
+                } else {
+                    None
+                }
+            }
+            ScopeLabelUpdate::Set(opt) => Some(
+                opt.as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            ),
+        };
+        let start_label_override = start_label_override_owned
+            .as_ref()
+            .map(|opt| opt.as_deref());
+
+        let old_vars = self
+            .annotations
+            .scope_vars(old_start)
+            .cloned()
+            .unwrap_or_default();
+        let target_vars = match vars_update {
+            ScopeVarsUpdate::Unchanged => {
+                if old_vars.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    self.validate_scope_vars(new_start, new_end, start_label_override, &old_vars)?
+                }
+            }
+            ScopeVarsUpdate::Set(vars) => {
+                self.validate_scope_vars(new_start, new_end, start_label_override, vars)?
+            }
+        };
+
         let mut commands = Vec::new();
-        if new_start == old_start && new_end != old_end {
-            commands.push(Command::AddScope {
-                start: old_start,
-                end: new_end,
-                old_end: Some(old_end),
-            });
-        } else if new_start != old_start {
+        if new_start == old_start {
+            if new_end != old_end {
+                commands.push(Command::AddScope {
+                    start: old_start,
+                    end: new_end,
+                    old_end: Some(old_end),
+                });
+            }
+            if target_vars != old_vars {
+                commands.push(Command::SetScopeVars {
+                    start: old_start,
+                    new_vars: target_vars,
+                    old_vars,
+                });
+            }
+        } else {
+            if !old_vars.is_empty() {
+                commands.push(Command::SetScopeVars {
+                    start: old_start,
+                    new_vars: BTreeMap::new(),
+                    old_vars,
+                });
+            }
             commands.push(Command::RemoveScope {
                 start: old_start,
                 old_end,
@@ -800,9 +1137,15 @@ impl AppState {
                 end: new_end,
                 old_end: None,
             });
+            if !target_vars.is_empty() {
+                commands.push(Command::SetScopeVars {
+                    start: new_start,
+                    new_vars: target_vars,
+                    old_vars: BTreeMap::new(),
+                });
+            }
         }
 
-        let new_start_loc = Location::Offset(new_start);
         match label_update {
             ScopeLabelUpdate::Unchanged => {
                 if new_start != old_start
@@ -854,9 +1197,10 @@ impl AppState {
         })
     }
 
-    /// Validates and builds an undoable [`Command::RemoveScope`] for the lexical scope containing `offset`.
+    /// Validates and builds an undoable command removing the lexical scope containing `offset`.
     ///
-    /// Preserves any existing label at the scope's start offset, matching TUI removal semantics.
+    /// Preserves any existing label at the scope's start offset, matching TUI removal semantics,
+    /// and preserves any scoped zero-page variable aliases across undo/redo.
     ///
     /// # Errors
     ///
@@ -873,13 +1217,205 @@ impl AppState {
             .address_map
             .offset_to_addr(span.end)
             .unwrap_or_else(|| self.address_map.physical_addr(span.end));
-        Ok(RemoveScopeCommand {
-            command: Command::RemoveScope {
+        let old_vars = self
+            .annotations
+            .scope_vars(span.start)
+            .cloned()
+            .unwrap_or_default();
+        let command = if old_vars.is_empty() {
+            Command::RemoveScope {
                 start: span.start,
                 old_end: span.end,
-            },
+            }
+        } else {
+            Command::Batch(vec![
+                Command::SetScopeVars {
+                    start: span.start,
+                    new_vars: BTreeMap::new(),
+                    old_vars,
+                },
+                Command::RemoveScope {
+                    start: span.start,
+                    old_end: span.end,
+                },
+            ])
+        };
+        Ok(RemoveScopeCommand {
+            command,
             start_addr,
             end_addr,
+        })
+    }
+
+    /// Builds the block-type and side-comment [`Command`]s for a decoded [`DecodedBasicProgram`]
+    /// (next-line pointers as [`BlockType::Address`], line numbers as [`BlockType::DataWord`],
+    /// bodies as [`BlockType::DataByte`], detokenized line comments, and optional `$0000`
+    /// terminator).
+    #[must_use]
+    pub(crate) fn build_basic_program_commands(
+        &self,
+        program: &DecodedBasicProgram,
+    ) -> Vec<Command> {
+        let mut commands = Vec::new();
+
+        for line in &program.lines {
+            let ptr_range = line.offset..line.offset + 2;
+            commands.push(Command::SetBlockType {
+                old_types: self.block_types[ptr_range.clone()].to_vec(),
+                range: ptr_range,
+                new_type: BlockType::Address,
+            });
+            let num_range = line.offset + 2..line.offset + 4;
+            commands.push(Command::SetBlockType {
+                old_types: self.block_types[num_range.clone()].to_vec(),
+                range: num_range,
+                new_type: BlockType::DataWord,
+            });
+            let body_range = line.offset + 4..line.end_offset;
+            if !body_range.is_empty() {
+                commands.push(Command::SetBlockType {
+                    old_types: self.block_types[body_range.clone()].to_vec(),
+                    range: body_range,
+                    new_type: BlockType::DataByte,
+                });
+            }
+            let loc = Location::Offset(line.offset);
+            let old_comment = self
+                .annotations
+                .get(loc)
+                .and_then(|e| e.user_side_comment.clone());
+            commands.push(Command::SetUserSideComment {
+                location: loc,
+                new_comment: Some(line.text.clone()),
+                old_comment,
+            });
+        }
+
+        if let Some(term_off) = program.terminator_offset {
+            let term_range = term_off..term_off + 2;
+            commands.push(Command::SetBlockType {
+                old_types: self.block_types[term_range.clone()].to_vec(),
+                range: term_range,
+                new_type: BlockType::DataWord,
+            });
+            let loc = Location::Offset(term_off);
+            let old_comment = self
+                .annotations
+                .get(loc)
+                .and_then(|e| e.user_side_comment.clone());
+            if old_comment.is_none() {
+                commands.push(Command::SetUserSideComment {
+                    location: loc,
+                    new_comment: Some("End of BASIC".to_string()),
+                    old_comment: None,
+                });
+            }
+        }
+
+        commands
+    }
+
+    /// Decodes a tokenized Commodore BASIC program starting at `start_offset` (optionally bounded
+    /// by exclusive `end_offset_limit`) and returns an atomic undoable [`DecodeBasicCommand`].
+    ///
+    /// For each decoded BASIC line:
+    /// - Bytes `0..2` (next-line pointer) -> [`BlockType::Address`]
+    /// - Bytes `2..4` (line number) -> [`BlockType::DataWord`]
+    /// - Bytes `4..end` (tokens + `$00` EOL) -> [`BlockType::DataByte`]
+    /// - Side comment at byte `0` -> detokenized BASIC line text (e.g., `"10 SYS 2061"`)
+    ///
+    /// Also marks any `$00 $00` end-of-BASIC terminator as [`BlockType::DataWord`], and runs
+    /// flow disassembly on any unmarked in-binary `SYS` target addresses (without overwriting
+    /// pre-existing classified blocks or the decoded BASIC span).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the active system does not support Commodore BASIC, when
+    /// `start_offset` is out of bounds or non-addressable, or when no valid BASIC lines can be
+    /// decoded.
+    pub fn create_decode_basic_command(
+        &self,
+        start_offset: usize,
+        end_offset_limit: Option<usize>,
+    ) -> Result<DecodeBasicCommand, String> {
+        let Some(dialect) = BasicDialect::for_system(&self.settings.system) else {
+            return Err(format!(
+                "{} does not use Commodore BASIC",
+                self.settings.system
+            ));
+        };
+        let data_len = self.raw_data.len().min(self.block_types.len());
+        if start_offset >= data_len {
+            return Err("BASIC start offset is out of bounds".to_string());
+        }
+        let Some(start_addr) = self.address_map.offset_to_addr(start_offset) else {
+            return Err("Cannot decode BASIC inside a non-addressable region".to_string());
+        };
+        let span_end = self.address_map.span_end_at(start_offset, data_len);
+        let limit = end_offset_limit.map_or(span_end, |lim| lim.min(span_end));
+
+        let program =
+            decode_basic_program(&self.raw_data, start_addr, start_offset, limit, dialect)?;
+        let mut commands = self.build_basic_program_commands(&program);
+
+        // Disassemble any unmarked in-binary `SYS` machine-code targets across all decoded lines
+        // (skipping ROM targets outside the loaded binary, such as `$A7AE`, and preserving all
+        // previously classified non-`Undefined` blocks and the decoded BASIC span itself).
+        let mut disassembled_sys = None;
+        let mut marked_offsets = vec![false; data_len];
+        for line in &program.lines {
+            for &sys_addr in &line.sys_targets {
+                let ResolutionTarget::Location(Location::Offset(sys_off)) = self
+                    .address_map
+                    .resolve_target(Some(line.offset), sys_addr, None, data_len)
+                else {
+                    continue;
+                };
+                if (program.start_offset..program.end_offset).contains(&sys_off)
+                    || self.block_types.get(sys_off) != Some(&BlockType::Undefined)
+                    || marked_offsets[sys_off]
+                {
+                    continue;
+                }
+                let code_ranges = analyzer::flow_analyze_from_offset(self, sys_off);
+                let mut added_code = false;
+                for range in code_ranges {
+                    let clamped_end = range.end.min(data_len);
+                    let mut idx = range.start;
+                    while idx < clamped_end {
+                        let eligible = |off: usize| {
+                            !(program.start_offset..program.end_offset).contains(&off)
+                                && self.block_types[off] == BlockType::Undefined
+                                && !marked_offsets[off]
+                        };
+                        while idx < clamped_end && !eligible(idx) {
+                            idx += 1;
+                        }
+                        let sub_start = idx;
+                        while idx < clamped_end && eligible(idx) {
+                            idx += 1;
+                        }
+                        if sub_start < idx {
+                            commands.push(Command::SetBlockType {
+                                old_types: self.block_types[sub_start..idx].to_vec(),
+                                range: sub_start..idx,
+                                new_type: BlockType::Code,
+                            });
+                            marked_offsets[sub_start..idx].fill(true);
+                            added_code = true;
+                        }
+                    }
+                }
+                if added_code && disassembled_sys.is_none() {
+                    disassembled_sys = Some(sys_addr);
+                }
+            }
+        }
+
+        Ok(DecodeBasicCommand {
+            command: Command::Batch(commands),
+            program,
+            disassembled_sys,
         })
     }
 
@@ -993,16 +1529,27 @@ impl AppState {
             return None;
         }
         self.disassembly
-            .get(index + 1)
+            .get(index + 1..)?
+            .iter()
+            .find(|row| !matches!(row.kind, DisassemblyLineKind::ScopeVariable(_)))
             .and_then(|next| next.file_offset)
             .filter(|offset| self.annotations.scopes().contains_key(offset))
     }
 
     /// Resolves the scope start offset if disassembly row `index` is a lexical scope header,
-    /// footer, or boundary line (ignoring [`AddressRegion`] delimiters).
+    /// scoped variable equate, footer, or boundary line (ignoring [`AddressRegion`] delimiters).
     #[must_use]
     pub fn scope_for_disassembly_index(&self, index: usize) -> Option<usize> {
         let line = self.disassembly.get(index)?;
+        if matches!(line.kind, DisassemblyLineKind::ScopeVariable(_)) {
+            return self
+                .disassembly
+                .get(index + 1..)?
+                .iter()
+                .find(|row| !matches!(row.kind, DisassemblyLineKind::ScopeVariable(_)))
+                .and_then(|next| next.file_offset)
+                .filter(|offset| self.annotations.scopes().contains_key(offset));
+        }
         if line.is_splitter()
             || line.external_label_address.is_some()
             || matches!(
@@ -1446,12 +1993,7 @@ impl AppState {
             trimmed
         };
 
-        let mut chars = normalized.chars();
-        let is_valid_ident = chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !is_valid_ident {
+        if !is_valid_assembler_ident(normalized) {
             return Err(format!(
                 "Invalid label name '{trimmed}' (must start with a letter or '_' and contain only ASCII letters, digits, or '_')"
             ));
@@ -1475,6 +2017,34 @@ impl AppState {
         });
         if exists_in_pre_labels {
             return Err(format!("Label '{normalized}' already exists"));
+        }
+
+        // Prevent post-creation user labels from colliding with scoped zero-page variable aliases.
+        if locality.is_local() {
+            if let Location::Offset(off) = location
+                && let Some(span) = self.enclosing_scope_for_offset(off)
+                && let Some(vars) = self.annotations.scope_vars(span.start)
+                && let Some(conflict) = vars.values().find(|v| {
+                    v.eq_ignore_ascii_case(normalized)
+                        || v.strip_prefix('_')
+                            .is_some_and(|stripped| stripped.eq_ignore_ascii_case(normalized))
+                })
+            {
+                return Err(format!(
+                    "Label '{normalized}' collides with scoped variable '{conflict}'"
+                ));
+            }
+        } else {
+            for &scope_start in self.annotations.scopes().keys() {
+                if let Some(vars) = self.annotations.scope_vars(scope_start)
+                    && let Some(conflict) =
+                        vars.values().find(|v| v.eq_ignore_ascii_case(normalized))
+                {
+                    return Err(format!(
+                        "Label '{normalized}' collides with scoped variable '{conflict}'"
+                    ));
+                }
+            }
         }
 
         Ok(Some(normalized))
@@ -2795,7 +3365,13 @@ mod tests {
 
         // 1. No-op returns command = None.
         let noop = state
-            .create_update_scope_command(0x04, 0x04, 0x08, &ScopeLabelUpdate::Unchanged)
+            .create_update_scope_command(
+                0x04,
+                0x04,
+                0x08,
+                &ScopeLabelUpdate::Unchanged,
+                &ScopeVarsUpdate::Unchanged,
+            )
             .expect("noop update");
         assert!(noop.command.is_none());
         assert_eq!(noop.start_addr, Addr(0x0804));
@@ -2803,7 +3379,13 @@ mod tests {
 
         // 2. End-only update preserves existing label at old_start.
         let end_only = state
-            .create_update_scope_command(0x04, 0x04, 0x0A, &ScopeLabelUpdate::Unchanged)
+            .create_update_scope_command(
+                0x04,
+                0x04,
+                0x0A,
+                &ScopeLabelUpdate::Unchanged,
+                &ScopeVarsUpdate::Unchanged,
+            )
             .expect("end-only update");
         let cmd_end = end_only.command.expect("should produce AddScope command");
         cmd_end.apply(&mut state);
@@ -2819,6 +3401,7 @@ mod tests {
                 0x02,
                 0x0C,
                 &ScopeLabelUpdate::Set(Some("main_loop".to_string())),
+                &ScopeVarsUpdate::Unchanged,
             )
             .expect("move and label update");
         assert_eq!(move_and_label.start_addr, Addr(0x0802));
@@ -2836,7 +3419,13 @@ mod tests {
         // 4. Moving start with Unchanged auto-generates scope_XXXX when unlabeled,
         //    or keeps existing label when target already has one.
         let move_unlabeled = state
-            .create_update_scope_command(0x04, 0x03, 0x08, &ScopeLabelUpdate::Unchanged)
+            .create_update_scope_command(
+                0x04,
+                0x03,
+                0x08,
+                &ScopeLabelUpdate::Unchanged,
+                &ScopeVarsUpdate::Unchanged,
+            )
             .expect("move to unlabeled start");
         let cmd_unlabeled = move_unlabeled.command.expect("batch expected");
         cmd_unlabeled.apply(&mut state);
@@ -2852,7 +3441,13 @@ mod tests {
             .expect("set label at 0x02")
             .apply(&mut state);
         let move_labeled = state
-            .create_update_scope_command(0x04, 0x02, 0x08, &ScopeLabelUpdate::Unchanged)
+            .create_update_scope_command(
+                0x04,
+                0x02,
+                0x08,
+                &ScopeLabelUpdate::Unchanged,
+                &ScopeVarsUpdate::Unchanged,
+            )
             .expect("move to already labeled start");
         let cmd_labeled = move_labeled.command.expect("move command");
         cmd_labeled.apply(&mut state);
@@ -2865,17 +3460,35 @@ mod tests {
         // 5. Validation errors: inverted, overlap, region boundary, duplicate label, invalid label.
         assert!(
             state
-                .create_update_scope_command(0x04, 0x09, 0x08, &ScopeLabelUpdate::Unchanged)
+                .create_update_scope_command(
+                    0x04,
+                    0x09,
+                    0x08,
+                    &ScopeLabelUpdate::Unchanged,
+                    &ScopeVarsUpdate::Unchanged,
+                )
                 .is_err_and(|e| e.contains("invalid"))
         );
         assert!(
             state
-                .create_update_scope_command(0x04, 0x04, 0x10, &ScopeLabelUpdate::Unchanged)
+                .create_update_scope_command(
+                    0x04,
+                    0x04,
+                    0x10,
+                    &ScopeLabelUpdate::Unchanged,
+                    &ScopeVarsUpdate::Unchanged,
+                )
                 .is_err_and(|e| e.contains("overlaps"))
         );
         assert!(
             state
-                .create_update_scope_command(0x04, 0x04, 0x22, &ScopeLabelUpdate::Unchanged)
+                .create_update_scope_command(
+                    0x04,
+                    0x04,
+                    0x22,
+                    &ScopeLabelUpdate::Unchanged,
+                    &ScopeVarsUpdate::Unchanged,
+                )
                 .is_err_and(|e| e.contains("Address Region boundaries"))
         );
         assert!(
@@ -2884,7 +3497,8 @@ mod tests {
                     0x04,
                     0x04,
                     0x08,
-                    &ScopeLabelUpdate::Set(Some("scope_0810".to_string()))
+                    &ScopeLabelUpdate::Set(Some("scope_0810".to_string())),
+                    &ScopeVarsUpdate::Unchanged,
                 )
                 .is_err_and(|e| e.contains("already exists"))
         );
@@ -2894,7 +3508,8 @@ mod tests {
                     0x04,
                     0x04,
                     0x08,
-                    &ScopeLabelUpdate::Set(Some("1bad".to_string()))
+                    &ScopeLabelUpdate::Set(Some("1bad".to_string())),
+                    &ScopeVarsUpdate::Unchanged,
                 )
                 .is_err_and(|e| e.contains("Invalid label"))
         );
@@ -3249,6 +3864,136 @@ mod tests {
                 .and_then(|r| r.pre_label.as_deref()),
             Some("orig_pre"),
             "undoing SetLabel clear must restore AddressRegion::pre_label"
+        );
+    }
+
+    #[test]
+    fn test_scope_vars_validation_shadowing_and_symbolic_offset_roundtrip() {
+        use crate::state::{AddrSpan, OffsetAddressing};
+
+        let mut state = AppState::new();
+        // $1000: LDA $FB / LDA $FC / RTS / NOP / JSR $1006 / RTS
+        state
+            .load_binary(Addr(0x1000), vec![0xA5, 0xFB, 0xA5, 0xFC, 0x60, 0xEA, 0x60])
+            .expect("load fixture");
+        state.block_types.fill(BlockType::Code);
+        state
+            .create_set_user_label_command(Addr(0x1006), "outer_sub", LabelLocality::Global)
+            .expect("add outer global label")
+            .apply(&mut state);
+        state
+            .create_set_user_label_command(Addr(0x1002), "inner_loop", LabelLocality::Local)
+            .expect("add inner local label")
+            .apply(&mut state);
+        state.enums.insert(
+            "Colors".to_string(),
+            EnumDefinition {
+                name: "Colors".to_string(),
+                description: None,
+                variants: BTreeMap::from([(0, "BLACK".to_string())]),
+                source_file: None,
+            },
+        );
+
+        // 1. Register names (`a`, `x`, `y`), outer global labels, enums, and `_`-prefixed local
+        //    labels must all be rejected by `validate_scope_vars`.
+        for (bad_name, reason) in [
+            ("a", "6502 register A"),
+            ("X", "6502 register X"),
+            ("outer_sub", "outer global label"),
+            ("Colors", "enum name"),
+            ("_inner_loop", "64tass local prefix collision"),
+        ] {
+            let vars = BTreeMap::from([(Addr(0x00FB), bad_name.to_string())]);
+            assert!(
+                state.validate_scope_vars(0, 4, None, &vars).is_err(),
+                "must reject {reason} ('{bad_name}')"
+            );
+        }
+
+        // 2. Valid scope var `$FB = src_ptr`, then adding a colliding global or local label later
+        //    must be rejected.
+        let vars = BTreeMap::from([(Addr(0x00FB), "src_ptr".to_string())]);
+        let add = state
+            .create_add_scope_command_with_vars(0, 4, &vars)
+            .expect("create scope with src_ptr");
+        add.command.apply(&mut state);
+
+        assert!(
+            state
+                .create_set_user_label_command(Addr(0x1005), "src_ptr", LabelLocality::Global)
+                .is_err(),
+            "post-creation global label colliding with scope var must be rejected"
+        );
+        assert!(
+            state
+                .create_set_user_label_command(Addr(0x1004), "src_ptr", LabelLocality::Local)
+                .is_err(),
+            "post-creation local label inside scope colliding with scope var must be rejected"
+        );
+
+        // 3. Symbolic offset roundtrip: parsing `"src_ptr + 1"` inside the scope must resolve to `$FB + 1`.
+        let parsed = state
+            .parse_symbolic_offset_input(
+                "src_ptr + 1",
+                Addr(0x00FC),
+                OffsetAddressing::ZeroPage,
+                Some(AddrSpan {
+                    start: Addr(0x1000),
+                    end: Addr(0x1004),
+                }),
+            )
+            .expect("parse symbolic offset referencing scoped ZP alias")
+            .expect("non-empty symbolic offset");
+        assert_eq!(parsed.base_addr(&state.address_map), Some(Addr(0x00FB)));
+        assert_eq!(parsed.offset, 1);
+    }
+
+    #[test]
+    fn test_decode_basic_preserves_classified_blocks_and_undoes_cleanly() {
+        // 10 SYS 2061 ($080D), followed by `LDA #$00` (A9 00) falling through into a pre-marked
+        // DataByte table at offset 14..16 (so flow_analyze walks 12..16).
+        let mut data = vec![
+            0x0B, 0x08, 0x0A, 0x00, 0x9E, b' ', b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00,
+        ];
+        // Offset 13 = $080E? Wait: $0801 + 12 = $080D = 2061! Let's pad cleanly:
+        // len(data) == 13 -> offset 13 is $080E; let's point SYS to 2062 ($080E).
+        data[9] = b'2'; // "2062" -> $080E == offset 13
+        data.extend_from_slice(&[0xA9, 0x00, 0xEA, 0x60]); // offset 13..17
+
+        let mut state = AppState::new();
+        state
+            .load_binary(Addr(0x0801), data)
+            .expect("load BASIC + fallthrough binary");
+        state.block_types.fill(BlockType::Undefined);
+        // Pre-classify offset 15..17 as DataByte (must NOT be overwritten by SYS flow-through).
+        state.block_types[15] = BlockType::DataByte;
+        state.block_types[16] = BlockType::DataByte;
+
+        let decoded = state
+            .create_decode_basic_command(0, None)
+            .expect("decode BASIC");
+        let cmd = decoded.command;
+        cmd.apply(&mut state);
+
+        assert_eq!(state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(state.block_types[13..15], [BlockType::Code; 2]);
+        assert_eq!(
+            state.block_types[15..17],
+            [BlockType::DataByte; 2],
+            "SYS flow-through must not overwrite pre-classified DataByte blocks"
+        );
+
+        // Undo must restore every block type and comment cleanly.
+        cmd.undo(&mut state);
+        assert_eq!(state.block_types[0..15], [BlockType::Undefined; 15]);
+        assert_eq!(state.block_types[15..17], [BlockType::DataByte; 2]);
+        assert!(
+            state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref())
+                .is_none()
         );
     }
 }

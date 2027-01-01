@@ -78,6 +78,7 @@ impl FileBrowserMode {
                 "bin",
                 "raw",
                 "prg",
+                "sid",
                 "crt",
                 "vsf",
                 "t64",

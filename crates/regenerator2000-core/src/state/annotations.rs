@@ -7,11 +7,12 @@
 //! boundary lookups.
 
 use crate::state::address_map::{AddressMap, Location, TargetSpace};
-use crate::state::types::{ImmediateFormat, SymbolicOffset};
+use crate::state::app_state;
+use crate::state::types::{Addr, ImmediateFormat, SymbolicOffset};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Returns `true` if `s` is `None`, empty (`""`), or contains only ASCII/Unicode whitespace.
 fn is_str_none_or_empty(s: Option<&str>) -> bool {
@@ -48,6 +49,13 @@ pub struct AddressEntry {
     /// at this entry's [`Location::Offset`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<usize>,
+
+    /// Scoped zero-page variable aliases (`$00..=$FF` -> identifier) attached to the lexical
+    /// scope starting at this entry's [`Location::Offset`].
+    ///
+    /// Automatically cleared by [`AddressEntry::normalize`] when [`Self::scope`] is `None`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scope_vars: BTreeMap<Addr, String>,
 
     /// Name of the enum definition applied to the operand at this [`Location`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +132,24 @@ impl AddressEntry {
         if self.address_offset.is_some_and(|s| s.offset == 0) {
             self.address_offset = None;
         }
+        if self.scope.is_none() {
+            self.scope_vars.clear();
+        } else if !self.scope_vars.is_empty() {
+            let mut seen_names: HashSet<String> = HashSet::new();
+            self.scope_vars.retain(|addr, name| {
+                let trimmed = name.trim();
+                if addr.0 > 0x00FF
+                    || !app_state::is_valid_scope_var_name(trimmed)
+                    || !seen_names.insert(trimmed.to_ascii_lowercase())
+                {
+                    return false;
+                }
+                if trimmed.len() != name.len() {
+                    *name = trimmed.to_string();
+                }
+                true
+            });
+        }
     }
 
     /// Returns `true` if all metadata fields (including `system_comment`) are empty or unset.
@@ -139,6 +165,7 @@ impl AddressEntry {
             && self.immediate_format.is_none()
             && self.bookmark.is_none()
             && self.scope.is_none()
+            && self.scope_vars.is_empty()
             && is_str_none_or_empty(self.enum_usage.as_deref())
             && self.operand_offset.is_none()
             && self.address_offset.is_none()
@@ -156,6 +183,7 @@ impl AddressEntry {
             || self.immediate_format.is_some()
             || self.bookmark.is_some()
             || self.scope.is_some()
+            || !self.scope_vars.is_empty()
             || !is_str_none_or_empty(self.enum_usage.as_deref())
             || self.operand_offset.is_some()
             || self.address_offset.is_some()
@@ -364,6 +392,37 @@ impl AnnotationManager {
     #[must_use]
     pub fn is_scope_end(&self, offset: usize) -> bool {
         self.scope_ends.contains(&offset)
+    }
+
+    /// Returns the non-empty scoped zero-page variable aliases defined on the scope starting at
+    /// `scope_start`, if any.
+    #[must_use]
+    pub fn scope_vars(&self, scope_start: usize) -> Option<&BTreeMap<Addr, String>> {
+        self.map
+            .get(&Location::Offset(scope_start))
+            .filter(|e| e.scope.is_some() && !e.scope_vars.is_empty())
+            .map(|e| &e.scope_vars)
+    }
+
+    /// Returns the inclusive start byte offset of the lexical scope containing `offset` (`O(log S)`),
+    /// if `offset` lies inside an active scope.
+    #[must_use]
+    pub fn enclosing_scope_start(&self, offset: usize) -> Option<usize> {
+        self.scopes
+            .range(..=offset)
+            .next_back()
+            .and_then(|(&start, &end)| (offset <= end).then_some(start))
+    }
+
+    /// Returns the scoped zero-page variable alias for `addr` (`$00..=$FF`) inside the lexical
+    /// scope containing `offset`, if any.
+    #[must_use]
+    pub fn scope_var_for_offset(&self, offset: usize, addr: Addr) -> Option<&str> {
+        if addr.0 > 0x00FF {
+            return None;
+        }
+        let start = self.enclosing_scope_start(offset)?;
+        self.scope_vars(start)?.get(&addr).map(String::as_str)
     }
 }
 
@@ -725,6 +784,49 @@ mod tests {
         manager.update(loc, |e| {
             e.bookmark = None;
         });
+        assert!(manager.get(loc).is_none());
+    }
+
+    #[test]
+    fn test_scope_vars_normalization_pruning_and_json_roundtrip() {
+        let mut manager = AnnotationManager::default();
+        let loc = Location::Offset(0x0010);
+
+        // Scope vars attached without an active scope are automatically pruned.
+        manager.update(loc, |e| {
+            e.scope_vars.insert(Addr(0x00FB), "orphan".to_string());
+        });
+        assert!(manager.get(loc).is_none());
+
+        // With an active scope, valid ZP vars are trimmed and persisted; >$FF or blank dropped.
+        manager.update(loc, |e| {
+            e.scope = Some(0x0020);
+            e.scope_vars.insert(Addr(0x00FB), " src_ptr ".to_string());
+            e.scope_vars.insert(Addr(0x00FD), "dst_ptr".to_string());
+            e.scope_vars.insert(Addr(0x0100), "not_zp".to_string());
+            e.scope_vars.insert(Addr(0x00FE), "   ".to_string());
+        });
+        assert_eq!(manager.enclosing_scope_start(0x0015), Some(0x0010));
+        assert_eq!(manager.enclosing_scope_start(0x0021), None);
+        assert_eq!(
+            manager.scope_var_for_offset(0x0015, Addr(0x00FB)),
+            Some("src_ptr")
+        );
+        assert_eq!(
+            manager.scope_var_for_offset(0x0015, Addr(0x00FD)),
+            Some("dst_ptr")
+        );
+        assert_eq!(manager.scope_var_for_offset(0x0015, Addr(0x0100)), None);
+        assert_eq!(manager.scope_var_for_offset(0x0015, Addr(0x00FE)), None);
+
+        let json = serde_json::to_string(&manager).expect("serialize scope_vars");
+        assert!(json.contains("scope_vars"), "{json}");
+        let roundtripped: AnnotationManager =
+            serde_json::from_str(&json).expect("deserialize scope_vars");
+        assert_eq!(roundtripped, manager);
+
+        // Removing the scope clears its scope_vars too.
+        manager.update(loc, |e| e.scope = None);
         assert!(manager.get(loc).is_none());
     }
 }

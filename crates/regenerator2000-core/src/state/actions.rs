@@ -2,7 +2,7 @@
 //! destructive-check, and modal dialog-closure contracts.
 
 use super::address_map::{AddressRegion, Location, RegionId, TargetSpace};
-use super::app_state::ScopeLabelUpdate;
+use super::app_state::{ScopeLabelUpdate, ScopeVarsUpdate};
 use super::types::{Addr, CommentKind, EnumDefinition, OffsetSpan};
 use crate::vice::state::BreakpointKind;
 use crate::view_state::ActivePane;
@@ -30,6 +30,8 @@ pub enum AppAction {
     ExportHtml,
     /// Export the disassembly listing to a new `.html` path.
     ExportHtmlAs,
+    /// Verify byte-identical roundtrip assembly across installed cross-assemblers.
+    VerifyExport,
     /// Undo the last applied command.
     Undo,
     /// Redo the last undone command.
@@ -52,6 +54,8 @@ pub enum AppAction {
     ScreencodeText,
     /// Run full auto-analysis over the loaded binary.
     Analyze,
+    /// Decode a Commodore BASIC tokenized program at the cursor or selection.
+    DecodeBasic,
     /// Open the document settings dialog.
     DocumentSettings,
     /// Open the jump-to-address dialog.
@@ -271,7 +275,7 @@ pub enum AppAction {
         /// When `true`, expand the boundary outward. When `false`, shrink it inward.
         expand: bool,
     },
-    /// Update the bounds and/or start label of an existing lexical scope atomically.
+    /// Update the bounds, start label, and/or scoped zero-page variables of an existing lexical scope atomically.
     UpdateScope {
         /// Existing inclusive start byte offset of the scope.
         old_start: usize,
@@ -281,6 +285,8 @@ pub enum AppAction {
         new_end: usize,
         /// Start label change to apply alongside the boundary update.
         label_update: ScopeLabelUpdate,
+        /// Scoped zero-page variable alias update to apply alongside the boundary update.
+        vars_update: ScopeVarsUpdate,
     },
     /// Delete the lexical scope that encloses the current cursor address.
     RemoveScope,
@@ -404,7 +410,8 @@ impl AppAction {
             | AppAction::Scope
             | AppAction::SideComment
             | AppAction::LineComment
-            | AppAction::DisassembleAddress => pane == ActivePane::Disassembly,
+            | AppAction::DisassembleAddress
+            | AppAction::DecodeBasic => pane == ActivePane::Disassembly,
             AppAction::ToggleSplitter | AppAction::ToggleCollapsedBlock => {
                 matches!(pane, ActivePane::Disassembly | ActivePane::Blocks)
             }

@@ -15,8 +15,8 @@ use crate::mcp::tools::common;
 use crate::mcp::tools::common::{
     ExternalPolicy, OffsetKeyName, check_address_range_ambiguity, convert_region,
     make_ambiguous_spaces_error, make_mcp_error, parse_address_arg, parse_optional_address_arg,
-    parse_optional_region_id_arg, parse_optional_usize_arg, resolve_mcp_location,
-    resolve_mcp_offset_range, validate_region_exists,
+    parse_optional_region_id_arg, parse_optional_scope_vars_arg, parse_optional_usize_arg,
+    resolve_mcp_location, resolve_mcp_offset_range, validate_region_exists,
 };
 use crate::mcp::types::McpError;
 use crate::state::symbolic_offsets::{
@@ -28,8 +28,9 @@ use crate::state::types::{
     OffsetAddressing, OffsetRadix, SymbolicOffset, SymbolicOffsetBase,
 };
 use crate::state::{
-    AddressRegion, AppState, ExternalSpace, Location, RegionKind, RemoveScopeCommand,
-    ResolutionTarget, ScopeLabelUpdate, TargetSpace, UpdateScopeCommand,
+    AddressRegion, AppState, DecodeBasicCommand, ExternalSpace, Location, RegionKind,
+    RemoveScopeCommand, ResolutionTarget, ScopeLabelUpdate, ScopeVarsUpdate, TargetSpace,
+    UpdateScopeCommand,
 };
 #[cfg(test)]
 use rmcp::model::ListToolsResult;
@@ -256,7 +257,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "r2000_remove_region",
-            "description": "Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins (undoable).",
+            "description": "Remove an explicit Address Region by ID and prune dangling isolated labels, annotations, and pins.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -280,7 +281,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "r2000_update_scope",
-            "description": "Resize, move, or relabel an existing lexical scope within its current address space (undoable). Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.",
+            "description": "Resize, move, relabel, or update scoped zero-page variable aliases on an existing lexical scope within its current address space. Identify the scope with any 'address' (plus optional 'region_id') or 'offset' inside it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -291,19 +292,33 @@ pub fn tool_schemas() -> Vec<Value> {
                     "end_address": { "type": ["integer", "string"], "description": "Optional new inclusive end address in the same address space (decimal or hex string)." },
                     "start_offset": { "type": "integer", "description": "Optional new inclusive 0-based start byte offset in raw_data." },
                     "end_offset": { "type": "integer", "description": "Optional new inclusive 0-based end byte offset in raw_data." },
-                    "label": { "type": ["string", "null"], "description": "Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear." }
+                    "label": { "type": ["string", "null"], "description": "Optional global label for the scope start. Omit to keep existing labels; pass '' or null to clear." },
+                    "variables": { "type": ["object", "null"], "additionalProperties": { "type": "string" }, "description": "Optional map of zero-page addresses ($00-$FF, e.g. '$FB' or '0xFB') to scoped variable alias names. Omit to keep existing variables; pass {} or null to clear." }
                 }
             }
         }),
         json!({
             "name": "r2000_remove_scope",
-            "description": "Remove the lexical scope containing the specified address or byte offset (undoable). Preserves any existing label at the scope start.",
+            "description": "Remove the lexical scope containing the specified address or byte offset. Preserves any existing label at the scope start.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "address": { "type": "integer", "description": "Any 6502 address inside the scope to remove (decimal)." },
                     "offset": { "type": "integer", "description": "Optional 0-based byte offset inside the scope to remove." },
                     "region_id": { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." }
+                }
+            }
+        }),
+        json!({
+            "name": "r2000_decode_basic",
+            "description": "Decode a tokenized Commodore BASIC program (V2.0/V3.5/V4.0/V7.0) natively. Formats next-line pointers as Address, line numbers as Word, tokenized bodies as Byte, attaches detokenized BASIC statements as side comments, and flow-disassembles unmarked in-binary SYS entry points.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "address": { "type": ["integer", "string"], "description": "Optional start address of the BASIC program (decimal or hex string). Defaults to byte offset 0 when neither address nor offset is given." },
+                    "offset": { "type": "integer", "description": "Optional 0-based start byte offset in raw_data. Defaults to offset 0 when neither address nor offset is given." },
+                    "end_offset": { "type": "integer", "description": "Optional inclusive 0-based end byte offset limit in raw_data." },
+                    "region_id": { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses or start at a region's first byte." }
                 }
             }
         }),
@@ -336,6 +351,7 @@ pub fn handle_call(
         "r2000_set_target_region" => Some(set_target_region_impl(app_state, args)),
         "r2000_update_scope" => Some(update_scope_impl(app_state, args)),
         "r2000_remove_scope" => Some(remove_scope_impl(app_state, args)),
+        "r2000_decode_basic" => Some(decode_basic_impl(app_state, args)),
         _ => None,
     }
 }
@@ -422,12 +438,26 @@ fn update_scope_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mc
         }
     };
 
+    let vars_update = match args.get("variables") {
+        None => ScopeVarsUpdate::Unchanged,
+        Some(Value::Null) => ScopeVarsUpdate::Set(BTreeMap::new()),
+        Some(_) => ScopeVarsUpdate::Set(
+            parse_optional_scope_vars_arg(args, "variables")?.unwrap_or_default(),
+        ),
+    };
+
     let UpdateScopeCommand {
         command,
         start_addr,
         end_addr,
     } = app_state
-        .create_update_scope_command(old_span.start, new_start, new_end, &label_update)
+        .create_update_scope_command(
+            old_span.start,
+            new_start,
+            new_end,
+            &label_update,
+            &vars_update,
+        )
         .map_err(|msg| make_mcp_error(-32602, msg))?;
 
     let text = if let Some(cmd) = command {
@@ -444,6 +474,100 @@ fn update_scope_impl(app_state: &mut AppState, args: &Value) -> Result<Value, Mc
         "content": [{
             "type": "text",
             "text": text
+        }]
+    }))
+}
+
+/// Decodes a tokenized Commodore BASIC program natively via [`AppState::create_decode_basic_command`].
+///
+/// # Errors
+///
+/// Returns [`McpError`] (`-32602`) when target parameters are invalid, the target system does not
+/// support Commodore BASIC, or no valid BASIC lines can be decoded at the requested start offset.
+fn decode_basic_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpError> {
+    let has_location = args.get("address").is_some_and(|v| !v.is_null())
+        || args.get("offset").is_some_and(|v| !v.is_null())
+        || args.get("file_offset").is_some_and(|v| !v.is_null());
+    let start_offset = if has_location {
+        let resolved = resolve_mcp_location(
+            app_state,
+            args,
+            OffsetKeyName::Offset,
+            ExternalPolicy::Reject,
+        )?;
+        resolved.offset.ok_or_else(|| {
+            make_mcp_error(-32602, "BASIC start must resolve to an in-binary offset")
+        })?
+    } else if args.get("region_id").is_some_and(|v| !v.is_null()) {
+        let Some(rid) = parse_optional_region_id_arg(args, "region_id")? else {
+            return Err(make_mcp_error(-32602, "Invalid 'region_id' argument"));
+        };
+        let region = app_state.address_map.region_by_id(rid).ok_or_else(|| {
+            make_mcp_error(-32602, format!("Address Region R{} not found", rid.0))
+        })?;
+        region.file_start
+    } else {
+        0
+    };
+    let end_limit = match parse_optional_usize_arg(args, "end_offset")? {
+        Some(end_off) => {
+            if end_off >= app_state.raw_data.len() {
+                return Err(make_mcp_error(
+                    -32602,
+                    format!(
+                        "'end_offset' ({end_off}) is out of bounds for binary length {}",
+                        app_state.raw_data.len()
+                    ),
+                ));
+            }
+            if end_off < start_offset {
+                return Err(make_mcp_error(
+                    -32602,
+                    format!("'end_offset' ({end_off}) must be >= start offset ({start_offset})"),
+                ));
+            }
+            Some(end_off.saturating_add(1))
+        }
+        None => None,
+    };
+
+    let DecodeBasicCommand {
+        command,
+        program,
+        disassembled_sys,
+    } = app_state
+        .create_decode_basic_command(start_offset, end_limit)
+        .map_err(|msg| make_mcp_error(-32602, msg))?;
+
+    let outcome = app_state.apply_command_with_analysis(command);
+    let lines_json: Vec<Value> = program
+        .lines
+        .iter()
+        .map(|l| {
+            json!({
+                "address": l.address,
+                "offset": l.offset,
+                "line_number": l.line_number,
+                "text": l.text,
+                "sys_target": l.sys_target,
+                "sys_targets": l.sys_targets,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(&json!({
+                "dialect": program.dialect.to_string(),
+                "start_offset": program.start_offset,
+                "end_offset": program.end_offset,
+                "line_count": program.lines.len(),
+                "first_sys_target": program.first_sys_target,
+                "disassembled_sys": disassembled_sys,
+                "lines": lines_json,
+                "status": outcome.status_message,
+            })).unwrap_or_default()
         }]
     }))
 }
@@ -4058,5 +4182,103 @@ mod tests {
         // Undo restores the removed scope.
         app_state.undo_last_command();
         assert_eq!(app_state.annotations.scopes().get(&0), Some(&23));
+    }
+
+    #[test]
+    fn test_r2000_update_scope_variables_and_decode_basic() {
+        // 1. Scoped ZP variables via r2000_update_scope (set, clear, undo, and error handling).
+        let mut app_state = common::make_app_state(0x1000, 4);
+        app_state.raw_data = vec![0xA5, 0xFB, 0x60, 0xEA];
+        app_state.block_types = vec![BlockType::Code; 4];
+        app_state
+            .create_add_scope_command(0, 2)
+            .expect("add scope")
+            .command
+            .apply(&mut app_state);
+        app_state.disassemble();
+
+        update_scope_impl(
+            &mut app_state,
+            &json!({
+                "address": 0x1000,
+                "variables": { "$FB": "src_ptr" }
+            }),
+        )
+        .expect("set scope variables");
+        assert_eq!(
+            app_state.annotations.scope_var_for_offset(0, Addr(0x00FB)),
+            Some("src_ptr")
+        );
+
+        // Non-ZP address rejected with -32602.
+        assert_eq!(
+            update_scope_impl(
+                &mut app_state,
+                &json!({
+                    "address": 0x1000,
+                    "variables": { "$0100": "bad_var" }
+                })
+            )
+            .expect_err("non-ZP address must fail")
+            .code,
+            -32602
+        );
+
+        // Removing scope and undoing restores scope variables cleanly.
+        remove_scope_impl(&mut app_state, &json!({ "address": 0x1000 })).expect("remove scope");
+        assert_eq!(
+            app_state.annotations.scope_var_for_offset(0, Addr(0x00FB)),
+            None
+        );
+        app_state.undo_last_command();
+        assert_eq!(
+            app_state.annotations.scope_var_for_offset(0, Addr(0x00FB)),
+            Some("src_ptr")
+        );
+
+        // 2. Native BASIC decoder via r2000_decode_basic.
+        // $0801..$080C (11 bytes): 10 SYS 2062 ($080E), next=$080C
+        // $080C..$080E (2 bytes): $00 $00 terminator
+        // $080E..$0811 (3 bytes): LDA #$00 / RTS
+        let raw = vec![
+            0x0C, 0x08, 0x0A, 0x00, 0x9E, b' ', b'2', b'0', b'6', b'2', 0x00, 0x00, 0x00, 0xA9,
+            0x00, 0x60,
+        ];
+        let mut basic_state = common::make_app_state(0x0801, raw.len());
+        basic_state.raw_data = raw;
+        basic_state.block_types = vec![BlockType::Undefined; 16];
+        basic_state.disassemble();
+
+        let res = decode_basic_impl(&mut basic_state, &json!({})).expect("decode BASIC");
+        let parsed: Value = serde_json::from_str(
+            res["content"][0]["text"]
+                .as_str()
+                .expect("JSON response text"),
+        )
+        .expect("parse response JSON");
+        assert_eq!(parsed["line_count"], 1);
+        assert_eq!(parsed["lines"][0]["text"], "10 SYS 2062");
+        assert_eq!(parsed["disassembled_sys"], 2062);
+        assert_eq!(basic_state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(basic_state.block_types[2..4], [BlockType::DataWord; 2]);
+        assert_eq!(basic_state.block_types[4..11], [BlockType::DataByte; 7]);
+        assert_eq!(basic_state.block_types[11..13], [BlockType::DataWord; 2]);
+        assert_eq!(basic_state.block_types[13..16], [BlockType::Code; 3]);
+        assert_eq!(
+            basic_state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("10 SYS 2062")
+        );
+
+        // Undo reverts the entire BASIC decode + SYS disassembly atomically.
+        basic_state.undo_last_command();
+        assert!(
+            basic_state
+                .block_types
+                .iter()
+                .all(|&b| b == BlockType::Undefined)
+        );
     }
 }

@@ -30,6 +30,7 @@ pub(crate) mod dialog_search;
 pub(crate) mod dialog_settings;
 pub(crate) mod dialog_symbolic_offset;
 pub(crate) mod dialog_unpack;
+pub(crate) mod dialog_verify_export;
 pub(crate) mod dialog_vice_connect;
 pub(crate) mod dialog_watchpoint_address;
 pub(crate) mod graphics_common;

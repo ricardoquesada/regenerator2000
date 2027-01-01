@@ -11,9 +11,10 @@ use crate::disassembler::{DisassemblyLine, DisassemblyLineKind};
 use crate::mcp::tools::common::{
     AmbiguityCheck, ExternalPolicy, FilterRangeBounds, OffsetKeyName, make_ambiguous_address_error,
     make_mcp_error, parse_address_value, parse_optional_bool_arg, parse_optional_filter_ranges,
-    parse_optional_region_id_arg, parse_optional_str_arg, parse_optional_str_array_arg,
-    parse_optional_u64_arg, parse_optional_usize_arg, resolve_mcp_location,
-    resolve_mcp_offset_range, validate_offset_in_optional_region, validate_region_exists,
+    parse_optional_region_id_arg, parse_optional_scope_vars_arg, parse_optional_str_arg,
+    parse_optional_str_array_arg, parse_optional_u64_arg, parse_optional_usize_arg,
+    resolve_mcp_location, resolve_mcp_offset_range, validate_offset_in_optional_region,
+    validate_region_exists,
 };
 use crate::mcp::types::McpError;
 use crate::navigation::{self, AlignedGridRange};
@@ -160,7 +161,7 @@ pub fn tool_schemas(system_config: &SystemConfig) -> Vec<Value> {
         }),
         json!({
             "name": "r2000_add_scope",
-            "description": "Add a lexical scope that covers the specified memory range within a single address space. Use this tool to isolate local labels inside a subroutine. Nested scopes are not supported. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.",
+            "description": "Add a lexical scope that covers the specified memory range within a single address space. Use this tool to isolate local labels and optional scoped zero-page variable aliases inside a subroutine. Nested scopes are not supported. Provide 'start_address'/'end_address' (with optional 'region_id') or 'start_offset'/'end_offset'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -168,7 +169,8 @@ pub fn tool_schemas(system_config: &SystemConfig) -> Vec<Value> {
                     "end_address":   { "type": "integer", "description": "End address of the scope (inclusive), decimal." },
                     "start_offset":  { "type": "integer", "description": "Optional inclusive start 0-based byte offset in raw_data." },
                     "end_offset":    { "type": "integer", "description": "Optional inclusive end 0-based byte offset in raw_data." },
-                    "region_id":     { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." }
+                    "region_id":     { "type": "integer", "description": "Optional address region ID (>= 1) to disambiguate overlaid addresses." },
+                    "variables":     { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional map of zero-page addresses ($00-$FF, e.g. '$FB' or '0xFB') to scoped variable alias names." }
                 }
             }
         }),
@@ -1464,12 +1466,13 @@ fn list_enums_impl(app_state: &AppState, args: &Value) -> Result<Value, McpError
 /// cross a region boundary, or overlap an existing scope.
 fn add_scope_impl(app_state: &mut AppState, args: &Value) -> Result<Value, McpError> {
     let resolved = resolve_mcp_offset_range(app_state, args)?;
+    let vars = parse_optional_scope_vars_arg(args, "variables")?.unwrap_or_default();
     let AddScopeCommand {
         command,
         start_addr,
         end_addr,
     } = app_state
-        .create_add_scope_command(resolved.start_offset, resolved.end_offset)
+        .create_add_scope_command_with_vars(resolved.start_offset, resolved.end_offset, &vars)
         .map_err(|msg| make_mcp_error(-32602, msg))?;
     let outcome = app_state.apply_command_with_analysis(command);
 
@@ -1833,6 +1836,7 @@ fn is_body_disassembly_line(line: &DisassemblyLine) -> bool {
         | DisassemblyLineKind::RegionEnd(_)
         | DisassemblyLineKind::PreLabel(_)
         | DisassemblyLineKind::ScopeDelimiter
+        | DisassemblyLineKind::ScopeVariable(_)
         | DisassemblyLineKind::Splitter
         | DisassemblyLineKind::CollapsedBlock
         | DisassemblyLineKind::Instruction => true,
@@ -1888,16 +1892,18 @@ pub(crate) fn get_disassembly_text_for_offsets(
                     .region_id
                     .and_then(|rid| app_state.address_map.region_by_id(rid))
                     .is_some_and(|reg| reg.file_start <= end_off && reg.file_end > start_off),
-                DisassemblyLineKind::ScopeDelimiter => app_state
-                    .scope_for_disassembly_index(*idx)
-                    .and_then(|start| {
-                        app_state
-                            .annotations
-                            .scopes()
-                            .get(&start)
-                            .map(|&end| (start, end))
-                    })
-                    .is_some_and(|(s, e)| s <= end_off && e >= start_off),
+                DisassemblyLineKind::ScopeDelimiter | DisassemblyLineKind::ScopeVariable(_) => {
+                    app_state
+                        .scope_for_disassembly_index(*idx)
+                        .and_then(|start| {
+                            app_state
+                                .annotations
+                                .scopes()
+                                .get(&start)
+                                .map(|&end| (start, end))
+                        })
+                        .is_some_and(|(s, e)| s <= end_off && e >= start_off)
+                }
                 _ => false,
             }
         })

@@ -220,12 +220,20 @@ impl AppState {
     ) {
         let is_na = new_kind == RegionKind::NonAddressable;
         let in_new_region = |s: usize, e: usize| s >= r_start && e < r_end;
-        let mut scheduled_inserts: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut scheduled_inserts: BTreeMap<usize, (usize, BTreeMap<Addr, String>)> =
+            BTreeMap::new();
 
         for (&s, &e) in self.annotations.scopes() {
             let parts = Self::partition_inclusive_range(s, e, r_start, r_end);
             if parts.len() <= 1 {
                 if is_na && in_new_region(s, e) {
+                    if let Some(old_vars) = self.annotations.scope_vars(s).cloned() {
+                        cmds.push(Command::SetScopeVars {
+                            start: s,
+                            new_vars: BTreeMap::new(),
+                            old_vars,
+                        });
+                    }
                     cmds.push(Command::RemoveScope {
                         start: s,
                         old_end: e,
@@ -234,7 +242,15 @@ impl AppState {
                 continue;
             }
 
+            let orig_vars = self.annotations.scope_vars(s).cloned().unwrap_or_default();
             if is_na && in_new_region(parts[0].0, parts[0].1) {
+                if !orig_vars.is_empty() {
+                    cmds.push(Command::SetScopeVars {
+                        start: s,
+                        new_vars: BTreeMap::new(),
+                        old_vars: orig_vars.clone(),
+                    });
+                }
                 cmds.push(Command::RemoveScope {
                     start: s,
                     old_end: e,
@@ -254,18 +270,30 @@ impl AppState {
                 if !self.annotations.scopes().contains_key(&sub_s) {
                     scheduled_inserts
                         .entry(sub_s)
-                        .and_modify(|prev| *prev = (*prev).max(sub_e))
-                        .or_insert(sub_e);
+                        .and_modify(|(prev_e, prev_vars)| {
+                            *prev_e = (*prev_e).max(sub_e);
+                            if prev_vars.is_empty() && !orig_vars.is_empty() {
+                                *prev_vars = orig_vars.clone();
+                            }
+                        })
+                        .or_insert_with(|| (sub_e, orig_vars.clone()));
                 }
             }
         }
 
-        for (sub_s, sub_e) in scheduled_inserts {
+        for (sub_s, (sub_e, sub_vars)) in scheduled_inserts {
             cmds.push(Command::AddScope {
                 start: sub_s,
                 end: sub_e,
                 old_end: None,
             });
+            if !sub_vars.is_empty() {
+                cmds.push(Command::SetScopeVars {
+                    start: sub_s,
+                    new_vars: sub_vars,
+                    old_vars: BTreeMap::new(),
+                });
+            }
         }
 
         for &(s, e) in &self.collapsed_blocks {

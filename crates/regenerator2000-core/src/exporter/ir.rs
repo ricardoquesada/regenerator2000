@@ -205,6 +205,8 @@ pub enum HtmlAnchor {
     PreLabel(RegionId),
     /// `NonAddressable` body row keyed by file byte offset (`id="N{:04X}"`).
     NonAddressable(usize),
+    /// Scoped zero-page variable equate row keyed by `(scope_start_offset, zp_addr)` (`id="SV{:04X}_{:02X}"`).
+    ScopeVar(usize, Addr),
 }
 
 impl Display for HtmlAnchor {
@@ -215,6 +217,7 @@ impl Display for HtmlAnchor {
             Self::Region(rid, addr) => write!(f, "R{}_{:04X}", rid.0, addr.0),
             Self::PreLabel(rid) => write!(f, "P{}", rid.0),
             Self::NonAddressable(offset) => write!(f, "N{offset:04X}"),
+            Self::ScopeVar(scope_start, addr) => write!(f, "SV{scope_start:04X}_{:02X}", addr.0),
         }
     }
 }
@@ -591,6 +594,13 @@ pub enum ExportRow {
         /// [`Formatter::format_enum_definition`].
         text: String,
     },
+    /// Scoped zero-page variable equate emitted at the top of a lexical scope (for example, `src_ptr = $fb`).
+    ScopeVariable {
+        /// Scoped HTML anchor (`HtmlAnchor::ScopeVar(scope_start, zp_addr)`) for linking operands.
+        anchor: HtmlAnchor,
+        /// Formatted equate definition (`src_ptr = $fb` or `.const src_ptr = $fb`).
+        definition: String,
+    },
     /// Program origin directive (`* = $xxxx` or `.org $xxxx`).
     Origin {
         /// Program origin address.
@@ -708,7 +718,8 @@ fn build_scope_local_label_maps(
     state: &AppState,
     assembler: Assembler,
 ) -> BTreeMap<usize, HashMap<String, HtmlAnchor>> {
-    let local_prefix = Disassembler::formatter(assembler).local_label_prefix();
+    let formatter = Disassembler::formatter(assembler);
+    let local_prefix = formatter.local_label_prefix();
     let mut maps: BTreeMap<usize, HashMap<String, HtmlAnchor>> = BTreeMap::new();
     for (&loc, label_vec) in &state.labels {
         let Location::Offset(off) = loc else {
@@ -742,6 +753,16 @@ fn build_scope_local_label_maps(
                 scope_map.insert(key, anchor);
             } else {
                 scope_map.insert(l.name.clone(), anchor);
+            }
+        }
+    }
+    if formatter.supports_scopes() {
+        for &scope_start in state.annotations.scopes().keys() {
+            if let Some(vars) = state.annotations.scope_vars(scope_start) {
+                let scope_map = maps.entry(scope_start).or_default();
+                for (&zp_addr, name) in vars {
+                    scope_map.insert(name.clone(), HtmlAnchor::ScopeVar(scope_start, zp_addr));
+                }
             }
         }
     }
@@ -1258,6 +1279,18 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
                 i += 1;
                 continue;
             }
+            DisassemblyLineKind::ScopeVariable(zp_addr) => {
+                let scope_start = full_disassembly[i..]
+                    .iter()
+                    .find_map(|l| l.file_offset)
+                    .unwrap_or(0);
+                rows.push(ExportRow::ScopeVariable {
+                    anchor: HtmlAnchor::ScopeVar(scope_start, zp_addr),
+                    definition: line.mnemonic.clone(),
+                });
+                i += 1;
+                continue;
+            }
             DisassemblyLineKind::PreLabel(region_id) => {
                 let side_comment = ExportComment::from_pre_label_xrefs(state, &settings, region_id);
                 let name = line
@@ -1306,6 +1339,7 @@ pub fn build_export_document(state: &AppState, options: &ExportOptions) -> Expor
                         | DisassemblyLineKind::RegionEnd(_)
                         | DisassemblyLineKind::PreLabel(_)
                         | DisassemblyLineKind::ScopeDelimiter
+                        | DisassemblyLineKind::ScopeVariable(_)
                         | DisassemblyLineKind::HeaderComment
                 ) {
                     break;

@@ -57,7 +57,7 @@ fn clean_vergen_env(value: Option<&'static str>) -> &'static str {
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// File to load (.prg, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj)
+    /// File to load (.prg, .sid, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj)
     file: Option<String>,
 
     /// Import VICE labels from the specified file
@@ -946,7 +946,7 @@ fn main() -> Result<()> {
     );
     let log_file_display = assets::user_log_path().display().to_string();
     let after_help = format!(
-        "Supported file types: .prg, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj\n\nConfig directory: {config_dir_display}\nLog file: {log_file_display}"
+        "Supported file types: .prg, .sid, .crt, .t64, .d64, .d71, .d81, .vsf, .dis65, .bin, .raw, .regen2000proj\n\nConfig directory: {config_dir_display}\nLog file: {log_file_display}"
     );
 
     let matches = <Cli as CommandFactory>::command()

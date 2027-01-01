@@ -1,6 +1,7 @@
 //! Application event types routed through the TUI event loop.
 
 use crossterm::event::Event;
+use regenerator2000_core::exporter::VerifyResult;
 use regenerator2000_core::mcp::types::McpRequest;
 use regenerator2000_core::vice::{ViceConnectionId, ViceEvent};
 use regenerator2000_unpacker::{UnpackError, UnpackResult};
@@ -48,5 +49,12 @@ pub enum AppEvent {
         generation: u64,
         /// Final unpack result or error.
         result: Result<UnpackResult, UnpackError>,
+    },
+    /// Completion notification from the background roundtrip export verification thread.
+    VerifyComplete {
+        /// Verification generation token matching [`UIState::verify_generation`](crate::ui_state::UIState::verify_generation).
+        generation: u64,
+        /// Ordered verification results across all supported cross-assemblers.
+        results: Vec<VerifyResult>,
     },
 }

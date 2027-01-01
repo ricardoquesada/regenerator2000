@@ -397,8 +397,11 @@ pub(crate) struct SymbolicOutcome {
     pub effective_loc: Option<Location>,
     /// Active [`SymbolicOffset`] applied to this operand, if any.
     pub sym: Option<SymbolicOffset>,
-    /// `true` when `resolution` was `ResolutionTarget::Ambiguous` without a Tier 1 override.
+    /// `true` when `resolution` was `ResolutionTarget::Ambiguous` without a Tier 1 override
+    /// or scoped zero-page variable alias.
     pub is_ambiguous_without_override: bool,
+    /// `true` when a scoped zero-page variable alias takes precedence over Tier 2 / label lookup.
+    pub has_scope_var: bool,
 }
 
 /// Result of resolving an operand target across `Location`, `PreLabel`, and `Ambiguous`.
@@ -427,6 +430,7 @@ pub(crate) fn resolve_target_symbolic_outcome(
     labels: &BTreeMap<Location, Vec<Label>>,
     annotations: &AnnotationManager,
     address_map: &AddressMap,
+    current_scope_vars: Option<&BTreeMap<Addr, String>>,
 ) -> SymbolicOutcome {
     let tier1 = resolve_tier1_symbolic_offset_for_mode(
         site_loc,
@@ -446,6 +450,26 @@ pub(crate) fn resolve_target_symbolic_outcome(
             )
         })
     });
+
+    let effective_loc = match *resolution {
+        ResolutionTarget::Location(eff_loc) if !matches!(eff_loc, Location::PreLabel(_)) => {
+            Some(eff_loc)
+        }
+        ResolutionTarget::Location(_) | ResolutionTarget::Ambiguous(_) => None,
+    };
+
+    if tier1.is_none()
+        && target_addr.0 <= 0x00FF
+        && current_scope_vars.is_some_and(|vars| vars.contains_key(&target_addr))
+    {
+        return SymbolicOutcome {
+            effective_loc,
+            sym: None,
+            is_ambiguous_without_override: false,
+            has_scope_var: true,
+        };
+    }
+
     match *resolution {
         ResolutionTarget::Location(eff_loc) => {
             let sym = tier1.or_else(|| {
@@ -457,19 +481,17 @@ pub(crate) fn resolve_target_symbolic_outcome(
                 )
             });
             SymbolicOutcome {
-                effective_loc: if matches!(eff_loc, Location::PreLabel(_)) {
-                    None
-                } else {
-                    Some(eff_loc)
-                },
+                effective_loc,
                 sym,
                 is_ambiguous_without_override: false,
+                has_scope_var: false,
             }
         }
         ResolutionTarget::Ambiguous(_) => SymbolicOutcome {
             effective_loc: None,
             sym: tier1,
             is_ambiguous_without_override: tier1.is_none(),
+            has_scope_var: false,
         },
     }
 }
@@ -490,6 +512,7 @@ pub(crate) fn resolve_target_symbol(
     local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
+    current_scope_vars: Option<&BTreeMap<Addr, String>>,
     scope_separator: &str,
     local_prefix: Option<&str>,
     parens: OffsetParentheses,
@@ -499,6 +522,7 @@ pub(crate) fn resolve_target_symbol(
         effective_loc,
         sym,
         is_ambiguous_without_override,
+        has_scope_var,
     } = resolve_target_symbolic_outcome(
         site_loc,
         secondary_site_loc,
@@ -508,7 +532,18 @@ pub(crate) fn resolve_target_symbol(
         labels,
         annotations,
         address_map,
+        current_scope_vars,
     );
+
+    if has_scope_var && let Some(alias) = current_scope_vars.and_then(|vars| vars.get(&target_addr))
+    {
+        return ResolvedTargetOutput {
+            label: Some(alias.clone()),
+            sym: None,
+            effective_loc,
+            is_ambiguous_without_override: false,
+        };
+    }
 
     let label = if let Some(s) = sym {
         Some(format_symbolic_offset_expr(
@@ -520,6 +555,7 @@ pub(crate) fn resolve_target_symbol(
             local_label_names,
             label_scope_names,
             current_scope_name,
+            current_scope_vars,
             scope_separator,
             local_prefix,
             parens,
@@ -537,6 +573,7 @@ pub(crate) fn resolve_target_symbol(
                 local_label_names,
                 label_scope_names,
                 current_scope_name,
+                current_scope_vars,
                 scope_separator,
                 local_prefix,
                 parens,
@@ -569,27 +606,36 @@ pub(crate) fn format_symbolic_offset_expr(
     local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
+    current_scope_vars: Option<&BTreeMap<Addr, String>>,
     scope_separator: &str,
     local_prefix: Option<&str>,
     parens: OffsetParentheses,
     format_base_hex: impl FnOnce(Addr) -> String,
 ) -> String {
     let base_loc = sym.base.to_location();
-    let base_name = (!has_active_address_offset(base_loc, labels, annotations, address_map))
-        .then(|| {
-            resolve_label_name(
-                base_loc,
-                labels,
-                address_map,
-                settings,
-                local_label_names,
-                label_scope_names,
-                current_scope_name,
-                scope_separator,
-                local_prefix,
-            )
+    let scoped_base = sym
+        .base_addr(address_map)
+        .filter(|addr| addr.0 <= 0x00FF)
+        .and_then(|addr| current_scope_vars.and_then(|vars| vars.get(&addr)))
+        .cloned();
+    let base_name = scoped_base
+        .or_else(|| {
+            (!has_active_address_offset(base_loc, labels, annotations, address_map))
+                .then(|| {
+                    resolve_label_name(
+                        base_loc,
+                        labels,
+                        address_map,
+                        settings,
+                        local_label_names,
+                        label_scope_names,
+                        current_scope_name,
+                        scope_separator,
+                        local_prefix,
+                    )
+                })
+                .flatten()
         })
-        .flatten()
         .unwrap_or_else(|| {
             let base_addr = sym.base_addr(address_map).unwrap_or(Addr::ZERO);
             format_base_hex(base_addr)
@@ -610,6 +656,7 @@ fn format_active_offset_or_label(
     local_label_names: Option<&BTreeMap<Location, String>>,
     label_scope_names: Option<&ScopeNameMap>,
     current_scope_name: Option<&str>,
+    current_scope_vars: Option<&BTreeMap<Addr, String>>,
     scope_separator: &str,
     local_prefix: Option<&str>,
     parens: OffsetParentheses,
@@ -625,6 +672,7 @@ fn format_active_offset_or_label(
             local_label_names,
             label_scope_names,
             current_scope_name,
+            current_scope_vars,
             scope_separator,
             local_prefix,
             parens,
@@ -807,6 +855,7 @@ pub(crate) fn resolve_symbolic_label_name_for_mode(
         local_label_names,
         label_scope_names,
         current_scope_name,
+        None,
         scope_separator,
         local_prefix,
         parens,
@@ -1634,6 +1683,7 @@ mod tests {
                 &labels,
                 &settings,
                 &annotations,
+                None,
                 None,
                 None,
                 None,

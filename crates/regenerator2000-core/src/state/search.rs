@@ -354,7 +354,10 @@ fn match_instruction_content_without_label(
         }
     }
 
-    if filters.instructions && text_matches(&line.mnemonic, query_lower, regex) {
+    if (filters.instructions
+        || (filters.labels && matches!(line.kind, DisassemblyLineKind::ScopeVariable(_))))
+        && text_matches(&line.mnemonic, query_lower, regex)
+    {
         return true;
     }
 

@@ -4,6 +4,7 @@ use crate::state::actions::AppAction;
 pub use crate::state::types::{CommentKind, OperandJumpTarget};
 use crate::state::{Addr, AddressRegion, Location, OffsetSpan, RegionId, SearchFilters};
 use regenerator2000_unpacker::UnpackConfig;
+use std::collections::BTreeMap;
 
 /// Events emitted by [`Core::apply_action`](crate::Core::apply_action) for the active frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub enum CoreEvent {
         /// Unpacker execution configuration.
         config: UnpackConfig,
     },
+    /// Requests the frontend to run roundtrip assembly verification on a background thread.
+    VerifyExportRequested,
     /// Requests the frontend to start the MCP server.
     StartMcpServerRequested,
     /// Requests the frontend to stop the MCP server.
@@ -175,6 +178,8 @@ pub enum DialogType {
         end_addr: Addr,
         /// Current user or auto label at `start_offset`, if any.
         initial_label: String,
+        /// Current scoped zero-page variable aliases attached to the scope.
+        initial_vars: BTreeMap<Addr, String>,
     },
     /// Global application settings dialog.
     Settings,
