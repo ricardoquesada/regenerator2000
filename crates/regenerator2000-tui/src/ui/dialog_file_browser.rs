@@ -21,8 +21,55 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui_textarea::{CursorMove, TextArea};
 use regenerator2000_core::navigation;
 use std::cell::{Cell, RefCell};
+use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{self, Component, Path, PathBuf};
+
+/// Lexically normalizes a directory path to an absolute path without `.` or `..`
+/// components, preserving symlinks (unlike [`fs::canonicalize`]).
+#[must_use]
+fn normalize_dir_path(path: &Path) -> PathBuf {
+    let abs = if path.as_os_str().is_empty() {
+        env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else if path.is_relative() {
+        path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut normalized = PathBuf::new();
+    let mut has_root = false;
+    let mut normal_depth: usize = 0;
+
+    for component in abs.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => {
+                normalized.push(component.as_os_str());
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                normalized.push(part);
+                normal_depth += 1;
+            }
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    normalized.pop();
+                    normal_depth -= 1;
+                } else if !has_root {
+                    normalized.push(component.as_os_str());
+                }
+            }
+        }
+    }
+
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
+}
 
 /// Focus target inside [`FileBrowserDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,7 +239,7 @@ impl FileBrowserDialog {
         let mut dialog = Self {
             mode,
             textarea,
-            current_dir,
+            current_dir: normalize_dir_path(&current_dir),
             files: Vec::new(),
             selected_index: 0,
             filter_extensions: mode.filter_extensions(),
@@ -217,18 +264,20 @@ impl FileBrowserDialog {
     /// Creates a file browser dialog for importing VICE `.lbl` labels.
     #[must_use]
     pub fn new_import_vice_labels(current_dir: PathBuf, last_path: Option<PathBuf>) -> Self {
-        let start_dir = if let Some(path) = &last_path {
-            path.parent().map_or(current_dir, Path::to_path_buf)
-        } else {
-            current_dir
-        };
+        let start_dir = last_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or(current_dir, Path::to_path_buf);
         let mut dialog = Self::new_with_mode(FileBrowserMode::ImportViceLabels, None, start_dir);
+        let parent_dir = dialog.current_dir.parent();
         if let Some(path) = last_path
             && let Some(filename) = path.file_name()
-            && let Some(pos) = dialog
-                .files
-                .iter()
-                .position(|f| f.file_name() == Some(filename))
+            && let Some(pos) = dialog.files.iter().position(|f| {
+                parent_dir.is_none_or(|parent| f != parent)
+                    && !f.is_dir()
+                    && f.file_name() == Some(filename)
+            })
         {
             dialog.selected_index = pos;
         }
@@ -265,8 +314,8 @@ impl FileBrowserDialog {
     pub fn refresh_files(&mut self) {
         self.files = utils::list_files(&self.current_dir, &self.filter_extensions);
 
-        if self.current_dir.parent().is_some() {
-            self.files.insert(0, self.current_dir.join(".."));
+        if let Some(parent) = self.current_dir.parent() {
+            self.files.insert(0, parent.to_path_buf());
         }
 
         if self.selected_index >= self.files.len() {
@@ -322,11 +371,11 @@ impl FileBrowserDialog {
     }
 
     fn format_directory_items(&self) -> Vec<ListItem<'static>> {
-        let parent_path = self.current_dir.join("..");
+        let parent_path = self.current_dir.parent();
         self.files
             .iter()
             .map(|path| {
-                let name = if path == &parent_path {
+                let name = if parent_path.is_some_and(|parent| path == parent) {
                     "..".to_string()
                 } else {
                     let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -588,7 +637,7 @@ impl FileBrowserDialog {
         };
         if selected_path.is_dir() {
             self.history.push(self.current_dir.clone());
-            self.current_dir = selected_path;
+            self.current_dir = normalize_dir_path(&selected_path);
             self.refresh_files();
             self.selected_index = 0;
             ui_state
@@ -971,7 +1020,6 @@ mod tests {
     use super::*;
     use crate::state::Addr;
     use crate::theme::Theme;
-    use std::env;
     use std::process;
 
     #[test]
@@ -1736,5 +1784,147 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_dir_path_collapses_parent_and_cur_dir_components() {
+        let root = env::temp_dir()
+            .ancestors()
+            .last()
+            .expect("temp_dir must have a filesystem root")
+            .to_path_buf();
+
+        assert_eq!(
+            normalize_dir_path(&root.join("a").join("b").join("c").join("..")),
+            root.join("a").join("b")
+        );
+        assert_eq!(
+            normalize_dir_path(&root.join("a").join("b").join("c").join("..").join("..")),
+            root.join("a")
+        );
+        assert_eq!(
+            normalize_dir_path(&root.join("a").join(".").join("b").join("..").join("c")),
+            root.join("a").join("c")
+        );
+        assert_eq!(normalize_dir_path(&root.join("..")), root);
+        assert_eq!(
+            normalize_dir_path(&root.join("a").join("..").join("..")),
+            root
+        );
+        assert_eq!(normalize_dir_path(&root), root);
+    }
+
+    #[test]
+    fn test_enter_parent_dir_normalizes_path_without_stacking_dotdot() {
+        let temp_root = env::temp_dir().join(format!("r2000_fb_parent_test_{}", process::id()));
+        let nested_a = temp_root.join("level_a");
+        let nested_b = nested_a.join("level_b");
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&nested_b).expect("create nested test directories");
+
+        let mut app_state = AppState::new();
+        let mut ui_state = UIState::new(Theme::default());
+        let mut dialog = FileBrowserDialog::new_open(nested_b.clone());
+
+        assert_eq!(dialog.current_dir, nested_b);
+        assert_eq!(
+            dialog.files.first(),
+            Some(&nested_a),
+            "first entry must resolve directly to parent directory"
+        );
+        assert_eq!(
+            dialog.format_directory_items()[0],
+            ListItem::new(".."),
+            "parent entry must display as '..'"
+        );
+
+        // Press Enter on `..` -> moves cleanly to `level_a` without `..` suffix
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.current_dir, nested_a);
+        assert_eq!(ui_state.file_dialog_current_dir, nested_a);
+        assert!(
+            !dialog
+                .current_dir
+                .components()
+                .any(|c| matches!(c, Component::ParentDir)),
+            "current_dir must never contain '..' components: {:?}",
+            dialog.current_dir
+        );
+
+        // Press Enter on `..` again -> moves cleanly to `temp_root`
+        dialog.handle_input(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app_state,
+            &mut ui_state,
+        );
+        assert_eq!(dialog.current_dir, temp_root);
+        assert_eq!(ui_state.file_dialog_current_dir, temp_root);
+        assert!(
+            !dialog
+                .current_dir
+                .components()
+                .any(|c| matches!(c, Component::ParentDir)),
+            "current_dir must never contain '..' components: {:?}",
+            dialog.current_dir
+        );
+
+        // Opening directly at filesystem root must not expose a `..` entry
+        let fs_root = temp_root
+            .ancestors()
+            .last()
+            .expect("temp_root must have a filesystem root")
+            .to_path_buf();
+        let root_dialog = FileBrowserDialog::new_open(fs_root.clone());
+        assert_eq!(root_dialog.current_dir, fs_root);
+        assert!(
+            root_dialog
+                .format_directory_items()
+                .first()
+                .is_none_or(|item| item != &ListItem::new("..")),
+            "root directory must not list a '..' parent entry"
+        );
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn test_new_import_vice_labels_does_not_select_parent_entry_on_name_collision() {
+        let temp_root = env::temp_dir().join(format!("r2000_fb_lbl_parent_{}", process::id()));
+        let parent_dir = temp_root.join("labels.lbl");
+        let child_dir = parent_dir.join("sub");
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&child_dir).expect("create test directories");
+        let lbl_file = child_dir.join("labels.lbl");
+        fs::write(&lbl_file, "al C:1000 .start\n").expect("write labels.lbl");
+
+        let dialog =
+            FileBrowserDialog::new_import_vice_labels(temp_root.clone(), Some(lbl_file.clone()));
+        assert_eq!(dialog.current_dir, child_dir);
+        assert_eq!(
+            dialog.files.get(dialog.selected_index),
+            Some(&lbl_file),
+            "last_path selection must select the matching file, not the '..' parent entry"
+        );
+
+        // Bare filename `last_path` has an empty parent and must stay in `current_dir`,
+        // and must not select a subdirectory that shares the `.lbl` filename.
+        let subdir_collision = child_dir.join("dir_as_lbl.lbl");
+        fs::create_dir_all(&subdir_collision).expect("create colliding subdirectory");
+        let bare_dialog = FileBrowserDialog::new_import_vice_labels(
+            child_dir.clone(),
+            Some(PathBuf::from("dir_as_lbl.lbl")),
+        );
+        assert_eq!(bare_dialog.current_dir, child_dir);
+        assert_ne!(
+            bare_dialog.files.get(bare_dialog.selected_index),
+            Some(&subdir_collision),
+            "last_path selection must ignore directories sharing the filename"
+        );
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }
