@@ -325,6 +325,7 @@ EXPECTED_TOOLS: frozenset[str] = frozenset({
     "r2000_add_scope",
     "r2000_update_scope",
     "r2000_remove_scope",
+    "r2000_decode_basic",
     "r2000_list_enums",
     "r2000_create_project_enum",
     "r2000_update_project_enum",
@@ -1042,6 +1043,7 @@ def test_add_scope(client: MCPClient) -> None:
             "address": BASE_ADDR + 2,
             "end_address": BASE_ADDR + 0x14,
             "label": "mcp_scope_test",
+            "variables": {"$FB": "src_ptr", "$FD": "dst_ptr"},
         }
     })
     if upd and "result" in upd:
@@ -2178,6 +2180,28 @@ def test_discover_and_subscriptions_2026_07_28() -> None:
     print("  PASS: subscriptions/listen acknowledged over SSE stream")
 
 
+def test_decode_basic(client: MCPClient) -> None:
+    """Verifies r2000_decode_basic parameter validation and error handling."""
+    print("Testing r2000_decode_basic...")
+    invalid_cases = (
+        ("out-of-bounds end_offset", {"offset": 0, "end_offset": 999999}),
+        ("inverted end_offset", {"offset": 10, "end_offset": 5}),
+        ("unknown region_id", {"region_id": 9999}),
+    )
+    for description, arguments in invalid_cases:
+        response = client.rpc(
+            "tools/call",
+            {"name": "r2000_decode_basic", "arguments": arguments},
+        )
+        error = response.get("error") if isinstance(response, dict) else None
+        if not error or error.get("code") != _JSONRPC_INVALID_PARAMS:
+            print(
+                f"  FAIL: expected -32602 for {description}: {response}"
+            )
+            sys.exit(1)
+    print("  PASS: r2000_decode_basic validated arguments cleanly")
+
+
 def main() -> None:
     """Runs the end-to-end MCP verification suite."""
     test_discover_and_subscriptions_2026_07_28()
@@ -2205,6 +2229,7 @@ def main() -> None:
     test_malformed_calls(client)
     test_project_enums_crud(client)
     test_address_regions_e2e(client, binary_info)
+    test_decode_basic(client)
     test_unpack_binary(client)
 
 
