@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn test_resolve_target_path_preserves_dotted_stem_all_modes() {
-        let dir = PathBuf::from("/tmp");
+        let dir = env::temp_dir().join("r2000_fb_resolve_test");
 
         let save = FileBrowserDialog::new_save_project(None, dir.clone());
         assert_eq!(
@@ -1111,7 +1111,7 @@ mod tests {
 
     #[test]
     fn test_select_existing_file_strips_only_target_extension() {
-        let dir = PathBuf::from("/tmp");
+        let dir = env::temp_dir().join("r2000_fb_select_test");
         let mut app_state = AppState::new();
         let mut ui_state = UIState::new(Theme::default());
 
@@ -1693,8 +1693,9 @@ mod tests {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        let mut dialog = FileBrowserDialog::new_open(PathBuf::from("/tmp"));
-        dialog.files = vec![PathBuf::from("/tmp/bad\x1b[31mfile.prg")];
+        let dir = env::temp_dir().join("r2000_fb_escape_test");
+        let mut dialog = FileBrowserDialog::new_open(dir.clone());
+        dialog.files = vec![dir.join("bad\x1b[31mfile.prg")];
         dialog.selected_index = 0;
 
         let items = dialog.format_directory_items();
@@ -1736,7 +1737,7 @@ mod tests {
         let mut ui_state = UIState::new(Theme::default());
         let mut dialog = FileBrowserDialog::new_save_project(
             Some("demo.regen2000proj".to_string()),
-            PathBuf::from("/tmp"),
+            env::temp_dir().join("r2000_fb_focus_test"),
         );
         dialog.focus = FileBrowserFocus::DirectoryList;
 
