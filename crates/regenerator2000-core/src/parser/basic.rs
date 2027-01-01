@@ -706,6 +706,34 @@ pub fn suggested_system_for_basic_start(origin: Addr) -> Option<System> {
     }
 }
 
+/// Returns `true` when `origin` is a standard Commodore BASIC start address for `system`.
+///
+/// Queries [`TargetMachine::default_basic_start`] (`$0801` on C64, `$1C01` on C128, `$1001` on
+/// Plus/4, C16, and unexpanded VIC-20, `$0401` on PET), plus expanded VIC-20 BASIC start
+/// addresses (`$0401` for +3 KiB and `$1201` for +8/16/24 KiB).
+///
+/// # Examples
+///
+/// ```
+/// use regenerator2000_core::parser::basic::is_basic_start_for_system;
+/// use regenerator2000_core::state::{Addr, System};
+///
+/// assert!(is_basic_start_for_system(Addr(0x0801), &System::C64));
+/// assert!(!is_basic_start_for_system(Addr(0x1001), &System::C64));
+/// assert!(is_basic_start_for_system(Addr(0x1001), &System::Plus4));
+/// assert!(is_basic_start_for_system(Addr(0x1C01), &System::C128));
+/// assert!(is_basic_start_for_system(Addr(0x1201), &System::Vic20));
+/// ```
+#[must_use]
+pub fn is_basic_start_for_system(origin: Addr, system: &System) -> bool {
+    let machine = TargetMachine::from(system);
+    if !machine.is_commodore_basic() {
+        return false;
+    }
+    origin.0 == machine.default_basic_start()
+        || (matches!(system, System::Vic20) && matches!(origin.0, 0x0401 | 0x1201))
+}
+
 /// Conservatively detects and decodes a Commodore BASIC program at offset `0` of `data`.
 ///
 /// Intended for automatic decode-on-load of `.prg` binaries loaded at standard BASIC start

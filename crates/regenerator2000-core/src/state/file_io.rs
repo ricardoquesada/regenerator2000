@@ -907,6 +907,41 @@ impl AppState {
         });
 
         self.load_system_assets();
+
+        // If the unpacked image lands at a standard Commodore BASIC start address for the active
+        // machine (e.g. `$0801` on C64, `$1C01` on C128, `$1001` on Plus/4 / VIC-20, `$0401` on
+        // PET, `$1201` on expanded VIC-20) and begins with a valid tokenized BASIC program,
+        // automatically format its BASIC lines and detokenized side comments while keeping the
+        // document clean and leaving entry-point ML disassembly to `mark_entry_code_and_label`.
+        // When the unpacker exits into BASIC ROM (e.g. `$A7AE` / `$A659`, outside the unpacked
+        // image), resolve `self.entry_point` to the first in-binary `SYS` target or `origin`
+        // so ROM vectors are not labeled `"start"` and post-unpack navigation stays in-binary.
+        if basic::is_basic_start_for_system(origin, &self.settings.system)
+            && let Some(dialect) = BasicDialect::for_system(&self.settings.system)
+            && let Some(program) = basic::detect_basic_program(&self.raw_data, origin, dialect)
+        {
+            let cmds = self.build_basic_program_commands(&program);
+            Command::Batch(cmds).apply(self);
+            self.mark_clean();
+            if let Some(ep) = self.entry_point
+                && self
+                    .address_map
+                    .base_addr_to_offset(ep, self.raw_data.len())
+                    .is_none()
+            {
+                let resolved_entry = program
+                    .lines
+                    .iter()
+                    .flat_map(|line| line.sys_targets.iter().copied())
+                    .find(|&addr| {
+                        self.address_map
+                            .base_addr_to_offset(addr, self.raw_data.len())
+                            .is_some()
+                    })
+                    .unwrap_or(origin);
+                self.entry_point = Some(resolved_entry);
+            }
+        }
     }
 
     /// Loads unpacked binary `data` at `origin` while keeping document settings, paths, and enums.
@@ -976,8 +1011,9 @@ impl AppState {
         mode: EntryAnalysisMode,
     ) -> UnpackOutcome {
         let origin = Addr(result.start_addr);
-        let entry = Addr(result.entry_point);
-        self.reset_for_unpacked_binary(origin, result.data.clone(), Some(entry));
+        let raw_entry = Addr(result.entry_point);
+        self.reset_for_unpacked_binary(origin, result.data.clone(), Some(raw_entry));
+        let entry = self.entry_point.unwrap_or(raw_entry);
         self.mark_entry_code_and_label(entry, mode);
 
         if self.settings.auto_analyze {
@@ -989,7 +1025,9 @@ impl AppState {
             self.disassemble();
         }
 
-        UnpackOutcome::from_result(result)
+        let mut outcome = UnpackOutcome::from_result(result);
+        outcome.entry_point = entry;
+        outcome
     }
 
     /// Returns `true` if `addr` currently holds a user-defined `"start"` label.
@@ -5988,5 +6026,138 @@ mod cartridge_import_tests {
         );
         assert_eq!(state.block_types[0..2], [BlockType::Address; 2]);
         assert!(!state.labels.contains_key(&Location::Offset(0)));
+    }
+
+    #[test]
+    fn test_unpack_auto_decodes_basic_at_system_basic_start_and_ignores_raw_ml() {
+        use regenerator2000_unpacker::{BoundSource, ExitReason, UnpackReport, UnpackResult};
+
+        let make_result = |start_addr: u16, entry_point: u16, data: Vec<u8>| -> UnpackResult {
+            let end_addr = start_addr.wrapping_add(data.len().saturating_sub(1) as u16);
+            let report = UnpackReport::new(
+                ExitReason::WrittenCodeReached { pc: entry_point },
+                BoundSource::WriteDiff,
+                BoundSource::WriteDiff,
+                BoundSource::ExitPc,
+            );
+            let mut res = UnpackResult::new(data, start_addr, end_addr, entry_point, report);
+            res.dep_addr = start_addr;
+            res.packer_name = Some("Exomizer".to_string());
+            res.instructions_executed = 42;
+            res
+        };
+
+        // 1. Unpacked C64 BASIC `10 SYS 2062` ($080E) + ML `LDA #$00; RTS` at $0801.
+        let basic_plus_ml = vec![
+            0x0C, 0x08, 0x0A, 0x00, 0x9E, b' ', b'2', b'0', b'6', b'2', 0x00, 0x00, 0x00, 0xA9,
+            0x00, 0x60,
+        ];
+        let mut state = AppState::new();
+        state.settings.system = System::C64;
+        let res = make_result(0x0801, 0x080E, basic_plus_ml);
+        state.apply_unpack_result_with_mode(&res, EntryAnalysisMode::SkipEntryAnalysis);
+        assert_eq!(state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(state.block_types[2..4], [BlockType::DataWord; 2]);
+        assert_eq!(state.block_types[13], BlockType::Undefined);
+        assert_eq!(
+            state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("10 SYS 2062")
+        );
+        // Confirming post-unpack ImportContext disassembles $080E and preserves decoded BASIC.
+        state.apply_import_context(
+            System::C64,
+            Addr(0x0801),
+            Addr(0x080E),
+            EntryAnalysisMode::AnalyzeAndLabel,
+        );
+        assert_eq!(state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(state.block_types[13], BlockType::Code);
+
+        // 2. Unpacked pure C64 BASIC at $0801 with entry_point == $0801 stays decoded BASIC.
+        //    $0801..$080B (10 bytes): ptr=$080B, line=10, PRINT"HI", $00; followed by $00 $00.
+        let pure_basic = vec![
+            0x0B, 0x08, 0x0A, 0x00, 0x99, b'"', b'H', b'I', b'"', 0x00, 0x00, 0x00,
+        ];
+        let mut pure_state = AppState::new();
+        pure_state.settings.system = System::C64;
+        pure_state.apply_unpack_result(&make_result(0x0801, 0x0801, pure_basic));
+        assert_eq!(pure_state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(
+            pure_state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("10 PRINT\"HI\"")
+        );
+
+        // 3. Unpacked raw 6502 ML at $0801 (`SEI; LDA #$00; RTS`) must NOT false-trigger BASIC.
+        let raw_ml = vec![0x78, 0xA9, 0x00, 0x60];
+        let mut ml_state = AppState::new();
+        ml_state.settings.system = System::C64;
+        ml_state.apply_unpack_result(&make_result(0x0801, 0x0801, raw_ml));
+        assert_eq!(ml_state.block_types[0..4], [BlockType::Code; 4]);
+        assert!(
+            ml_state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref())
+                .is_none()
+        );
+
+        // 4. Unpacked C128 BASIC V7.0 at $1C01 auto-decodes with V7.0 two-byte tokens (`FAST`).
+        //    $1C01..$1C08 (7 bytes): ptr=$1C08, line=10, $FE $25 (FAST), $00; followed by $00 $00.
+        let c128_basic = vec![0x08, 0x1C, 0x0A, 0x00, 0xFE, 0x25, 0x00, 0x00, 0x00];
+        let mut c128_state = AppState::new();
+        c128_state.settings.system = System::C128;
+        c128_state.apply_unpack_result(&make_result(0x1C01, 0x1C01, c128_basic));
+        assert_eq!(c128_state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(
+            c128_state
+                .annotations
+                .get(Location::Offset(0))
+                .and_then(|e| e.user_side_comment.as_deref()),
+            Some("10 FAST")
+        );
+
+        // 5. Unpacked pure C64 BASIC with BASIC ROM exit (`$A7AE`, e.g. Exomizer `sfx basic`)
+        //    must fall back to `origin` (`$0801`) without labeling `$A7AE` as `"start"`.
+        let pure_basic_rom_exit = vec![
+            0x0B, 0x08, 0x0A, 0x00, 0x99, b'"', b'H', b'I', b'"', 0x00, 0x00, 0x00,
+        ];
+        let mut rom_exit_state = AppState::new();
+        rom_exit_state.settings.system = System::C64;
+        let rom_outcome =
+            rom_exit_state.apply_unpack_result(&make_result(0x0801, 0xA7AE, pure_basic_rom_exit));
+        assert_eq!(rom_outcome.entry_point, Addr(0x0801));
+        assert_eq!(rom_exit_state.entry_point, Some(Addr(0x0801)));
+        assert_eq!(rom_exit_state.block_types[0..2], [BlockType::Address; 2]);
+        assert!(
+            !rom_exit_state.has_user_start_label_at(Addr(0xA7AE)),
+            "ROM exit vector $A7AE must not receive a user 'start' label"
+        );
+        assert!(
+            !rom_exit_state.has_user_start_label_at(Addr(0x0801)),
+            "decoded BASIC header at $0801 must not receive a user 'start' label"
+        );
+
+        // 6. Unpacked C64 BASIC `10 SYS 2062` ($080E) + ML with BASIC ROM exit (`$A7AE`)
+        //    must resolve `entry_point` to the in-binary `SYS` target `$080E` and disassemble it.
+        let basic_sys_rom_exit = vec![
+            0x0C, 0x08, 0x0A, 0x00, 0x9E, b' ', b'2', b'0', b'6', b'2', 0x00, 0x00, 0x00, 0xA9,
+            0x00, 0x60,
+        ];
+        let mut sys_rom_state = AppState::new();
+        sys_rom_state.settings.system = System::C64;
+        let sys_outcome =
+            sys_rom_state.apply_unpack_result(&make_result(0x0801, 0xA7AE, basic_sys_rom_exit));
+        assert_eq!(sys_outcome.entry_point, Addr(0x080E));
+        assert_eq!(sys_rom_state.entry_point, Some(Addr(0x080E)));
+        assert_eq!(sys_rom_state.block_types[0..2], [BlockType::Address; 2]);
+        assert_eq!(sys_rom_state.block_types[13..16], [BlockType::Code; 3]);
+        assert!(sys_rom_state.has_user_start_label_at(Addr(0x080E)));
+        assert!(!sys_rom_state.has_user_start_label_at(Addr(0xA7AE)));
     }
 }
