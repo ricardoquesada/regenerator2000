@@ -14,6 +14,7 @@ use regenerator2000_core::state::{
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 /// Interactive fields and buttons in [`ScopeDialog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,86 @@ pub enum ScopeField {
     Delete,
     /// Cancel button (`< Cancel >`).
     Cancel,
+}
+
+/// Returns the byte offset of the `char_idx`-th character in `s`, or `s.len()` when
+/// `char_idx >= s.chars().count()`.
+#[must_use]
+fn char_to_byte_index(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+struct VisibleTextWindow<'text> {
+    slice: &'text str,
+    scroll: usize,
+    cursor_col: usize,
+}
+
+/// Computes the visible horizontal slice of `text` for a viewport of `max_cols` cells,
+/// keeping `cursor` inside the viewport while minimizing scroll jumps from `prev_scroll`.
+#[must_use]
+fn visible_text_window(
+    text: &str,
+    cursor: usize,
+    prev_scroll: usize,
+    max_cols: usize,
+) -> VisibleTextWindow<'_> {
+    let total_chars = text.chars().count();
+    let cursor = cursor.min(total_chars);
+    if max_cols == 0 || total_chars <= max_cols {
+        return VisibleTextWindow {
+            slice: text,
+            scroll: 0,
+            cursor_col: cursor,
+        };
+    }
+    let max_scroll = total_chars - max_cols;
+    let mut scroll = prev_scroll.min(max_scroll);
+    if cursor < scroll {
+        scroll = cursor;
+    } else if cursor > scroll + max_cols {
+        scroll = cursor - max_cols;
+    }
+    let start_byte = char_to_byte_index(text, scroll);
+    let end_byte = char_to_byte_index(text, (scroll + max_cols).min(total_chars));
+    VisibleTextWindow {
+        slice: &text[start_byte..end_byte],
+        scroll,
+        cursor_col: cursor - scroll,
+    }
+}
+
+/// Formats the persistent helper line shown beneath the `ZP Vars` input field.
+///
+/// When zero-page addresses are referenced inside the scope, lists them (capping long lists
+/// so the hint fits a single 80-column dialog row) and embeds them in a two-variable
+/// comma-separated syntax example.
+#[must_use]
+fn format_zp_vars_hint(used_zp: &[Addr]) -> String {
+    const MAX_LISTED_ZP: usize = 5;
+    if used_zp.is_empty() {
+        return "  Format: $FB=src_ptr, $FD=dst_ptr (comma-separated)".to_string();
+    }
+
+    let mut out = String::from("  Used ZP: ");
+    for (idx, addr) in used_zp.iter().take(MAX_LISTED_ZP).enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "${:02X}", addr.0);
+    }
+    if used_zp.len() > MAX_LISTED_ZP {
+        let _ = write!(out, " +{}", used_zp.len() - MAX_LISTED_ZP);
+    }
+
+    let ex1 = used_zp[0].0;
+    let ex2 = used_zp
+        .get(1)
+        .map_or(if ex1 == 0x00FD { 0x00FE } else { 0x00FD }, |a| a.0);
+    let _ = write!(out, "  (e.g. ${ex1:02X}=a, ${ex2:02X}=b)");
+    out
 }
 
 /// Modal dialog for editing a lexical routine scope's start label, address range, scoped
@@ -55,6 +136,12 @@ pub struct ScopeDialog {
     pub active_field: ScopeField,
     /// Inline validation error shown when submission fails.
     pub error_message: Option<String>,
+    label_cursor: usize,
+    start_address_cursor: usize,
+    end_address_cursor: usize,
+    vars_cursor: usize,
+    label_scroll: Cell<usize>,
+    vars_scroll: Cell<usize>,
     dialog_area: Cell<Rect>,
     label_area: Cell<Rect>,
     start_area: Cell<Rect>,
@@ -66,6 +153,10 @@ pub struct ScopeDialog {
 }
 
 impl ScopeDialog {
+    const LABEL_PREFIX_WIDTH: u16 = 17;
+    const ADDR_PREFIX_WIDTH: u16 = 18;
+    const VARS_PREFIX_WIDTH: u16 = 17;
+
     /// Creates a [`ScopeDialog`] pre-populated with the scope's current runtime bounds, label,
     /// and scoped zero-page variable aliases.
     #[must_use]
@@ -77,17 +168,29 @@ impl ScopeDialog {
         initial_vars: BTreeMap<Addr, String>,
     ) -> Self {
         let initial_label: String = initial_label.into();
+        let label_cursor = initial_label.chars().count();
+        let start_address_input = format!("{:04X}", start_addr.0);
+        let end_address_input = format!("{:04X}", end_addr.0);
+        let start_address_cursor = start_address_input.chars().count();
+        let end_address_cursor = end_address_input.chars().count();
         let vars_input = format_scope_vars(&initial_vars);
+        let vars_cursor = vars_input.chars().count();
         Self {
             start_offset,
             label_input: initial_label.clone(),
             initial_label,
             initial_vars,
-            start_address_input: format!("{:04X}", start_addr.0),
-            end_address_input: format!("{:04X}", end_addr.0),
+            start_address_input,
+            end_address_input,
             vars_input,
             active_field: ScopeField::Label,
             error_message: None,
+            label_cursor,
+            start_address_cursor,
+            end_address_cursor,
+            vars_cursor,
+            label_scroll: Cell::new(0),
+            vars_scroll: Cell::new(0),
             dialog_area: Cell::new(Rect::default()),
             label_area: Cell::new(Rect::default()),
             start_area: Cell::new(Rect::default()),
@@ -113,13 +216,92 @@ impl ScopeDialog {
         self.active_field = widget::step_focus(&Self::FIELD_ORDER, self.active_field, delta);
     }
 
-    fn active_text_buffer_mut(&mut self) -> Option<&mut String> {
+    fn active_text_field_mut(&mut self) -> Option<(&mut String, &mut usize)> {
         match self.active_field {
-            ScopeField::Label => Some(&mut self.label_input),
-            ScopeField::StartAddress => Some(&mut self.start_address_input),
-            ScopeField::EndAddress => Some(&mut self.end_address_input),
-            ScopeField::Variables => Some(&mut self.vars_input),
+            ScopeField::Label => Some((&mut self.label_input, &mut self.label_cursor)),
+            ScopeField::StartAddress => Some((
+                &mut self.start_address_input,
+                &mut self.start_address_cursor,
+            )),
+            ScopeField::EndAddress => {
+                Some((&mut self.end_address_input, &mut self.end_address_cursor))
+            }
+            ScopeField::Variables => Some((&mut self.vars_input, &mut self.vars_cursor)),
             _ => None,
+        }
+    }
+
+    fn move_cursor_left(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            let clamped = (*cursor).min(buf.chars().count());
+            *cursor = clamped.saturating_sub(1);
+        }
+    }
+
+    fn move_cursor_right(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            let char_len = buf.chars().count();
+            *cursor = (*cursor).min(char_len).saturating_add(1).min(char_len);
+        }
+    }
+
+    fn move_cursor_home(&mut self) {
+        if let Some((_, cursor)) = self.active_text_field_mut() {
+            *cursor = 0;
+        }
+    }
+
+    fn move_cursor_end(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            *cursor = buf.chars().count();
+        }
+    }
+
+    fn insert_char_at_cursor(&mut self, c: char) {
+        let max_len = self.max_field_len();
+        if let Some((buf, cursor)) = self.active_text_field_mut()
+            && buf.len() + c.len_utf8() <= max_len
+        {
+            let char_len = buf.chars().count();
+            let pos = (*cursor).min(char_len);
+            let byte_idx = char_to_byte_index(buf, pos);
+            buf.insert(byte_idx, c);
+            *cursor = pos + 1;
+            self.error_message = None;
+        }
+    }
+
+    fn backspace_at_cursor(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            let pos = (*cursor).min(buf.chars().count());
+            if pos > 0 {
+                let remove_pos = pos - 1;
+                let byte_idx = char_to_byte_index(buf, remove_pos);
+                buf.remove(byte_idx);
+                *cursor = remove_pos;
+                self.error_message = None;
+            }
+        }
+    }
+
+    fn delete_at_cursor(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            let char_len = buf.chars().count();
+            let pos = (*cursor).min(char_len);
+            if pos < char_len {
+                let byte_idx = char_to_byte_index(buf, pos);
+                buf.remove(byte_idx);
+                *cursor = pos;
+                self.error_message = None;
+            }
+        }
+    }
+
+    fn clear_active_field(&mut self) {
+        if let Some((buf, cursor)) = self.active_text_field_mut() {
+            buf.clear();
+            *cursor = 0;
+            self.error_message = None;
         }
     }
 
@@ -220,6 +402,25 @@ impl ScopeDialog {
         })
     }
 
+    fn active_scope_offset_range(&self, app_state: &AppState) -> Option<(usize, usize)> {
+        if let Ok(start_val) = widget::parse_hex_u16(&self.start_address_input, "Start Address")
+            && let Ok(end_val) = widget::parse_hex_u16(&self.end_address_input, "End Address")
+            && let Ok(start_off) =
+                app_state.resolve_addr_in_same_space(self.start_offset, Addr(start_val))
+            && let Ok(end_off) =
+                app_state.resolve_addr_in_same_space(self.start_offset, Addr(end_val))
+            && start_off <= end_off
+        {
+            return Some((start_off, end_off));
+        }
+        app_state
+            .annotations
+            .scopes()
+            .get(&self.start_offset)
+            .copied()
+            .map(|end_off| (self.start_offset, end_off))
+    }
+
     fn render_buttons(&self, f: &mut Frame, area: Rect, ui_state: &UIState) {
         let theme = &ui_state.theme;
         let buttons = [
@@ -254,10 +455,10 @@ impl ScopeDialog {
 }
 
 impl Widget for ScopeDialog {
-    fn render(&self, f: &mut Frame, area: Rect, _app_state: &AppState, ui_state: &mut UIState) {
+    fn render(&self, f: &mut Frame, area: Rect, app_state: &AppState, ui_state: &mut UIState) {
         let theme = &ui_state.theme;
         let block = widget::create_dialog_block(" Edit Routine (Scope) ", theme);
-        let dialog_height = if self.error_message.is_some() { 10 } else { 9 };
+        let dialog_height = if self.error_message.is_some() { 11 } else { 10 };
         let area = utils::centered_rect_adaptive(60, 66, 0, dialog_height, area);
         self.dialog_area.set(area);
         ui_state.active_dialog_area = area;
@@ -280,13 +481,14 @@ impl Widget for ScopeDialog {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(error_rows),
+                Constraint::Length(1),          // 0: Label
+                Constraint::Length(1),          // 1: Start Address
+                Constraint::Length(1),          // 2: End Address
+                Constraint::Length(1),          // 3: ZP Vars
+                Constraint::Length(1),          // 4: Persistent ZP Vars hint / detected ZP addrs
+                Constraint::Length(1),          // 5: Spacer
+                Constraint::Length(1),          // 6: Buttons
+                Constraint::Length(error_rows), // 7: Footer / error
                 Constraint::Min(0),
             ])
             .split(inner);
@@ -298,11 +500,19 @@ impl Widget for ScopeDialog {
 
         let mut cursor_target: Option<CursorTarget> = None;
 
+        let max_label_cols = layout[0].width.saturating_sub(Self::LABEL_PREFIX_WIDTH + 1) as usize;
+        let label_window = visible_text_window(
+            &self.label_input,
+            self.label_cursor,
+            self.label_scroll.get(),
+            max_label_cols,
+        );
+        self.label_scroll.set(label_window.scroll);
         let displayed_label =
             if self.label_input.is_empty() && self.active_field != ScopeField::Label {
                 "<none>"
             } else {
-                self.label_input.as_str()
+                label_window.slice
             };
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -312,10 +522,10 @@ impl Widget for ScopeDialog {
             layout[0],
         );
         if self.active_field == ScopeField::Label {
-            let len = u16::try_from(self.label_input.chars().count()).unwrap_or(64);
+            let col = u16::try_from(label_window.cursor_col).unwrap_or(64);
             cursor_target = Some(CursorTarget {
                 row_area: layout[0],
-                col_offset: 17u16.saturating_add(len),
+                col_offset: Self::LABEL_PREFIX_WIDTH.saturating_add(col),
             });
         }
 
@@ -331,10 +541,14 @@ impl Widget for ScopeDialog {
             layout[1],
         );
         if self.active_field == ScopeField::StartAddress {
-            let len = u16::try_from(self.start_address_input.chars().count()).unwrap_or(5);
+            let col = u16::try_from(
+                self.start_address_cursor
+                    .min(self.start_address_input.chars().count()),
+            )
+            .unwrap_or(5);
             cursor_target = Some(CursorTarget {
                 row_area: layout[1],
-                col_offset: 18u16.saturating_add(len),
+                col_offset: Self::ADDR_PREFIX_WIDTH.saturating_add(col),
             });
         }
 
@@ -350,29 +564,30 @@ impl Widget for ScopeDialog {
             layout[2],
         );
         if self.active_field == ScopeField::EndAddress {
-            let len = u16::try_from(self.end_address_input.chars().count()).unwrap_or(5);
+            let col = u16::try_from(
+                self.end_address_cursor
+                    .min(self.end_address_input.chars().count()),
+            )
+            .unwrap_or(5);
             cursor_target = Some(CursorTarget {
                 row_area: layout[2],
-                col_offset: 18u16.saturating_add(len),
+                col_offset: Self::ADDR_PREFIX_WIDTH.saturating_add(col),
             });
         }
 
-        const VARS_PREFIX_WIDTH: u16 = 17;
-        let max_vars_cols = layout[3].width.saturating_sub(VARS_PREFIX_WIDTH + 1) as usize;
-        let (displayed_vars, visible_vars_len) =
+        let max_vars_cols = layout[3].width.saturating_sub(Self::VARS_PREFIX_WIDTH + 1) as usize;
+        let vars_window = visible_text_window(
+            &self.vars_input,
+            self.vars_cursor,
+            self.vars_scroll.get(),
+            max_vars_cols,
+        );
+        self.vars_scroll.set(vars_window.scroll);
+        let displayed_vars =
             if self.vars_input.is_empty() && self.active_field != ScopeField::Variables {
-                ("<none> ($FB=src_ptr)", 0usize)
-            } else if max_vars_cols > 0 && self.vars_input.chars().count() > max_vars_cols {
-                let total_chars = self.vars_input.chars().count();
-                let skip = total_chars - max_vars_cols;
-                let byte_start = self
-                    .vars_input
-                    .char_indices()
-                    .nth(skip)
-                    .map_or(0, |(idx, _)| idx);
-                (&self.vars_input[byte_start..], max_vars_cols)
+                "<none> ($FB=src_ptr, $FD=dst_ptr)"
             } else {
-                (self.vars_input.as_str(), self.vars_input.chars().count())
+                vars_window.slice
             };
         let vars_style = if self.vars_input.is_empty() && self.active_field != ScopeField::Variables
         {
@@ -388,14 +603,27 @@ impl Widget for ScopeDialog {
             layout[3],
         );
         if self.active_field == ScopeField::Variables {
-            let len = u16::try_from(visible_vars_len).unwrap_or(256);
+            let col = u16::try_from(vars_window.cursor_col).unwrap_or(256);
             cursor_target = Some(CursorTarget {
                 row_area: layout[3],
-                col_offset: VARS_PREFIX_WIDTH.saturating_add(len),
+                col_offset: Self::VARS_PREFIX_WIDTH.saturating_add(col),
             });
         }
 
-        self.render_buttons(f, layout[5], ui_state);
+        let used_zp = self
+            .active_scope_offset_range(app_state)
+            .map(|(start_off, end_off)| app_state.referenced_zp_addrs_in_range(start_off, end_off))
+            .unwrap_or_default();
+        let zp_hint = format_zp_vars_hint(&used_zp);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                zp_hint,
+                Style::default().fg(theme.comment),
+            ))),
+            layout[4],
+        );
+
+        self.render_buttons(f, layout[6], ui_state);
 
         let footer = if let Some(ref err) = self.error_message {
             Line::from(Span::styled(
@@ -408,7 +636,7 @@ impl Widget for ScopeDialog {
                 Style::default().fg(theme.comment),
             ))
         };
-        f.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), layout[6]);
+        f.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), layout[7]);
 
         widget::place_dialog_cursor(f, cursor_target);
     }
@@ -438,6 +666,8 @@ impl Widget for ScopeDialog {
                     ScopeField::Save | ScopeField::Delete | ScopeField::Cancel
                 ) {
                     self.move_focus(-1);
+                } else {
+                    self.move_cursor_left();
                 }
                 WidgetResult::Handled
             }
@@ -447,15 +677,30 @@ impl Widget for ScopeDialog {
                     ScopeField::Save | ScopeField::Delete | ScopeField::Cancel
                 ) {
                     self.move_focus(1);
+                } else {
+                    self.move_cursor_right();
                 }
+                WidgetResult::Handled
+            }
+            KeyCode::Home => {
+                self.move_cursor_home();
+                WidgetResult::Handled
+            }
+            KeyCode::End => {
+                self.move_cursor_end();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
+                self.move_cursor_home();
+                WidgetResult::Handled
+            }
+            KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
+                self.move_cursor_end();
                 WidgetResult::Handled
             }
             KeyCode::Char(' ') => match self.active_field {
                 ScopeField::Variables => {
-                    if self.vars_input.len() < self.max_field_len() {
-                        self.vars_input.push(' ');
-                        self.error_message = None;
-                    }
+                    self.insert_char_at_cursor(' ');
                     WidgetResult::Handled
                 }
                 ScopeField::Save => self.try_submit(app_state),
@@ -475,30 +720,22 @@ impl Widget for ScopeDialog {
                 _ => self.try_submit(app_state),
             },
             KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-                if let Some(buf) = self.active_text_buffer_mut() {
-                    buf.clear();
-                    self.error_message = None;
-                }
+                self.clear_active_field();
                 WidgetResult::Handled
             }
             KeyCode::Backspace => {
-                if let Some(buf) = self.active_text_buffer_mut() {
-                    buf.pop();
-                    self.error_message = None;
-                }
+                self.backspace_at_cursor();
+                WidgetResult::Handled
+            }
+            KeyCode::Delete => {
+                self.delete_at_cursor();
                 WidgetResult::Handled
             }
             KeyCode::Char(c)
                 if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
             {
                 if self.accepts_char(c) {
-                    let max_len = self.max_field_len();
-                    if let Some(buf) = self.active_text_buffer_mut()
-                        && buf.len() < max_len
-                    {
-                        buf.push(c);
-                        self.error_message = None;
-                    }
+                    self.insert_char_at_cursor(c);
                 }
                 WidgetResult::Handled
             }
@@ -523,14 +760,46 @@ impl Widget for ScopeDialog {
             ui_state.set_status_message("Ready");
             return WidgetResult::Close;
         }
-        if widget::rect_contains(self.label_area.get(), mouse.column, mouse.row) {
+        let label_area = self.label_area.get();
+        let start_area = self.start_area.get();
+        let end_area = self.end_area.get();
+        let vars_area = self.vars_area.get();
+        if widget::rect_contains(label_area, mouse.column, mouse.row) {
             self.active_field = ScopeField::Label;
-        } else if widget::rect_contains(self.start_area.get(), mouse.column, mouse.row) {
+            let text_start = label_area.x.saturating_add(Self::LABEL_PREFIX_WIDTH);
+            if mouse.column >= text_start {
+                let rel_col = usize::from(mouse.column - text_start);
+                self.label_cursor = self
+                    .label_scroll
+                    .get()
+                    .saturating_add(rel_col)
+                    .min(self.label_input.chars().count());
+            }
+        } else if widget::rect_contains(start_area, mouse.column, mouse.row) {
             self.active_field = ScopeField::StartAddress;
-        } else if widget::rect_contains(self.end_area.get(), mouse.column, mouse.row) {
+            let text_start = start_area.x.saturating_add(Self::ADDR_PREFIX_WIDTH);
+            if mouse.column >= text_start {
+                let rel_col = usize::from(mouse.column - text_start);
+                self.start_address_cursor = rel_col.min(self.start_address_input.chars().count());
+            }
+        } else if widget::rect_contains(end_area, mouse.column, mouse.row) {
             self.active_field = ScopeField::EndAddress;
-        } else if widget::rect_contains(self.vars_area.get(), mouse.column, mouse.row) {
+            let text_start = end_area.x.saturating_add(Self::ADDR_PREFIX_WIDTH);
+            if mouse.column >= text_start {
+                let rel_col = usize::from(mouse.column - text_start);
+                self.end_address_cursor = rel_col.min(self.end_address_input.chars().count());
+            }
+        } else if widget::rect_contains(vars_area, mouse.column, mouse.row) {
             self.active_field = ScopeField::Variables;
+            let text_start = vars_area.x.saturating_add(Self::VARS_PREFIX_WIDTH);
+            if mouse.column >= text_start {
+                let rel_col = usize::from(mouse.column - text_start);
+                self.vars_cursor = self
+                    .vars_scroll
+                    .get()
+                    .saturating_add(rel_col)
+                    .min(self.vars_input.chars().count());
+            }
         } else if widget::rect_contains(self.save_btn_area.get(), mouse.column, mouse.row) {
             self.active_field = ScopeField::Save;
             return self.try_submit(app_state);
@@ -798,7 +1067,7 @@ mod tests {
                 .draw(|f| h.dialog.render(f, f.area(), &h.app_state, &mut h.ui_state))
                 .expect("draw ScopeDialog on 80x24");
             let area = h.ui_state.active_dialog_area;
-            assert_eq!(area.height, 9, "ScopeDialog height must stay compact");
+            assert_eq!(area.height, 10, "ScopeDialog height must stay compact");
             let expected = Position::new(area.x + 1 + prefix_and_len, area.y + row_offset);
             assert_eq!(
                 terminal
@@ -903,5 +1172,178 @@ mod tests {
             WidgetResult::Close
         );
         assert_eq!(h.mouse(click(0, 0)), WidgetResult::Close);
+    }
+
+    #[test]
+    fn test_scope_dialog_cursor_left_right_mid_edit_and_horizontal_scroll() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("create 80x24 terminal");
+        let mut app_state = AppState::new();
+        app_state
+            .load_binary(Addr(0x0800), vec![0xEA; 0x20])
+            .expect("load fixture");
+
+        let mut h = DialogHarness::new(
+            ScopeDialog::new(
+                0x04,
+                Addr(0x0804),
+                Addr(0x0808),
+                "init_irq",
+                BTreeMap::from([(Addr(0x00FB), "src_ptr".to_string())]),
+            ),
+            app_state,
+        );
+
+        // Move focus to Variables ("$FB=src_ptr", cursor starts at 11).
+        h.dialog.active_field = ScopeField::Variables;
+        assert_eq!(h.dialog.vars_input, "$FB=src_ptr");
+
+        // Left 4 moves cursor before "_ptr" (index 7); Backspace removes 'c', typing 'X' inserts mid-string.
+        for _ in 0..4 {
+            h.key(KeyCode::Left);
+        }
+        h.key(KeyCode::Backspace);
+        h.key(KeyCode::Char('X'));
+        assert_eq!(h.dialog.vars_input, "$FB=srX_ptr");
+
+        // Right 1 + Delete removes 'p' at cursor.
+        h.key(KeyCode::Right);
+        h.key(KeyCode::Delete);
+        assert_eq!(h.dialog.vars_input, "$FB=srX_tr");
+
+        // Home + Right 1 + Delete + 'A' edits the hex address at the start of the field.
+        h.key(KeyCode::Home);
+        h.key(KeyCode::Right);
+        h.key(KeyCode::Delete);
+        h.key(KeyCode::Char('A'));
+        assert_eq!(h.dialog.vars_input, "$AB=srX_tr");
+
+        // End + space + second alias appends cleanly at the end.
+        h.key(KeyCode::End);
+        h.type_str(", $FD=dst_ptr");
+        assert_eq!(h.dialog.vars_input, "$AB=srX_tr, $FD=dst_ptr");
+
+        // Cursor movement also works in Label, StartAddress, and EndAddress.
+        h.dialog.active_field = ScopeField::Label;
+        h.key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        h.type_str("my_");
+        assert_eq!(h.dialog.label_input, "my_init_irq");
+        h.key_mod(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        h.type_str("_v2");
+        assert_eq!(h.dialog.label_input, "my_init_irq_v2");
+
+        // Horizontal scroll keeps cursor visible when ZP Vars exceeds viewport width.
+        h.dialog.active_field = ScopeField::Variables;
+        h.dialog.vars_input =
+            "$FB=source_pointer_lo, $FC=source_pointer_hi, $FD=dest_pointer_lo".to_string();
+        h.key(KeyCode::End);
+        terminal
+            .draw(|f| h.dialog.render(f, f.area(), &h.app_state, &mut h.ui_state))
+            .expect("draw long vars at end");
+        let vars_area = h.dialog.vars_area.get();
+        let end_cursor = terminal
+            .get_cursor_position()
+            .expect("cursor at end of long vars");
+        assert_eq!(end_cursor.y, vars_area.y);
+        assert!(
+            end_cursor.x < vars_area.right(),
+            "cursor must stay inside vars_area right edge: {end_cursor:?} vs {vars_area:?}"
+        );
+        assert!(
+            h.dialog.vars_scroll.get() > 0,
+            "long vars input must scroll horizontally when cursor is at end"
+        );
+
+        // Jumping Home resets scroll to 0 and places cursor right after "ZP Vars:         ".
+        h.key(KeyCode::Home);
+        terminal
+            .draw(|f| h.dialog.render(f, f.area(), &h.app_state, &mut h.ui_state))
+            .expect("draw long vars at home");
+        assert_eq!(h.dialog.vars_scroll.get(), 0);
+        let home_cursor = terminal
+            .get_cursor_position()
+            .expect("cursor at home of long vars");
+        assert_eq!(
+            home_cursor,
+            Position::new(vars_area.x + ScopeDialog::VARS_PREFIX_WIDTH, vars_area.y)
+        );
+
+        // Mouse click at column offset 4 inside the ZP Vars text moves cursor to index 4.
+        let click_col = vars_area.x + ScopeDialog::VARS_PREFIX_WIDTH + 4;
+        h.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: click_col,
+            row: vars_area.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(h.dialog.vars_cursor, 4);
+    }
+
+    #[test]
+    fn test_scope_dialog_zp_hint_shows_two_var_syntax_and_detected_zp_addrs() {
+        assert_eq!(
+            format_zp_vars_hint(&[]),
+            "  Format: $FB=src_ptr, $FD=dst_ptr (comma-separated)"
+        );
+        assert_eq!(
+            format_zp_vars_hint(&[Addr(0x0020)]),
+            "  Used ZP: $20  (e.g. $20=a, $FD=b)"
+        );
+        assert_eq!(
+            format_zp_vars_hint(&[Addr(0x00FD)]),
+            "  Used ZP: $FD  (e.g. $FD=a, $FE=b)"
+        );
+        assert_eq!(
+            format_zp_vars_hint(&[Addr(0x00FB), Addr(0x00FD)]),
+            "  Used ZP: $FB, $FD  (e.g. $FB=a, $FD=b)"
+        );
+        assert_eq!(
+            format_zp_vars_hint(&[
+                Addr(0x0002),
+                Addr(0x0003),
+                Addr(0x0010),
+                Addr(0x0011),
+                Addr(0x0020),
+                Addr(0x00FB),
+                Addr(0x00FD),
+            ]),
+            "  Used ZP: $02, $03, $10, $11, $20 +2  (e.g. $02=a, $03=b)"
+        );
+
+        // Render ScopeDialog over a routine that uses `LDA ($FB),Y; STA ($FD),Y; RTS`
+        // and verify the persistent hint stays visible even while ZP Vars is focused.
+        let mut app_state = AppState::new();
+        let code = vec![
+            0xB1, 0xFB, // LDA ($FB),Y
+            0x91, 0xFD, // STA ($FD),Y
+            0x60, // RTS
+        ];
+        app_state
+            .load_binary(Addr(0x0800), code)
+            .expect("load fixture");
+        app_state.block_types = vec![BlockType::Code; 5];
+
+        let mut h = DialogHarness::new(
+            ScopeDialog::new(0, Addr(0x0800), Addr(0x0804), "copy_byte", BTreeMap::new()),
+            app_state,
+        );
+
+        // Unfocused placeholder shows two comma-separated variables.
+        let unfocused = render_widget_text(&h.dialog, &h.app_state, &mut h.ui_state);
+        assert!(
+            unfocused.contains("<none> ($FB=src_ptr, $FD=dst_ptr)"),
+            "unfocused placeholder must show two comma-separated variables:\n{unfocused}"
+        );
+        assert!(
+            unfocused.contains("Used ZP: $FB, $FD  (e.g. $FB=a, $FD=b)"),
+            "expected detected ZP hint:\n{unfocused}"
+        );
+
+        // Focusing ZP Vars still keeps the detected ZP + comma syntax hint visible.
+        h.dialog.active_field = ScopeField::Variables;
+        let focused = render_widget_text(&h.dialog, &h.app_state, &mut h.ui_state);
+        assert!(
+            focused.contains("Used ZP: $FB, $FD  (e.g. $FB=a, $FD=b)"),
+            "hint must stay visible while ZP Vars is focused:\n{focused}"
+        );
     }
 }

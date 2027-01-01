@@ -19,6 +19,7 @@ use crate::analyzer;
 use crate::assets::{self, KERNAL_FEATURE_ID};
 use crate::commands::{Command, UndoStack};
 use crate::config::SystemConfig;
+use crate::cpu::{self, AddressingMode};
 use crate::disassembler::formatter::Formatter;
 use crate::disassembler::{Disassembler, DisassemblyLine, DisassemblyLineKind};
 use crate::navigation;
@@ -1195,6 +1196,70 @@ impl AppState {
             start_addr,
             end_addr,
         })
+    }
+
+    /// Scans [`BlockType::Code`] instructions inside the inclusive byte offset range
+    /// `start_off..=end_off` and returns all referenced zero-page addresses (`$00..=$FF`)
+    /// in ascending order without duplicates.
+    ///
+    /// Covers both 2-byte zero-page addressing modes (`ZeroPage`, `ZeroPageX`, `ZeroPageY`,
+    /// `IndirectX`, `IndirectY`) and 3-byte absolute/indirect instructions whose 16-bit
+    /// operand targets `$0000..=$00FF`.
+    #[must_use]
+    pub fn referenced_zp_addrs_in_range(&self, start_off: usize, end_off: usize) -> Vec<Addr> {
+        if self.raw_data.is_empty() || start_off > end_off || start_off >= self.raw_data.len() {
+            return Vec::new();
+        }
+        let end_off = end_off.min(self.raw_data.len() - 1);
+        let opcodes = cpu::opcodes();
+        let mut addrs = BTreeSet::new();
+        let mut off = start_off;
+
+        while off <= end_off {
+            if self.block_types.get(off) != Some(&BlockType::Code) {
+                off += 1;
+                continue;
+            }
+            let Some(op) = opcodes[usize::from(self.raw_data[off])].as_ref() else {
+                off += 1;
+                continue;
+            };
+            if op.illegal && !self.settings.use_illegal_opcodes {
+                off += 1;
+                continue;
+            }
+            let size = usize::from(op.size);
+            let instr_end = off + size;
+            let instr_intact = size >= 1
+                && instr_end <= self.raw_data.len()
+                && (off + 1..instr_end).all(|i| {
+                    self.block_types.get(i) == Some(&BlockType::Code)
+                        && !self.splitters.contains(&Location::Offset(i))
+                });
+            if !instr_intact {
+                off += 1;
+                continue;
+            }
+
+            if op.mode.is_zero_page() && size == 2 {
+                addrs.insert(Addr(u16::from(self.raw_data[off + 1])));
+            } else if matches!(
+                op.mode,
+                AddressingMode::Absolute
+                    | AddressingMode::AbsoluteX
+                    | AddressingMode::AbsoluteY
+                    | AddressingMode::Indirect
+            ) && size == 3
+            {
+                let target = u16::from_le_bytes([self.raw_data[off + 1], self.raw_data[off + 2]]);
+                if target <= 0x00FF {
+                    addrs.insert(Addr(target));
+                }
+            }
+            off = instr_end;
+        }
+
+        addrs.into_iter().collect()
     }
 
     /// Validates and builds an undoable command removing the lexical scope containing `offset`.
@@ -3995,5 +4060,33 @@ mod tests {
                 .and_then(|e| e.user_side_comment.as_deref())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_referenced_zp_addrs_in_range() {
+        let mut state = AppState::new();
+        let bytes = vec![
+            0xB1, 0xFB, // 0..2: LDA ($FB),Y  -> $FB
+            0x95, 0x20, // 2..4: STA $20,X    -> $20
+            0xAD, 0xFD, 0x00, // 4..7: LDA $00FD    -> $FD (3-byte absolute targeting ZP)
+            0xAD, 0x00, 0xD0, // 7..10: LDA $D000   -> ignored (> $FF)
+            0xA9, 0x42, // 10..12: LDA #$42   -> ignored (immediate)
+            0xA5, 0xFB, // 12..14: LDA $FB    -> deduplicated
+            0xA5, 0x99, // 14..16: marked DataByte below -> ignored
+            0x60, // 16: RTS
+        ];
+        state
+            .load_binary(Addr(0x0800), bytes)
+            .expect("load ZP scan fixture");
+        state.block_types.fill(BlockType::Code);
+        state.block_types[14] = BlockType::DataByte;
+        state.block_types[15] = BlockType::DataByte;
+
+        assert_eq!(
+            state.referenced_zp_addrs_in_range(0, 16),
+            vec![Addr(0x0020), Addr(0x00FB), Addr(0x00FD)]
+        );
+        assert!(state.referenced_zp_addrs_in_range(10, 11).is_empty());
+        assert!(state.referenced_zp_addrs_in_range(5, 2).is_empty());
     }
 }
