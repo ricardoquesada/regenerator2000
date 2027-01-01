@@ -430,3 +430,59 @@ mod vsf_malformed {
         assert_vsf_err(&data, "C64MEM module not found");
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SID Parser
+// ═══════════════════════════════════════════════════════════════════════════════
+
+mod sid_malformed {
+    use regenerator2000_core::parser::sid::parse_sid;
+
+    #[test]
+    fn empty_and_truncated_headers() {
+        assert!(parse_sid(&[]).is_err());
+        assert!(parse_sid(&[0u8; 0x75]).is_err());
+    }
+
+    #[test]
+    fn invalid_magic_and_versions() {
+        let mut data = vec![0u8; 0x80];
+        data[0..4].copy_from_slice(b"NOPE");
+        assert!(parse_sid(&data).is_err());
+
+        data[0..4].copy_from_slice(b"PSID");
+        data[4..6].copy_from_slice(&5u16.to_be_bytes());
+        assert!(parse_sid(&data).is_err());
+
+        data[0..4].copy_from_slice(b"RSID");
+        data[4..6].copy_from_slice(&1u16.to_be_bytes());
+        assert!(parse_sid(&data).is_err());
+    }
+
+    #[test]
+    fn invalid_data_offset_and_payload_overflow() {
+        let mut data = vec![0u8; 0x7C];
+        data[0..4].copy_from_slice(b"PSID");
+        data[4..6].copy_from_slice(&2u16.to_be_bytes());
+        // dataOffset smaller than v2 header ($7C)
+        data[6..8].copy_from_slice(&0x0076u16.to_be_bytes());
+        assert!(parse_sid(&data).is_err());
+
+        // dataOffset at EOF (empty payload)
+        data[6..8].copy_from_slice(&0x007Cu16.to_be_bytes());
+        assert!(parse_sid(&data).is_err());
+
+        // loadAddress == 0 with only 2 payload bytes (no actual code after PRG header)
+        data.extend_from_slice(&[0x00, 0x10]);
+        assert!(parse_sid(&data).is_err());
+
+        // loadAddress + raw_data.len() > 0x10000
+        let mut overflow = vec![0u8; 0x7C];
+        overflow[0..4].copy_from_slice(b"PSID");
+        overflow[4..6].copy_from_slice(&2u16.to_be_bytes());
+        overflow[6..8].copy_from_slice(&0x007Cu16.to_be_bytes());
+        overflow[8..10].copy_from_slice(&0xFFFFu16.to_be_bytes());
+        overflow.extend_from_slice(&[0xEA, 0x60]);
+        assert!(parse_sid(&overflow).is_err());
+    }
+}

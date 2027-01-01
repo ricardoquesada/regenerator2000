@@ -1,7 +1,7 @@
 //! Commodore `.prg` binary file parser.
 
-use crate::parser::basic;
-use crate::state::types::System;
+use crate::parser::basic::{self, BasicDialect};
+use crate::state::types::{Addr, System};
 use anyhow::{Result, anyhow};
 
 /// Parsed Commodore `.prg` file payload and inferred platform hints.
@@ -30,17 +30,30 @@ pub fn parse_prg(data: &[u8]) -> Result<PrgData> {
     let origin = u16::from_le_bytes([data[0], data[1]]);
     let raw_data = data[2..].to_vec();
 
-    let suggested_system = match origin {
-        0x0801 => Some(System::C64),
-        0x1C01 => Some(System::C128),
-        0x1001 => Some(System::Plus4),
-        0x0401 => Some(System::Pet40),
-        0x1201 => Some(System::Vic20),
-        _ => None,
-    };
+    let suggested_system = basic::suggested_system_for_basic_start(Addr(origin));
 
-    let suggested_entry_point =
-        basic::find_sys_address(data, 2, Some(origin), suggested_system.as_ref());
+    // Prefer our quote-aware Commodore BASIC decoder when the `.prg` starts at a known BASIC
+    // origin so PETSCII `{YEL}` (`$9E`) inside strings cannot hijack `SYS` detection and multi-line
+    // BASIC programs prefer the first in-binary `SYS` over earlier ROM `SYS` calls.
+    let decoded_sys = suggested_system
+        .as_ref()
+        .and_then(BasicDialect::for_system)
+        .and_then(|dialect| basic::detect_basic_program(&raw_data, Addr(origin), dialect))
+        .and_then(|prog| {
+            let end_addr = usize::from(origin) + raw_data.len();
+            prog.lines
+                .iter()
+                .flat_map(|line| line.sys_targets.iter().copied())
+                .find(|&addr| {
+                    let a = usize::from(addr.0);
+                    a >= usize::from(origin) && a < end_addr
+                })
+                .or(prog.first_sys_target)
+                .map(|addr| addr.0)
+        });
+
+    let suggested_entry_point = decoded_sys
+        .or_else(|| basic::find_sys_address(data, 2, Some(origin), suggested_system.as_ref()));
 
     Ok(PrgData {
         origin,
